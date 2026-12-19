@@ -230,10 +230,27 @@ The benchmark reports `avg`, `p95`, `p99`, `max` block time, scheduling jitter, 
 | `/api/sap/:channelId` | GET | Inspect RFC 2974 SAP multicast announcement packet |
 | `/api/ravenna/sessions` | GET | Ravenna HTTP/RTSP session directory JSON |
 | `/api/ravenna/avahi/:channelId` | GET | Download Avahi `.service` XML for mDNS/DNS-SD |
+| `/api/nmos/config` | GET / PUT | Configure AMWA NMOS IS-04 registration/query server URLs, version, and node label |
+| `/api/nmos/resources` | GET | Full NMOS IS-04 JSON bundle (Node, Device, Sources, Flows, Senders, Receivers) |
+| `/api/nmos/register` | POST / DELETE | Register or deregister active senders and receivers with the NMOS registry |
+| `/api/nmos/heartbeat` | POST | Send an IS-04 node health heartbeat to the configured registry |
+| `/api/routing/flows` | GET | Scan and list SAP, Ravenna, and NMOS flows (plus imported external flows) |
+| `/api/routing/manual-flow` | POST / DELETE | Import or remove an external flow by multicast IP or pasted SDP |
+| `/api/routing/patch` | POST | Patch a discovered SAP, Ravenna, or NMOS flow into a channel input (builds IS-05 payload) |
+| `/api/routing/unpatch` | POST | Clear a patched network input from a channel |
 | `/api/benchmark` | POST | Run live DSP capacity & jitter test (`{ matrixSize, iterations }`) |
 | `/api/codebases` | GET | Manifest of all downloadable engine & controller bundles |
 | `/api/download/:bundleId/:filename` | GET | Download any source file directly |
 | `/api/readme` | GET | Raw `README.md` documentation |
+| `/api/manual` | GET | Raw `USER_MANUAL.md` operator user manual |
+| `/api/panel-config/:panelId` | GET | Active layout & encoder config for a panel station |
+| `/api/panel-config/:panelId/:profileId` | GET | Layout config for a specific hardware or virtual profile |
+| `/api/engine/health` | GET | Live 1 Hz host CPU, 1 ms DSP block timing, overload log, and debug log |
+| `/api/engine/debug` | PUT | Enable or disable verbose debug logging (auth-protected when enabled) |
+| `/api/engine/logs/clear` | POST | Clear overload and/or debug logs (auth-protected when enabled) |
+| `/api/engine/stress` | POST | Run a Float32 DSP burst to verify deadline monitoring and overload logging |
+| `/api/general-settings` | GET / PUT | Read or update WebSocket/control ports, bind interface, UI theme, and restart confirmation |
+| `/api/system/restart` | POST | Gracefully restart telemetry, reset volatile tallies, and reconnect panels (5 s cooldown) |
 | `/api/security` | GET / PUT | Read or update panel authentication, encryption, and tunnel settings |
 | `/api/users` | GET / POST | Manage salted `scrypt` hashed virtual panel accounts |
 | `/api/auth/login` | POST | Verify username/password and issue an HMAC-SHA256 Bearer session token |
@@ -259,4 +276,57 @@ Open **Remote Access** to configure secure off-site virtual panels without painf
    - Select the operator's **Panel Port**, expiry (`1h`, `24h`, `7d`), optional username hint, and email.
    - Send via **Save QR** (scannable on iOS/Android cameras), **Copy Link**, or **Send Email Invite** (`mailto:`).
    - Passwords are **never embedded** inside invite URLs, QR codes, or email drafts.
+
+---
+
+## 10. Panel Layout Configuration & Endpoint Detection
+
+Open **Panel Config** to tailor key layouts and rotary encoders per physical or virtual hardware type:
+
+- **Supported Profiles**: Virtual Desktop, Virtual Mobile, Stream Deck Studio 1U (16×2 + dual rotary encoders), Stream Deck MK.2 (5×3), Stream Deck XL (8×4), Novation Launchpad Mini MK3 (8×8 RGB + side rails), X-Keys XK-24 (4×6), ESP32-S3 Custom (3×2 + OLED + EC11), and Raspberry Pi GPIO (4×2 arcade buttons).
+- **Endpoint Detection**: Korsak detects desktop vs. mobile clients via browser metadata and supports WebHID / WebMIDI detection for directly attached Stream Deck, Launchpad, and X-Keys controllers.
+- **Per-Profile Storage**: Each station keeps independent key maps per profile, served to hardware bridges over `GET /api/panel-config/:panelId` and `GET /api/panel-config/:panelId/:profileId`.
+
+---
+
+## 11. Per-Source DSP, Echo Cancellation & Engine Health
+
+### 11.1 Per-Source DSP Chain (**Source DSP**)
+Every incoming channel has an independent DSP strip that starts **bypassed with flat EQ (0.0 dB)**:
+- **HPF / LPF**: Selectable cutoff frequency and `12` / `24 dB/oct` slope.
+- **4-Band Parametric EQ**: Low shelf, two peaking mids, and high shelf with live frequency response plot.
+- **Compressor & Limiter**: Adjustable threshold, ratio, attack, release, makeup gain, and brickwall ceiling.
+- **Optional Automatic Echo Cancellation (AEC)**: Selectable `64` / `128` / `256 ms` tail length, suppression depth, and optional reference source to prevent speaker-to-mic loop feedback.
+
+Browser virtual panels apply HPF, LPF, EQ, compressor, limiter, and echo cancellation live to the local Web Audio microphone chain.
+
+### 11.2 Real-Time Health, Overload Log & Debug Mode (**Engine Health**)
+- **Host CPU & 1 ms DSP Block Meters**: Sampled at `1 Hz` using real OS CPU tick deltas and Float32 `48 kHz / 48-sample` block timings against the `1000 µs` AES67 deadline. Compact live bars stay visible in the left sidebar.
+- **Processing Overload Log**: Records every block approaching warning (`>= 700 µs`) or exceeding deadline (`>= 1000 µs`). Click **Run DSP Stress Burst** to verify overload capture.
+- **Optional Debug Logging**: Toggle verbose DSP and engine state events without adding overhead when turned off.
+
+---
+
+## 12. General Options (Ports, Themes & Engine Restart)
+
+Open **General Options** to manage console preferences and standalone deployment settings:
+
+- **WebSocket & Control Ports**: Configure HTTP/control port, WebSocket port, WebSocket endpoint path, bind interface, AES67 base RTP port, SAP port (`9875`), and Ravenna RTSP port (`8080`). All ports are validated strictly (`1024–65535`). Click **Download .env Config** to export `korsak-runtime.env` for standalone Linux installs.
+  - *Note*: The hosted preview environment keeps port `3000` active so the web console remains reachable.
+- **UI Themes**: Switch instantly between **Broadcast Slate**, **Obsidian Gallery**, **Studio Amber**, and **Daylight Control** (saved locally in the browser).
+- **Graceful Engine Restart**: Resets volatile talk tallies, restarts the 1 Hz telemetry loop, and sends WebSocket close code `1012 Service Restart` so connected panels reconnect cleanly while keeping channels, crosspoints, DSP chains, and panel layouts intact. Optional confirmation prompt and a 5-second restart cooldown prevent accidental double-triggers.
+
+---
+
+## 13. Security Architecture & Input Hardening
+
+Korsak Intercom includes layered protections verified across the server and UI:
+
+- **Strict Input Validation & Allowlisting**: Channel updates use an explicit field allowlist with type, regex, multicast range, and finite numeric bounds clamping (no blind property merging). Channel IDs, profile IDs, panel key slots, and DSP ranges are validated on every WebSocket and HTTP request.
+- **Bounded Collections & Rate Limits**: Maximum `128` channels, `64` keys per layout, `128 KB` WebSocket frame limit, `120 messages/sec` per WebSocket client, and `256 KB` Express JSON body cap.
+- **Authentication Hardening**: Salted `scrypt` password hashing, timing-safe comparison, sliding-window login rate limiting (`10 attempts / 60 s`), bounded revoked-token cache, and auth guards on diagnostic, debug log, settings, and restart routes when panel login is enabled.
+- **Safe Output & Download Headers**: Control-character stripping and XML/SDP escaping on generated AES67 `.sdp` files and Ravenna Avahi `.service` XML, sanitized `Content-Disposition` filenames, and baseline HTTP headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: microphone=(self)`).
+- **Dependency Audit**: Verified zero known package vulnerabilities (`bun audit`).
+
+For step-by-step operator instructions, see **`USER_MANUAL.md`** (also available in-app under **Docs & README → User Manual**).
 

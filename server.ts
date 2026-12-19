@@ -11,15 +11,27 @@ import {
   type ClientMessage,
   type ConnectedPeer,
   type Crosspoint,
+  type DiscoveredNetworkFlow,
   type EngineHealthSnapshot,
   type EngineLogEntry,
   type EngineTelemetryPoint,
+  type EqBandType,
+  type GeneralSettings,
+  type IfbPriority,
   type IntercomChannel,
   type IntercomState,
+  type NetworkFlowProtocol,
+  type NmosServerConfig,
+  type PanelKeyConfig,
   type PanelProfileId,
   type ServerMessage,
+  type SourceDspConfig,
+  type UiThemeId,
+  buildNmosResourceBundle,
   createDefaultSourceDsp,
   crosspointKey,
+  deriveNmosUuid,
+  generateIs05PatchPayload,
   generateRavennaAnnouncement,
   generateSapPacket,
   generateSdp,
@@ -797,6 +809,396 @@ function broadcast(msg: ServerMessage) {
   }
 }
 
+const MAX_CHANNELS = 128;
+const MAX_KEYS_PER_LAYOUT = 64;
+const MAX_WS_PAYLOAD_BYTES = 128 * 1024;
+const MAX_WS_MSGS_PER_SEC = 120;
+const RESTART_COOLDOWN_MS = 5000;
+
+const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+const VALID_WS_PATH_RE = /^\/[a-zA-Z0-9/_-]{1,31}$/;
+const VALID_BIND_IF_RE = /^(0\.0\.0\.0|::|localhost|127\.0\.0\.1|(\d{1,3}\.){3}\d{1,3}|[a-zA-Z0-9.-]{1,64})$/;
+const VALID_MULTICAST_RE = /^(22[4-9]|23[0-9])(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+const VALID_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|amber|emerald|sky|violet|rose|slate|cyan|green|red|yellow|blue)$/;
+const VALID_UI_THEMES = new Set<UiThemeId>(['slate', 'obsidian', 'amber', 'daylight']);
+const VALID_CHANNEL_TYPES = new Set<IntercomChannel['type']>(['panel', 'partyline', 'group', 'ifb', 'aes67', 'program']);
+const VALID_PORT_CLASSES = new Set<NonNullable<IntercomChannel['portClass']>>(['panel-port', 'four-wire', 'bus']);
+const VALID_TRANSPORTS = new Set<IntercomChannel['transport']>(['opus-webrtc', 'aes67', 'usb-headset', 'local-io', 'internal']);
+const VALID_CROSSPOINT_MODES = new Set<Crosspoint['mode']>(['p2p', 'group', 'partyline', 'ifb', 'pgm']);
+const VALID_KEY_MODES = new Set<PanelKeyConfig['mode']>(['momentary', 'latch', 'both', 'listen-only']);
+const VALID_KEY_ACTIONS = new Set<NonNullable<PanelKeyConfig['action']>>([
+  'channel',
+  'level-mode',
+  'reply',
+  'page-next',
+  'page-prev',
+  'all-mute',
+  'empty',
+]);
+const VALID_EQ_TYPES = new Set<EqBandType>(['lowshelf', 'peaking', 'highshelf']);
+
+let generalSettings: GeneralSettings = {
+  httpControlPort: 3000,
+  wsPort: 3000,
+  wsPath: '/ws',
+  bindInterface: '0.0.0.0',
+  aes67BasePort: 5004,
+  sapPort: 9875,
+  ravennaRtspPort: 8080,
+  uiTheme: 'slate',
+  restartRequiresConfirmation: true,
+};
+let lastRestartAt = 0;
+let telemetryTimer: NodeJS.Timeout | null = null;
+
+function isValidId(value: unknown): value is string {
+  return typeof value === 'string' && VALID_ID_RE.test(value);
+}
+
+function clampNum(value: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeStr(value: unknown, maxLen: number, fallback = ''): string {
+  if (typeof value !== 'string') return fallback;
+  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen);
+}
+
+function sanitizeFilename(value: string): string {
+  const cleaned = value.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+  return cleaned || 'channel';
+}
+
+function sanitizeMulticastIp(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return VALID_MULTICAST_RE.test(trimmed) ? trimmed : undefined;
+}
+
+function sanitizeColor(value: unknown, fallback = '#f59e0b'): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return VALID_COLOR_RE.test(trimmed) ? trimmed : fallback;
+}
+
+function sanitizePriority(value: unknown): IfbPriority {
+  const n = typeof value === 'number' ? Math.round(value) : 0;
+  if (n === 1 || n === 2 || n === 3 || n === 4) return n;
+  return 0;
+}
+
+function sanitizeDspConfig(raw: unknown): SourceDspConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Partial<SourceDspConfig>;
+  const def = createDefaultSourceDsp();
+  const hpfSlope = d.hpf?.slopeDbOct === 24 ? 24 : 12;
+  const lpfSlope = d.lpf?.slopeDbOct === 24 ? 24 : 12;
+  const tailLen =
+    d.aec?.tailLengthMs === 64 || d.aec?.tailLengthMs === 256 ? d.aec.tailLengthMs : 128;
+
+  const rawBands = Array.isArray(d.eq?.bands) ? d.eq.bands.slice(0, 8) : def.eq.bands;
+  const bands = rawBands.map((b, i) => {
+    const fallbackBand = def.eq.bands[i] || def.eq.bands[0];
+    return {
+      id: isValidId(b?.id) ? b.id : fallbackBand.id,
+      label: sanitizeStr(b?.label, 16, fallbackBand.label),
+      type: b?.type && VALID_EQ_TYPES.has(b.type) ? b.type : fallbackBand.type,
+      freqHz: clampNum(b?.freqHz, 20, 20000, fallbackBand.freqHz),
+      gainDb: clampNum(b?.gainDb, -15, 15, 0),
+      q: clampNum(b?.q, 0.3, 8, fallbackBand.q),
+    };
+  });
+
+  return {
+    hpf: {
+      enabled: Boolean(d.hpf?.enabled),
+      freqHz: clampNum(d.hpf?.freqHz, 20, 400, def.hpf.freqHz),
+      slopeDbOct: hpfSlope,
+    },
+    lpf: {
+      enabled: Boolean(d.lpf?.enabled),
+      freqHz: clampNum(d.lpf?.freqHz, 2000, 20000, def.lpf.freqHz),
+      slopeDbOct: lpfSlope,
+    },
+    eq: {
+      enabled: Boolean(d.eq?.enabled),
+      bands: bands.length ? bands : def.eq.bands,
+    },
+    compressor: {
+      enabled: Boolean(d.compressor?.enabled),
+      thresholdDb: clampNum(d.compressor?.thresholdDb, -48, 0, def.compressor.thresholdDb),
+      ratio: clampNum(d.compressor?.ratio, 1.5, 20, def.compressor.ratio),
+      attackMs: clampNum(d.compressor?.attackMs, 1, 100, def.compressor.attackMs),
+      releaseMs: clampNum(d.compressor?.releaseMs, 20, 500, def.compressor.releaseMs),
+      makeupGainDb: clampNum(d.compressor?.makeupGainDb, 0, 18, def.compressor.makeupGainDb),
+    },
+    limiter: {
+      enabled: Boolean(d.limiter?.enabled),
+      ceilingDb: clampNum(d.limiter?.ceilingDb, -12, 0, def.limiter.ceilingDb),
+      releaseMs: clampNum(d.limiter?.releaseMs, 10, 250, def.limiter.releaseMs),
+    },
+    aec: {
+      enabled: Boolean(d.aec?.enabled),
+      tailLengthMs: tailLen,
+      suppressionDb: clampNum(d.aec?.suppressionDb, -36, -6, def.aec.suppressionDb),
+      referenceSourceId: isValidId(d.aec?.referenceSourceId) ? d.aec.referenceSourceId : '',
+    },
+  };
+}
+
+function sanitizePanelKey(raw: unknown): PanelKeyConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const k = raw as Partial<PanelKeyConfig>;
+  const slot = Math.round(clampNum(k.slot, 0, MAX_KEYS_PER_LAYOUT - 1, -1));
+  if (slot < 0) return null;
+  const action = k.action && VALID_KEY_ACTIONS.has(k.action) ? k.action : 'channel';
+  const mode = k.mode && VALID_KEY_MODES.has(k.mode) ? k.mode : 'both';
+  const targetId = action === 'channel' && isValidId(k.targetId) ? k.targetId : '';
+  return {
+    slot,
+    targetId,
+    mode,
+    action,
+    customLabel: k.customLabel ? sanitizeStr(k.customLabel, 16) : undefined,
+    customColor: k.customColor ? sanitizeColor(k.customColor) : undefined,
+    listenActive: Boolean(k.listenActive),
+  };
+}
+
+function sanitizeChannelPatch(raw: unknown): Partial<IntercomChannel> {
+  if (!raw || typeof raw !== 'object') return {};
+  const p = raw as Record<string, unknown>;
+  const out: Partial<IntercomChannel> = {};
+  if (typeof p.label === 'string') out.label = sanitizeStr(p.label, 12);
+  if (typeof p.name === 'string') out.name = sanitizeStr(p.name, 48);
+  if (typeof p.description === 'string') out.description = sanitizeStr(p.description, 160);
+  if (typeof p.type === 'string' && VALID_CHANNEL_TYPES.has(p.type as IntercomChannel['type'])) {
+    out.type = p.type as IntercomChannel['type'];
+  }
+  if (typeof p.portClass === 'string' && VALID_PORT_CLASSES.has(p.portClass as NonNullable<IntercomChannel['portClass']>)) {
+    out.portClass = p.portClass as IntercomChannel['portClass'];
+  }
+  if (typeof p.transport === 'string' && VALID_TRANSPORTS.has(p.transport as IntercomChannel['transport'])) {
+    out.transport = p.transport as IntercomChannel['transport'];
+  }
+  if (Array.isArray(p.memberIds)) {
+    out.memberIds = p.memberIds.filter(isValidId).slice(0, MAX_CHANNELS);
+  }
+  if (typeof p.programSourceId === 'string' && (p.programSourceId === '' || isValidId(p.programSourceId))) {
+    out.programSourceId = p.programSourceId;
+  }
+  if (p.ifbDimDb !== undefined) out.ifbDimDb = clampNum(p.ifbDimDb, -48, -3, -18);
+  if (p.aes67Multicast !== undefined) out.aes67Multicast = sanitizeMulticastIp(p.aes67Multicast);
+  if (p.aes67Port !== undefined) out.aes67Port = Math.round(clampNum(p.aes67Port, 1024, 65535, 5004));
+  if (p.aes67PtimeMs === 0.125 || p.aes67PtimeMs === 0.25 || p.aes67PtimeMs === 1) {
+    out.aes67PtimeMs = p.aes67PtimeMs;
+  }
+  if (p.aes67Channels === 1 || p.aes67Channels === 2) out.aes67Channels = p.aes67Channels;
+  if (p.ptpDomain !== undefined) out.ptpDomain = Math.round(clampNum(p.ptpDomain, 0, 127, 0));
+  if (typeof p.sapEnabled === 'boolean') out.sapEnabled = p.sapEnabled;
+  if (p.sapIntervalSec !== undefined) out.sapIntervalSec = Math.round(clampNum(p.sapIntervalSec, 5, 300, 30));
+  if (typeof p.ravennaEnabled === 'boolean') out.ravennaEnabled = p.ravennaEnabled;
+  if (p.ravennaRtspPort !== undefined) out.ravennaRtspPort = Math.round(clampNum(p.ravennaRtspPort, 1024, 65535, 8080));
+  if (typeof p.nmosEnabled === 'boolean') out.nmosEnabled = p.nmosEnabled;
+  if (p.opusBitrateKbps !== undefined) out.opusBitrateKbps = Math.round(clampNum(p.opusBitrateKbps, 12, 128, 32));
+  if (p.opusFrameMs === 10 || p.opusFrameMs === 20 || p.opusFrameMs === 40) out.opusFrameMs = p.opusFrameMs;
+  if (typeof p.isMuted === 'boolean') out.isMuted = p.isMuted;
+  if (p.outputGainDb !== undefined) out.outputGainDb = clampGain(clampNum(p.outputGainDb, MIN_GAIN_DB, MAX_GAIN_DB, 0));
+  if (p.inputGainDb !== undefined) out.inputGainDb = clampGain(clampNum(p.inputGainDb, MIN_GAIN_DB, MAX_GAIN_DB, 0));
+  if (typeof p.color === 'string') out.color = sanitizeColor(p.color);
+  if (p.dsp !== undefined) {
+    const dsp = sanitizeDspConfig(p.dsp);
+    if (dsp) out.dsp = dsp;
+  }
+  return out;
+}
+
+const MAX_MANUAL_FLOWS = 64;
+const NMOS_FETCH_TIMEOUT_MS = 4000;
+const NMOS_MAX_RESPONSE_BYTES = 512 * 1024;
+const VALID_FLOW_PROTOCOLS = new Set<NetworkFlowProtocol>(['sap', 'ravenna', 'nmos']);
+
+let nmosConfig: NmosServerConfig = {
+  enabled: false,
+  registryUrl: '',
+  queryUrl: '',
+  nodeLabel: 'Korsak Intercom Core',
+  apiVersion: 'v1.3',
+  heartbeatIntervalSec: 5,
+  autoRegister: false,
+  nodeId: deriveNmosUuid('korsak:node:Korsak Intercom Core'),
+  deviceId: deriveNmosUuid('korsak:device:Korsak Intercom Core'),
+  lastRegisteredAt: null,
+  lastHeartbeatAt: null,
+  lastStatus: 'idle',
+  lastError: null,
+  registeredCount: 0,
+};
+let manualFlows: DiscoveredNetworkFlow[] = [];
+let lastIs05Patch: ReturnType<typeof generateIs05PatchPayload> | null = null;
+
+function validateNmosBaseUrl(raw: unknown): { ok: true; url: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) return { ok: true, url: '' };
+  if (typeof raw !== 'string') return { ok: false, error: 'URL must be a string.' };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, url: '' };
+  if (trimmed.length > 200) return { ok: false, error: 'URL is too long (max 200 characters).' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Enter a valid http:// or https:// NMOS server URL.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Only http:// and https:// URLs are permitted for NMOS servers.' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'Embedded credentials are not allowed in NMOS URLs.' };
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return { ok: true, url: `${parsed.origin}${cleanPath}` };
+}
+
+async function fetchNmosJson(
+  url: string,
+  options: RequestInit = {}
+): Promise<{ ok: true; status: number; data: unknown } | { ok: false; status: number; error: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), NMOS_FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal, redirect: 'manual' });
+    const text = await res.text();
+    if (text.length > NMOS_MAX_RESPONSE_BYTES) {
+      return { ok: false, status: res.status, error: 'NMOS server response exceeded maximum allowed size.' };
+    }
+    let data: unknown = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text;
+      }
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: `HTTP ${res.status} from NMOS server` };
+    }
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    const msg = err instanceof Error && err.name === 'AbortError'
+      ? 'Timed out after 4 s contacting NMOS server.'
+      : err instanceof Error
+      ? err.message
+      : 'Network error contacting NMOS server.';
+    return { ok: false, status: 0, error: msg };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseSdpSummary(sdpText: string): {
+  label?: string;
+  multicastIp?: string;
+  rtpPort?: number;
+  channels: 1 | 2;
+  ptimeMs: number;
+  ptpDomain: number;
+  format: string;
+} {
+  const lines = sdpText.split(/\r?\n/).map((l) => l.trim()).slice(0, 64);
+  let label: string | undefined;
+  let multicastIp: string | undefined;
+  let rtpPort: number | undefined;
+  let channels: 1 | 2 = 1;
+  let ptimeMs = 1;
+  let ptpDomain = 0;
+  let format = 'L24/48000/1';
+
+  for (const line of lines) {
+    if (line.startsWith('s=')) label = sanitizeStr(line.slice(2), 48);
+    if (line.startsWith('c=IN IP4 ')) {
+      const candidate = line.slice(9).split('/')[0].trim();
+      if (VALID_MULTICAST_RE.test(candidate)) multicastIp = candidate;
+    }
+    if (line.startsWith('m=audio ')) {
+      const port = Number(line.split(/\s+/)[1]);
+      if (Number.isInteger(port) && port >= 1024 && port <= 65535) rtpPort = port;
+    }
+    if (line.startsWith('a=rtpmap:')) {
+      const match = line.match(/L(16|24)\/(\d+)\/(\d+)/i);
+      if (match) {
+        channels = Number(match[3]) === 2 ? 2 : 1;
+        format = `L${match[1]}/${match[2]}/${channels}`;
+      }
+    }
+    if (line.startsWith('a=ptime:')) {
+      const p = Number(line.slice(8));
+      if (Number.isFinite(p) && p > 0 && p <= 20) ptimeMs = p;
+    }
+    if (line.startsWith('a=ts-refclk:ptp=')) {
+      const tail = line.split(':').pop();
+      const d = Number(tail);
+      if (Number.isInteger(d) && d >= 0 && d <= 127) ptpDomain = d;
+    }
+  }
+  return { label, multicastIp, rtpPort, channels, ptimeMs, ptpDomain, format };
+}
+
+function validateGeneralSettingsPatch(raw: unknown): { ok: true; next: GeneralSettings } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Invalid settings payload.' };
+  }
+  const b = raw as Record<string, unknown>;
+  const next: GeneralSettings = { ...generalSettings };
+
+  const portFields: Array<keyof Pick<GeneralSettings, 'httpControlPort' | 'wsPort' | 'aes67BasePort' | 'sapPort' | 'ravennaRtspPort'>> = [
+    'httpControlPort',
+    'wsPort',
+    'aes67BasePort',
+    'sapPort',
+    'ravennaRtspPort',
+  ];
+  for (const field of portFields) {
+    if (b[field] !== undefined) {
+      const n = Number(b[field]);
+      if (!Number.isInteger(n) || n < 1024 || n > 65535) {
+        return { ok: false, error: `Port "${field}" must be an integer between 1024 and 65535.` };
+      }
+      next[field] = n;
+    }
+  }
+
+  if (b.wsPath !== undefined) {
+    const p = typeof b.wsPath === 'string' ? b.wsPath.trim() : '';
+    if (!VALID_WS_PATH_RE.test(p)) {
+      return { ok: false, error: 'WebSocket path must start with "/" and contain only letters, digits, "_", "-", or "/".' };
+    }
+    next.wsPath = p;
+  }
+
+  if (b.bindInterface !== undefined) {
+    const iface = typeof b.bindInterface === 'string' ? b.bindInterface.trim() : '';
+    if (!VALID_BIND_IF_RE.test(iface)) {
+      return { ok: false, error: 'Bind interface must be a valid IPv4 address, hostname, "0.0.0.0", or "::".' };
+    }
+    next.bindInterface = iface;
+  }
+
+  if (b.uiTheme !== undefined) {
+    if (typeof b.uiTheme !== 'string' || !VALID_UI_THEMES.has(b.uiTheme as UiThemeId)) {
+      return { ok: false, error: 'Unknown UI theme selection.' };
+    }
+    next.uiTheme = b.uiTheme as UiThemeId;
+  }
+
+  if (typeof b.restartRequiresConfirmation === 'boolean') {
+    next.restartRequiresConfirmation = b.restartRequiresConfirmation;
+  }
+
+  return { ok: true, next };
+}
+
 function syncPeersList() {
   const activePeers: ConnectedPeer[] = [];
   for (const entry of clients.values()) {
@@ -806,6 +1208,7 @@ function syncPeersList() {
 }
 
 function clampGain(db: number): number {
+  if (!Number.isFinite(db)) return 0;
   return Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, Math.round(db * 2) / 2));
 }
 
@@ -824,14 +1227,14 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
             : 'virtual-desktop';
         entry.peer = {
           id: peerId,
-          name: msg.name,
-          channelId: msg.channelId,
+          name: sanitizeStr(msg.name, 48, 'Operator'),
+          channelId: isValidId(msg.channelId) ? msg.channelId : 'dir',
           clientType: msg.clientType,
           transport: msg.transport,
           panelProfileId: inferredProfile,
           detectedVia: msg.detectedVia ?? 'peer-report',
-          hardwareModel: msg.hardwareModel || getPanelProfile(inferredProfile).shortName,
-          endpointDetail: msg.endpointDetail,
+          hardwareModel: sanitizeStr(msg.hardwareModel, 48, getPanelProfile(inferredProfile).shortName),
+          endpointDetail: msg.endpointDetail ? sanitizeStr(msg.endpointDetail, 120) : undefined,
           connectedAt: Date.now(),
         };
         syncPeersList();
@@ -842,27 +1245,54 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
 
     case 'channel:create': {
       const raw = msg.channel;
-      if (!raw.id || state.channels.some((c) => c.id === raw.id)) {
-        return; // Idempotent guard
+      if (!raw || !isValidId(raw.id) || state.channels.some((c) => c.id === raw.id)) {
+        return; // Idempotent guard & strict ID check
       }
+      if (state.channels.length >= MAX_CHANNELS) {
+        return;
+      }
+      const chType = VALID_CHANNEL_TYPES.has(raw.type) ? raw.type : 'panel';
       const inferredClass =
-        raw.portClass ??
-        (raw.type === 'panel'
+        raw.portClass && VALID_PORT_CLASSES.has(raw.portClass)
+          ? raw.portClass
+          : chType === 'panel'
           ? 'panel-port'
-          : raw.type === 'partyline' || raw.type === 'group'
+          : chType === 'partyline' || chType === 'group'
           ? 'bus'
-          : 'four-wire');
-      const isAes = raw.transport === 'aes67' || Boolean(raw.aes67Multicast);
+          : 'four-wire';
+      const transport = VALID_TRANSPORTS.has(raw.transport) ? raw.transport : 'internal';
+      const safeMulticast = sanitizeMulticastIp(raw.aes67Multicast);
+      const isAes = transport === 'aes67' || Boolean(safeMulticast);
       const ch: IntercomChannel = {
-        ...raw,
+        id: raw.id,
+        label: sanitizeStr(raw.label, 12, raw.id.toUpperCase()),
+        name: sanitizeStr(raw.name, 48, raw.id),
+        type: chType,
         portClass: inferredClass,
+        transport,
+        description: sanitizeStr(raw.description, 160),
+        memberIds: Array.isArray(raw.memberIds) ? raw.memberIds.filter(isValidId).slice(0, MAX_CHANNELS) : undefined,
+        programSourceId: isValidId(raw.programSourceId) ? raw.programSourceId : undefined,
+        ifbDimDb: clampNum(raw.ifbDimDb, -48, -3, -18),
+        aes67Multicast: isAes ? safeMulticast : undefined,
+        aes67Port: isAes ? Math.round(clampNum(raw.aes67Port, 1024, 65535, generalSettings.aes67BasePort)) : undefined,
+        aes67PtimeMs: raw.aes67PtimeMs === 0.125 || raw.aes67PtimeMs === 0.25 || raw.aes67PtimeMs === 1 ? raw.aes67PtimeMs : 1,
+        aes67Channels: raw.aes67Channels === 2 ? 2 : 1,
+        ptpDomain: Math.round(clampNum(raw.ptpDomain, 0, 127, 0)),
         sapEnabled: isAes ? (raw.sapEnabled ?? true) : false,
-        sapIntervalSec: isAes ? (raw.sapIntervalSec ?? 30) : undefined,
+        sapIntervalSec: isAes ? Math.round(clampNum(raw.sapIntervalSec, 5, 300, 30)) : undefined,
         ravennaEnabled: isAes ? (raw.ravennaEnabled ?? true) : false,
-        ravennaRtspPort: isAes ? (raw.ravennaRtspPort ?? 8080) : undefined,
-        dsp: raw.dsp ?? createDefaultSourceDsp(),
+        ravennaRtspPort: isAes ? Math.round(clampNum(raw.ravennaRtspPort, 1024, 65535, generalSettings.ravennaRtspPort)) : undefined,
+        nmosEnabled: isAes ? (raw.nmosEnabled ?? true) : false,
+        opusBitrateKbps: Math.round(clampNum(raw.opusBitrateKbps, 12, 128, 32)),
+        opusFrameMs: raw.opusFrameMs === 10 || raw.opusFrameMs === 40 ? raw.opusFrameMs : 20,
+        isMuted: Boolean(raw.isMuted),
+        outputGainDb: clampGain(clampNum(raw.outputGainDb, MIN_GAIN_DB, MAX_GAIN_DB, 0)),
+        inputGainDb: clampGain(clampNum(raw.inputGainDb, MIN_GAIN_DB, MAX_GAIN_DB, 0)),
+        color: sanitizeColor(raw.color),
+        dsp: sanitizeDspConfig(raw.dsp) ?? createDefaultSourceDsp(),
         activeTalkerCount: 0,
-        isTransmitting: raw.type === 'program',
+        isTransmitting: chType === 'program',
         createdAt: Date.now(),
       };
       state.channels.push(ch);
@@ -979,9 +1409,15 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     }
 
     case 'channel:update': {
+      if (!isValidId(msg.channelId)) return;
       const ch = state.channels.find((c) => c.id === msg.channelId);
       if (!ch) return;
-      Object.assign(ch, msg.patch);
+      const safePatch = sanitizeChannelPatch(msg.patch);
+      for (const [key, value] of Object.entries(safePatch)) {
+        if (value !== undefined) {
+          (ch as unknown as Record<string, unknown>)[key] = value;
+        }
+      }
       recomputeDerivedState();
       recordSwap('channel_update', `Updated ${ch.label} parameters`);
       broadcast({ type: 'state:delta', state });
@@ -1023,7 +1459,7 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     }
 
     case 'crosspoint:set': {
-      if (msg.sourceId === msg.destId) return;
+      if (!isValidId(msg.sourceId) || !isValidId(msg.destId) || msg.sourceId === msg.destId) return;
       const key = crosspointKey(msg.sourceId, msg.destId);
       const existing = state.crosspoints[key];
       const dest = state.channels.find((c) => c.id === msg.destId);
@@ -1041,16 +1477,17 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           ? 'group'
           : 'p2p';
 
+      const requestedMode = msg.mode && VALID_CROSSPOINT_MODES.has(msg.mode) ? msg.mode : undefined;
       state.crosspoints[key] = {
         sourceId: msg.sourceId,
         destId: msg.destId,
         gainDb: msg.gainDb !== undefined ? clampGain(msg.gainDb) : existing?.gainDb ?? 0,
-        muted: msg.muted !== undefined ? msg.muted : existing?.muted ?? false,
-        mode: msg.mode ?? existing?.mode ?? defaultMode,
+        muted: msg.muted !== undefined ? Boolean(msg.muted) : existing?.muted ?? false,
+        mode: requestedMode ?? existing?.mode ?? defaultMode,
         active: existing?.active ?? (defaultMode === 'pgm'),
         isDimmed: existing?.isDimmed ?? false,
         dimDb: msg.dimDb !== undefined ? clampGain(msg.dimDb) : existing?.dimDb ?? dest.ifbDimDb ?? -18,
-        ifbPriority: msg.ifbPriority !== undefined ? msg.ifbPriority : existing?.ifbPriority ?? 0,
+        ifbPriority: msg.ifbPriority !== undefined ? sanitizePriority(msg.ifbPriority) : existing?.ifbPriority ?? 0,
         dimmedBySourceId: existing?.dimmedBySourceId,
       };
       recomputeDerivedState();
@@ -1063,19 +1500,21 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     }
 
     case 'ifb:configure': {
+      if (!isValidId(msg.channelId)) return;
       const ch = state.channels.find((c) => c.id === msg.channelId);
       if (!ch) return;
 
       // Ensure channel is configured as an IFB output
       ch.type = 'ifb';
       if (msg.dimDb !== undefined) {
-        ch.ifbDimDb = Math.max(-48, Math.min(-3, msg.dimDb));
+        ch.ifbDimDb = clampNum(msg.dimDb, -48, -3, -18);
         for (const xp of Object.values(state.crosspoints)) {
           if (xp.destId === ch.id) xp.dimDb = ch.ifbDimDb;
         }
       }
 
       if (msg.defaultSourceId !== undefined && msg.defaultSourceId !== ch.programSourceId) {
+        if (msg.defaultSourceId !== '' && !state.channels.some((c) => c.id === msg.defaultSourceId)) return;
         const oldFeed = ch.programSourceId;
         if (oldFeed) {
           const oldKey = crosspointKey(oldFeed, ch.id);
@@ -1100,10 +1539,13 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         }
       }
 
-      if (msg.sourcePriorities) {
-        ch.ifbSourcePriorities = { ...(ch.ifbSourcePriorities || {}), ...msg.sourcePriorities };
-        for (const [srcId, prio] of Object.entries(msg.sourcePriorities)) {
-          if (srcId === ch.id || srcId === ch.programSourceId) continue;
+      if (msg.sourcePriorities && typeof msg.sourcePriorities === 'object') {
+        const sanitizedPriorities: Record<string, IfbPriority> = { ...(ch.ifbSourcePriorities || {}) };
+        for (const [srcId, rawPrio] of Object.entries(msg.sourcePriorities)) {
+          if (!isValidId(srcId) || srcId === ch.id || srcId === ch.programSourceId) continue;
+          if (!state.channels.some((c) => c.id === srcId)) continue;
+          const prio = sanitizePriority(rawPrio);
+          sanitizedPriorities[srcId] = prio;
           const k = crosspointKey(srcId, ch.id);
           if (state.crosspoints[k]) {
             state.crosspoints[k].ifbPriority = prio;
@@ -1122,6 +1564,7 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
             };
           }
         }
+        ch.ifbSourcePriorities = sanitizedPriorities;
       }
 
       recomputeDerivedState();
@@ -1213,6 +1656,9 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     }
 
     case 'panel:setKey': {
+      if (!isValidId(msg.panelId)) return;
+      const safeKey = sanitizePanelKey(msg.key);
+      if (!safeKey) return;
       const targetProfile: PanelProfileId =
         msg.profileId && msg.profileId in PANEL_PROFILE_MAP
           ? msg.profileId
@@ -1232,13 +1678,13 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         );
       }
       const list = state.panelProfileLayouts[msg.panelId][targetProfile]!;
-      const idx = list.findIndex((k) => k.slot === msg.key.slot);
-      if (msg.key.action === 'empty') {
+      const idx = list.findIndex((k) => k.slot === safeKey.slot);
+      if (safeKey.action === 'empty') {
         if (idx >= 0) list.splice(idx, 1);
       } else if (idx >= 0) {
-        list[idx] = msg.key;
-      } else {
-        list.push(msg.key);
+        list[idx] = safeKey;
+      } else if (list.length < MAX_KEYS_PER_LAYOUT) {
+        list.push(safeKey);
         list.sort((a, b) => a.slot - b.slot);
       }
       // Keep flat panelLayouts mirror in sync for legacy consumers
@@ -1254,19 +1700,27 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     }
 
     case 'panel:setLayout': {
-      if (!(msg.profileId in PANEL_PROFILE_MAP)) return;
+      if (!isValidId(msg.panelId) || !(msg.profileId in PANEL_PROFILE_MAP) || !Array.isArray(msg.keys)) return;
       if (!state.panelProfileLayouts[msg.panelId]) {
         state.panelProfileLayouts[msg.panelId] = {};
       }
-      const cleaned = [...msg.keys]
-        .filter((k) => k.action !== 'empty')
+      const cleaned = msg.keys
+        .slice(0, MAX_KEYS_PER_LAYOUT)
+        .map(sanitizePanelKey)
+        .filter((k): k is PanelKeyConfig => k !== null && k.action !== 'empty')
         .sort((a, b) => a.slot - b.slot);
       state.panelProfileLayouts[msg.panelId][msg.profileId] = cleaned;
-      if (msg.encoderConfig) {
+      if (msg.encoderConfig && typeof msg.encoderConfig === 'object') {
+        const safeEnc: Record<string, string> = {};
+        for (const [ek, ev] of Object.entries(msg.encoderConfig).slice(0, 16)) {
+          if (isValidId(ek) && typeof ev === 'string') {
+            safeEnc[ek] = sanitizeStr(ev, 48);
+          }
+        }
         if (!state.panelEncoderConfigs[msg.panelId]) {
           state.panelEncoderConfigs[msg.panelId] = {};
         }
-        state.panelEncoderConfigs[msg.panelId][msg.profileId] = msg.encoderConfig;
+        state.panelEncoderConfigs[msg.panelId][msg.profileId] = safeEnc;
       }
       if (state.panelAssignedProfile[msg.panelId] === msg.profileId || !state.panelLayouts[msg.panelId]) {
         state.panelLayouts[msg.panelId] = cleaned;
@@ -1316,16 +1770,19 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     }
 
     case 'dsp:set': {
+      if (!isValidId(msg.channelId)) return;
       const ch = state.channels.find((c) => c.id === msg.channelId);
       if (!ch) return;
-      ch.dsp = msg.dsp;
+      const safeDsp = sanitizeDspConfig(msg.dsp);
+      if (!safeDsp) return;
+      ch.dsp = safeDsp;
       const enabled: string[] = [];
-      if (msg.dsp.hpf.enabled) enabled.push(`HPF ${msg.dsp.hpf.freqHz}Hz`);
-      if (msg.dsp.lpf.enabled) enabled.push(`LPF ${msg.dsp.lpf.freqHz}Hz`);
-      if (msg.dsp.eq.enabled) enabled.push('EQ');
-      if (msg.dsp.compressor.enabled) enabled.push(`Comp ${msg.dsp.compressor.ratio}:1`);
-      if (msg.dsp.limiter.enabled) enabled.push(`Lim ${msg.dsp.limiter.ceilingDb}dB`);
-      if (msg.dsp.aec.enabled) enabled.push(`AEC ${msg.dsp.aec.tailLengthMs}ms`);
+      if (safeDsp.hpf.enabled) enabled.push(`HPF ${safeDsp.hpf.freqHz}Hz`);
+      if (safeDsp.lpf.enabled) enabled.push(`LPF ${safeDsp.lpf.freqHz}Hz`);
+      if (safeDsp.eq.enabled) enabled.push('EQ');
+      if (safeDsp.compressor.enabled) enabled.push(`Comp ${safeDsp.compressor.ratio}:1`);
+      if (safeDsp.limiter.enabled) enabled.push(`Lim ${safeDsp.limiter.ceilingDb}dB`);
+      if (safeDsp.aec.enabled) enabled.push(`AEC ${safeDsp.aec.tailLengthMs}ms`);
       pushEngineLog(
         'debug',
         'dsp',
@@ -1420,6 +1877,12 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'microphone=(self)');
+    next();
+  });
   app.use(express.json({ limit: '256kb' }));
 
   const isHttpsRequest = (req: express.Request): boolean => {
@@ -1531,7 +1994,8 @@ async function startServer() {
     const result = authenticatePanelUser(
       String(body.username || ''),
       String(body.password || ''),
-      encrypted || isLocalHost
+      encrypted || isLocalHost,
+      req.ip || 'unknown'
     );
     if (!result.ok) {
       res.status(401).json({ error: result.error });
@@ -1626,6 +2090,7 @@ async function startServer() {
   });
 
   app.put('/api/engine/debug', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
     const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
     state.debugLoggingEnabled = enabled;
     if (state.engineHealth) state.engineHealth.debugLoggingEnabled = enabled;
@@ -1635,6 +2100,7 @@ async function startServer() {
   });
 
   app.post('/api/engine/logs/clear', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
     const kind = ((req.body as { kind?: string })?.kind || 'all') as 'overload' | 'debug' | 'all';
     if (kind === 'overload' || kind === 'all') state.overloadLog = [];
     if (kind === 'debug' || kind === 'all') state.debugLog = [];
@@ -1645,12 +2111,96 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/engine/stress', (_req, res) => {
+  app.post('/api/engine/stress', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
     // Runs a real Float32 DSP burst heavy enough to exercise the 1 ms deadline & overload logger
     const snap = collectEngineHealthSnapshot(140);
     broadcast({ type: 'engine:telemetry', health: snap });
     broadcast({ type: 'state:delta', state });
     res.json({ health: snap, overloadLog: state.overloadLog });
+  });
+
+  // General Options: ports, WebSocket path, UI theme & graceful engine restart
+  app.get('/api/general-settings', (_req, res) => {
+    res.json({
+      settings: generalSettings,
+      activeRuntimePort: PORT,
+      activeWsPath: '/ws',
+      previewLockedToPort3000: true,
+      lastRestartAt: lastRestartAt || null,
+    });
+  });
+
+  app.put('/api/general-settings', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const validated = validateGeneralSettingsPatch(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+    generalSettings = validated.next;
+    pushEngineLog(
+      'info',
+      'engine',
+      `Updated general options (HTTP ${generalSettings.httpControlPort}, WS ${generalSettings.wsPort}${generalSettings.wsPath}, theme ${generalSettings.uiTheme})`
+    );
+    res.json({
+      settings: generalSettings,
+      activeRuntimePort: PORT,
+      activeWsPath: '/ws',
+      previewLockedToPort3000: true,
+      restartRequiredForPorts:
+        generalSettings.httpControlPort !== PORT ||
+        generalSettings.wsPort !== PORT ||
+        generalSettings.wsPath !== '/ws',
+    });
+  });
+
+  app.post('/api/system/restart', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const now = Date.now();
+    if (now - lastRestartAt < RESTART_COOLDOWN_MS) {
+      const waitSec = Math.ceil((RESTART_COOLDOWN_MS - (now - lastRestartAt)) / 1000);
+      res.status(429).json({ error: `Restart cooldown active. Try again in ${waitSec}s.` });
+      return;
+    }
+    lastRestartAt = now;
+
+    // Reset volatile talk tallies & recompute derived state while preserving configuration
+    for (const xp of Object.values(state.crosspoints)) {
+      if (xp.mode !== 'pgm' && xp.mode !== 'partyline' && xp.mode !== 'group') {
+        xp.active = false;
+      }
+      xp.isDimmed = false;
+      xp.dimmedBySourceId = undefined;
+    }
+    recomputeDerivedState();
+    recordSwap('preset_load', 'Graceful intercom engine restart completed');
+    pushEngineLog('info', 'engine', 'Intercom engine restarted cleanly; reconnecting active panels');
+
+    // Restart telemetry sampling timer
+    if (telemetryTimer) clearInterval(telemetryTimer);
+    telemetryTimer = setInterval(() => {
+      const health = collectEngineHealthSnapshot();
+      if (clients.size > 0) {
+        broadcast({ type: 'engine:telemetry', health });
+      }
+    }, 1000);
+
+    res.json({
+      ok: true,
+      restartedAt: lastRestartAt,
+      note: 'Active WebSocket clients are being asked to reconnect (code 1012). Port changes apply on standalone Linux installs via the exported .env file.',
+    });
+
+    // Brief delay so HTTP response flushes before WS clients receive 1012 Service Restart
+    setTimeout(() => {
+      for (const entry of clients.values()) {
+        if (entry.ws.readyState === WebSocket.OPEN) {
+          entry.ws.close(1012, 'Service Restart');
+        }
+      }
+    }, 180);
   });
 
   // Hardware & virtual panel layout configuration API (consumed by Stream Deck, Launchpad, X-Keys, ESP32-S3, RPi GPIO)
@@ -1713,7 +2263,7 @@ async function startServer() {
       return;
     }
     res.setHeader('Content-Type', 'application/sdp');
-    res.setHeader('Content-Disposition', `attachment; filename="${ch.id}.sdp"`);
+    res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(ch.id)}.sdp"`);
     res.send(generateSdp(ch));
   });
 
@@ -1744,8 +2294,433 @@ async function startServer() {
     }
     const ann = generateRavennaAnnouncement(ch);
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="korsak-${ch.id}.service"`);
+    res.setHeader('Content-Disposition', `attachment; filename="korsak-${sanitizeFilename(ch.id)}.service"`);
     res.send(ann.avahiServiceXml);
+  });
+
+  // AMWA NMOS IS-04 Registration & Resource Bundle APIs
+  app.get('/api/nmos/config', (_req, res) => {
+    res.json({
+      config: nmosConfig,
+      enabledFlowCount: state.channels.filter(
+        (c) => (c.transport === 'aes67' || Boolean(c.aes67Multicast)) && c.nmosEnabled !== false
+      ).length,
+    });
+  });
+
+  app.put('/api/nmos/config', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const regCheck = validateNmosBaseUrl(body.registryUrl ?? nmosConfig.registryUrl);
+    if (!regCheck.ok) {
+      res.status(400).json({ error: `Registration URL: ${regCheck.error}` });
+      return;
+    }
+    const queryCheck = validateNmosBaseUrl(body.queryUrl ?? nmosConfig.queryUrl);
+    if (!queryCheck.ok) {
+      res.status(400).json({ error: `Query URL: ${queryCheck.error}` });
+      return;
+    }
+    const nextLabel = body.nodeLabel !== undefined
+      ? sanitizeStr(body.nodeLabel, 48, 'Korsak Intercom Core')
+      : nmosConfig.nodeLabel;
+    const apiVersion = body.apiVersion === 'v1.2' ? 'v1.2' : 'v1.3';
+    nmosConfig = {
+      ...nmosConfig,
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : nmosConfig.enabled,
+      registryUrl: regCheck.url,
+      queryUrl: queryCheck.url,
+      nodeLabel: nextLabel || 'Korsak Intercom Core',
+      apiVersion,
+      heartbeatIntervalSec: Math.round(clampNum(body.heartbeatIntervalSec, 2, 60, nmosConfig.heartbeatIntervalSec)),
+      autoRegister: typeof body.autoRegister === 'boolean' ? body.autoRegister : nmosConfig.autoRegister,
+      nodeId: deriveNmosUuid(`korsak:node:${nextLabel || 'Korsak Intercom Core'}`),
+      deviceId: deriveNmosUuid(`korsak:device:${nextLabel || 'Korsak Intercom Core'}`),
+    };
+    pushEngineLog('info', 'nmos', `Updated NMOS config (${nmosConfig.registryUrl || 'no registry URL set'})`);
+    res.json({ config: nmosConfig });
+  });
+
+  app.get('/api/nmos/resources', (_req, res) => {
+    const bundle = buildNmosResourceBundle(state.channels, nmosConfig, '10.20.0.10', generalSettings.httpControlPort);
+    res.json({ apiVersion: nmosConfig.apiVersion, ...bundle });
+  });
+
+  app.post('/api/nmos/register', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!nmosConfig.registryUrl) {
+      res.status(400).json({ error: 'Configure an NMOS Registration Server URL first.' });
+      return;
+    }
+    const channelFilter = isValidId((req.body as { channelId?: string })?.channelId)
+      ? (req.body as { channelId?: string }).channelId
+      : undefined;
+    const targetChannels = channelFilter
+      ? state.channels.filter((c) => c.id === channelFilter)
+      : state.channels;
+    const bundle = buildNmosResourceBundle(targetChannels, nmosConfig, '10.20.0.10', generalSettings.httpControlPort);
+    const endpoint = `${nmosConfig.registryUrl}/x-nmos/registration/${nmosConfig.apiVersion}/resource`;
+
+    const items: Array<{ type: string; data: Record<string, unknown> }> = [
+      { type: 'node', data: bundle.node },
+      { type: 'device', data: bundle.device },
+      ...bundle.sources.map((data) => ({ type: 'source', data })),
+      ...bundle.flows.map((data) => ({ type: 'flow', data })),
+      ...bundle.senders.map((data) => ({ type: 'sender', data })),
+      ...bundle.receivers.map((data) => ({ type: 'receiver', data })),
+    ];
+
+    const results: Array<{ type: string; id: string; ok: boolean; status: number; error?: string }> = [];
+    for (const item of items) {
+      const r = await fetchNmosJson(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(item),
+      });
+      const id = String(item.data.id || '');
+      results.push(r.ok ? { type: item.type, id, ok: true, status: r.status } : { type: item.type, id, ok: false, status: r.status, error: r.error });
+      if (!r.ok && r.status === 0) {
+        // Stop early on unreachable registry rather than waiting for every resource timeout
+        break;
+      }
+    }
+
+    const okCount = results.filter((r) => r.ok).length;
+    const allOk = okCount === items.length && results.length === items.length;
+    const firstErr = results.find((r) => !r.ok)?.error || null;
+    nmosConfig = {
+      ...nmosConfig,
+      enabled: true,
+      lastRegisteredAt: allOk ? Date.now() : nmosConfig.lastRegisteredAt,
+      lastStatus: allOk ? 'registered' : 'error',
+      lastError: allOk ? null : firstErr,
+      registeredCount: allOk ? items.length : okCount,
+    };
+    pushEngineLog(
+      allOk ? 'info' : 'warning',
+      'nmos',
+      allOk
+        ? `Registered ${items.length} NMOS IS-04 resources with ${nmosConfig.registryUrl}`
+        : `NMOS registration failed (${okCount}/${items.length}): ${firstErr}`
+    );
+    res.status(allOk ? 200 : 502).json({
+      ok: allOk,
+      config: nmosConfig,
+      attempted: items.length,
+      succeeded: okCount,
+      results,
+      error: firstErr,
+    });
+  });
+
+  app.post('/api/nmos/heartbeat', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!nmosConfig.registryUrl) {
+      res.status(400).json({ error: 'Configure an NMOS Registration Server URL first.' });
+      return;
+    }
+    const url = `${nmosConfig.registryUrl}/x-nmos/registration/${nmosConfig.apiVersion}/health/nodes/${encodeURIComponent(nmosConfig.nodeId)}`;
+    const r = await fetchNmosJson(url, { method: 'POST' });
+    if (!r.ok) {
+      nmosConfig.lastStatus = 'error';
+      nmosConfig.lastError = r.error;
+      res.status(502).json({ ok: false, error: r.error, config: nmosConfig });
+      return;
+    }
+    nmosConfig.lastHeartbeatAt = Date.now();
+    nmosConfig.lastStatus = 'registered';
+    nmosConfig.lastError = null;
+    res.json({ ok: true, config: nmosConfig });
+  });
+
+  app.delete('/api/nmos/register', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!nmosConfig.registryUrl) {
+      res.status(400).json({ error: 'Configure an NMOS Registration Server URL first.' });
+      return;
+    }
+    const url = `${nmosConfig.registryUrl}/x-nmos/registration/${nmosConfig.apiVersion}/resource/nodes/${encodeURIComponent(nmosConfig.nodeId)}`;
+    const r = await fetchNmosJson(url, { method: 'DELETE' });
+    nmosConfig.lastStatus = r.ok ? 'idle' : 'error';
+    nmosConfig.lastError = r.ok ? null : r.error;
+    nmosConfig.registeredCount = r.ok ? 0 : nmosConfig.registeredCount;
+    res.status(r.ok ? 200 : 502).json({ ok: r.ok, error: r.ok ? undefined : r.error, config: nmosConfig });
+  });
+
+  // Network Audio Routing & Multi-Protocol Discovery (SAP, Ravenna, NMOS)
+  app.get('/api/routing/flows', async (_req, res) => {
+    const now = Date.now();
+    const flows: DiscoveredNetworkFlow[] = [];
+    const aesChannels = state.channels.filter((c) => c.transport === 'aes67' || Boolean(c.aes67Multicast));
+
+    for (const ch of aesChannels) {
+      const mcast = ch.aes67Multicast || '239.69.1.10';
+      const port = ch.aes67Port || 5004;
+      const chCount: 1 | 2 = ch.aes67Channels === 2 ? 2 : 1;
+      const ptimeMs = ch.aes67PtimeMs || 1;
+      const format = `L24/48000/${chCount}`;
+      const sdp = generateSdp(ch);
+
+      if (ch.sapEnabled !== false) {
+        flows.push({
+          id: `sap:${ch.id}`,
+          label: `${ch.label} (${ch.name})`,
+          description: `SAP multicast announcement on 239.255.255.255:9875`,
+          protocol: 'sap',
+          origin: 'Korsak SAP Announcer',
+          multicastIp: mcast,
+          rtpPort: port,
+          format,
+          channels: chCount,
+          ptimeMs,
+          ptpDomain: ch.ptpDomain ?? 0,
+          sdp,
+          sourceChannelId: ch.id,
+          sourceKind: 'local-engine',
+          discoveredAt: now,
+        });
+      }
+
+      if (ch.ravennaEnabled !== false) {
+        const ann = generateRavennaAnnouncement(ch);
+        flows.push({
+          id: `rav:${ch.id}`,
+          label: `${ch.label} (${ch.name})`,
+          description: `Ravenna mDNS session (_ravenna_session._sub._rtsp._tcp.local)`,
+          protocol: 'ravenna',
+          origin: ann.hostTarget,
+          multicastIp: mcast,
+          rtpPort: port,
+          format,
+          channels: chCount,
+          ptimeMs,
+          ptpDomain: ch.ptpDomain ?? 0,
+          sdp,
+          rtspUrl: ann.rtspUrl,
+          sourceChannelId: ch.id,
+          sourceKind: 'local-engine',
+          discoveredAt: now,
+        });
+      }
+
+      if (ch.nmosEnabled !== false) {
+        flows.push({
+          id: `nmos:local:${ch.id}`,
+          label: `${ch.label} TX`,
+          description: `Local Korsak NMOS IS-04 sender`,
+          protocol: 'nmos',
+          origin: nmosConfig.nodeLabel,
+          multicastIp: mcast,
+          rtpPort: port,
+          format,
+          channels: chCount,
+          ptimeMs,
+          ptpDomain: ch.ptpDomain ?? 0,
+          sdp,
+          nmosSenderId: ch.nmosSenderId || deriveNmosUuid(`korsak:sender:${ch.id}`),
+          nmosFlowId: deriveNmosUuid(`korsak:flow:${ch.id}`),
+          sourceChannelId: ch.id,
+          sourceKind: 'local-engine',
+          discoveredAt: now,
+        });
+      }
+    }
+
+    // Attempt live IS-04 Query API discovery when an NMOS URL is configured
+    let nmosQueryStatus: { queried: boolean; ok: boolean; error?: string; remoteCount: number } = {
+      queried: false,
+      ok: false,
+      remoteCount: 0,
+    };
+    const queryBase = nmosConfig.queryUrl || nmosConfig.registryUrl;
+    if (queryBase) {
+      nmosQueryStatus.queried = true;
+      const qr = await fetchNmosJson(`${queryBase}/x-nmos/query/${nmosConfig.apiVersion}/senders`);
+      if (qr.ok && Array.isArray(qr.data)) {
+        nmosQueryStatus.ok = true;
+        for (const item of qr.data.slice(0, 128)) {
+          if (!item || typeof item !== 'object') continue;
+          const s = item as Record<string, unknown>;
+          const senderId = sanitizeStr(s.id, 64);
+          if (!senderId) continue;
+          const tags = (s.tags && typeof s.tags === 'object' ? s.tags : {}) as Record<string, unknown>;
+          const mcastTag = Array.isArray(tags.multicast) ? String(tags.multicast[0] || '') : '';
+          const [mIpRaw, mPortRaw] = mcastTag.split(':');
+          const mcast = sanitizeMulticastIp(mIpRaw) || '239.69.10.1';
+          const port = Math.round(clampNum(mPortRaw, 1024, 65535, 5004));
+          flows.push({
+            id: `nmos:remote:${senderId}`,
+            label: sanitizeStr(s.label, 48, senderId),
+            description: sanitizeStr(s.description, 120, 'External NMOS IS-04 sender'),
+            protocol: 'nmos',
+            origin: queryBase,
+            multicastIp: mcast,
+            rtpPort: port,
+            format: 'L24/48000/1',
+            channels: 1,
+            ptimeMs: 1,
+            ptpDomain: 0,
+            nmosSenderId: senderId,
+            nmosFlowId: sanitizeStr(s.flow_id, 64),
+            sourceKind: 'nmos-registry',
+            discoveredAt: now,
+          });
+          nmosQueryStatus.remoteCount += 1;
+        }
+      } else if (!qr.ok) {
+        nmosQueryStatus.error = qr.error;
+      }
+    }
+
+    res.json({
+      flows: [...flows, ...manualFlows],
+      nmosQueryStatus,
+      nmosConfig,
+      lastIs05Patch,
+      scannedAt: now,
+    });
+  });
+
+  app.post('/api/routing/manual-flow', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (manualFlows.length >= MAX_MANUAL_FLOWS) {
+      res.status(400).json({ error: `Maximum of ${MAX_MANUAL_FLOWS} imported external flows reached.` });
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const protocol: NetworkFlowProtocol =
+      typeof body.protocol === 'string' && VALID_FLOW_PROTOCOLS.has(body.protocol as NetworkFlowProtocol)
+        ? (body.protocol as NetworkFlowProtocol)
+        : 'sap';
+
+    const rawSdp = typeof body.sdp === 'string' ? body.sdp.slice(0, 8192) : '';
+    const parsed = rawSdp ? parseSdpSummary(rawSdp) : { channels: 1 as const, ptimeMs: 1, ptpDomain: 0, format: 'L24/48000/1' };
+
+    const multicastIp = sanitizeMulticastIp(body.multicastIp) || parsed.multicastIp;
+    if (!multicastIp) {
+      res.status(400).json({ error: 'Provide a valid multicast IPv4 address (224.0.0.0–239.255.255.255) or an SDP containing c=IN IP4.' });
+      return;
+    }
+    const rtpPort = Math.round(clampNum(body.rtpPort ?? parsed.rtpPort, 1024, 65535, 5004));
+    const label = sanitizeStr(body.label || parsed.label, 48, `Flow ${multicastIp}`);
+    const origin = sanitizeStr(body.origin, 64, protocol === 'sap' ? 'Manual SAP/SDP' : protocol === 'ravenna' ? 'Manual Ravenna' : 'Manual NMOS');
+
+    const flow: DiscoveredNetworkFlow = {
+      id: `manual:${crypto.randomUUID().slice(0, 8)}`,
+      label,
+      description: sanitizeStr(body.description, 120, `Imported ${protocol.toUpperCase()} network flow`),
+      protocol,
+      origin,
+      multicastIp,
+      rtpPort,
+      format: parsed.format,
+      channels: parsed.channels,
+      ptimeMs: parsed.ptimeMs,
+      ptpDomain: parsed.ptpDomain,
+      sdp: rawSdp || undefined,
+      nmosSenderId: protocol === 'nmos' ? deriveNmosUuid(`manual:nmos:${label}:${multicastIp}:${rtpPort}`) : undefined,
+      sourceKind: 'manual',
+      discoveredAt: Date.now(),
+    };
+    manualFlows.unshift(flow);
+    res.status(201).json({ flow });
+  });
+
+  app.delete('/api/routing/manual-flow/:flowId', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const before = manualFlows.length;
+    manualFlows = manualFlows.filter((f) => f.id !== req.params.flowId);
+    if (manualFlows.length === before) {
+      res.status(404).json({ error: 'Manual flow not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/routing/patch', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const destId = String(body.destChannelId || '');
+    if (!isValidId(destId)) {
+      res.status(400).json({ error: 'Invalid destination channel ID.' });
+      return;
+    }
+    const ch = state.channels.find((c) => c.id === destId);
+    if (!ch) {
+      res.status(404).json({ error: 'Destination channel not found.' });
+      return;
+    }
+    const protocol: NetworkFlowProtocol =
+      typeof body.protocol === 'string' && VALID_FLOW_PROTOCOLS.has(body.protocol as NetworkFlowProtocol)
+        ? (body.protocol as NetworkFlowProtocol)
+        : 'sap';
+    const multicastIp = sanitizeMulticastIp(body.multicastIp);
+    if (!multicastIp) {
+      res.status(400).json({ error: 'Invalid multicast IPv4 address for selected flow.' });
+      return;
+    }
+    const rtpPort = Math.round(clampNum(body.rtpPort, 1024, 65535, 5004));
+    const flowId = sanitizeStr(body.flowId, 96, `${protocol}:${multicastIp}:${rtpPort}`);
+    const flowLabel = sanitizeStr(body.flowLabel, 64, `${multicastIp}:${rtpPort}`);
+    const receiverId = ch.nmosReceiverId || deriveNmosUuid(`korsak:receiver:${ch.id}`);
+    const senderId = typeof body.nmosSenderId === 'string' && body.nmosSenderId
+      ? sanitizeStr(body.nmosSenderId, 64)
+      : deriveNmosUuid(`korsak:patch:${flowId}`);
+    const sdp = typeof body.sdp === 'string' ? body.sdp.slice(0, 8192) : undefined;
+
+    ch.patchedInputFlowId = flowId;
+    ch.patchedInputLabel = flowLabel;
+    ch.patchedInputProtocol = protocol;
+    ch.patchedInputMulticast = multicastIp;
+    ch.patchedInputPort = rtpPort;
+    ch.nmosReceiverId = receiverId;
+
+    lastIs05Patch = generateIs05PatchPayload({
+      receiverId,
+      senderId,
+      multicastIp,
+      rtpPort,
+      sdp,
+      masterEnable: true,
+    });
+
+    recomputeDerivedState();
+    recordSwap('channel_update', `Patched ${protocol.toUpperCase()} flow "${flowLabel}" → ${ch.label} RX`);
+    pushEngineLog('info', 'routing', `Patched ${flowLabel} (${protocol.toUpperCase()} ${multicastIp}:${rtpPort}) to ${ch.label}`);
+    broadcast({ type: 'state:delta', state });
+
+    res.json({ ok: true, channel: ch, is05Patch: lastIs05Patch });
+  });
+
+  app.post('/api/routing/unpatch', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const destId = String((req.body as { destChannelId?: string })?.destChannelId || '');
+    if (!isValidId(destId)) {
+      res.status(400).json({ error: 'Invalid destination channel ID.' });
+      return;
+    }
+    const ch = state.channels.find((c) => c.id === destId);
+    if (!ch) {
+      res.status(404).json({ error: 'Destination channel not found.' });
+      return;
+    }
+    const receiverId = ch.nmosReceiverId || deriveNmosUuid(`korsak:receiver:${ch.id}`);
+    ch.patchedInputFlowId = undefined;
+    ch.patchedInputLabel = undefined;
+    ch.patchedInputProtocol = undefined;
+    ch.patchedInputMulticast = undefined;
+    ch.patchedInputPort = undefined;
+
+    lastIs05Patch = generateIs05PatchPayload({
+      receiverId,
+      senderId: null,
+      masterEnable: false,
+    });
+
+    recomputeDerivedState();
+    recordSwap('channel_update', `Cleared network input patch on ${ch.label} RX`);
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true, channel: ch, is05Patch: lastIs05Patch });
   });
 
   app.get('/api/readme', (_req, res) => {
@@ -1756,6 +2731,16 @@ async function startServer() {
     }
     res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
     res.send(fs.readFileSync(readmePath, 'utf-8'));
+  });
+
+  app.get('/api/manual', (_req, res) => {
+    const manualPath = path.resolve(process.cwd(), 'USER_MANUAL.md');
+    if (!fs.existsSync(manualPath)) {
+      res.status(404).send('USER_MANUAL.md not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.send(fs.readFileSync(manualPath, 'utf-8'));
   });
 
   app.post('/api/benchmark', (req, res) => {
@@ -1944,19 +2929,40 @@ async function startServer() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
 
   wss.on('connection', (ws) => {
     const peerId = crypto.randomUUID();
     clients.set(peerId, { ws, peer: null });
+    let msgWindowStart = Date.now();
+    let msgCountInWindow = 0;
 
     const initMsg: ServerMessage = { type: 'state:init', state, yourPeerId: peerId };
     ws.send(JSON.stringify(initMsg));
 
     ws.on('message', (raw) => {
+      const now = Date.now();
+      if (now - msgWindowStart > 1000) {
+        msgWindowStart = now;
+        msgCountInWindow = 0;
+      }
+      msgCountInWindow += 1;
+      if (msgCountInWindow > MAX_WS_MSGS_PER_SEC) {
+        ws.send(JSON.stringify({ type: 'error', message: 'Rate limit exceeded' } satisfies ServerMessage));
+        return;
+      }
       try {
-        const msg = JSON.parse(raw.toString()) as ClientMessage;
-        handleClientMessage(peerId, msg);
+        const text = typeof raw === 'string' ? raw : raw.toString();
+        if (text.length > MAX_WS_PAYLOAD_BYTES) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Message exceeds max payload size' } satisfies ServerMessage));
+          return;
+        }
+        const parsed = JSON.parse(text) as unknown;
+        if (!parsed || typeof parsed !== 'object' || typeof (parsed as { type?: unknown }).type !== 'string') {
+          ws.send(JSON.stringify({ type: 'error', message: 'Invalid message envelope' } satisfies ServerMessage));
+          return;
+        }
+        handleClientMessage(peerId, parsed as ClientMessage);
       } catch {
         ws.send(JSON.stringify({ type: 'error', message: 'Invalid JSON payload' } satisfies ServerMessage));
       }
@@ -1984,7 +2990,8 @@ async function startServer() {
 
   // Start real 1 Hz host CPU & DSP audio-deadline telemetry loop
   collectEngineHealthSnapshot();
-  setInterval(() => {
+  if (telemetryTimer) clearInterval(telemetryTimer);
+  telemetryTimer = setInterval(() => {
     const health = collectEngineHealthSnapshot();
     if (clients.size > 0) {
       broadcast({ type: 'engine:telemetry', health });

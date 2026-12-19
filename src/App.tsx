@@ -12,10 +12,13 @@ import {
   SlidersHorizontal,
   AudioWaveform,
   Activity,
+  ArrowLeftRight,
+  Settings,
   Plus,
   Menu,
   X,
 } from 'lucide-react';
+import type { UiThemeId } from './types/intercom';
 import { useIntercomClient } from './hooks/useIntercomClient';
 import { CrosspointMatrix } from './components/CrosspointMatrix';
 import { VirtualPanel } from './components/VirtualPanel';
@@ -28,6 +31,8 @@ import { Aes67View } from './components/Aes67View';
 import { ControllersAndCodeView } from './components/ControllersAndCodeView';
 import { SystemTestView } from './components/SystemTestView';
 import { DocsView } from './components/DocsView';
+import { GeneralOptionsView } from './components/GeneralOptionsView';
+import { NetworkRoutingView } from './components/NetworkRoutingView';
 import { RemoteAccessView } from './components/RemoteAccessView';
 import { AddChannelModal } from './components/AddChannelModal';
 
@@ -40,10 +45,14 @@ type TabId =
   | 'channels'
   | 'ifb'
   | 'aes67'
+  | 'routing'
   | 'remote'
   | 'controllers'
   | 'benchmark'
+  | 'options'
   | 'docs';
+
+const VALID_THEMES: UiThemeId[] = ['slate', 'obsidian', 'amber', 'daylight'];
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3 },
@@ -54,9 +63,11 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'channels', label: 'Channels & 4-Wire', icon: Layers },
   { id: 'ifb', label: 'IFB Config', icon: GitBranch },
   { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio },
+  { id: 'routing', label: 'Network Routing', icon: ArrowLeftRight },
   { id: 'remote', label: 'Remote Access', icon: ShieldCheck },
   { id: 'controllers', label: 'Hardware & Code', icon: Cpu },
   { id: 'benchmark', label: 'System Test', icon: Gauge },
+  { id: 'options', label: 'General Options', icon: Settings },
   { id: 'docs', label: 'Docs & README', icon: BookOpen },
 ];
 
@@ -65,6 +76,23 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('matrix');
   const [addOpen, setAddOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [uiTheme, setUiTheme] = useState<UiThemeId>(() => {
+    try {
+      const saved = window.localStorage.getItem('korsak.uiTheme') as UiThemeId | null;
+      return saved && VALID_THEMES.includes(saved) ? saved : 'slate';
+    } catch {
+      return 'slate';
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', uiTheme);
+    try {
+      window.localStorage.setItem('korsak.uiTheme', uiTheme);
+    } catch {
+      // ignore storage errors in restricted iframes
+    }
+  }, [uiTheme]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -382,7 +410,12 @@ export default function App() {
                 <Aes67View
                   state={client.state}
                   onUpdateChannel={client.updateChannel}
+                  onOpenRouting={() => setActiveTab('routing')}
                 />
+              )}
+
+              {activeTab === 'routing' && (
+                <NetworkRoutingView state={client.state} />
               )}
 
               {activeTab === 'remote' && <RemoteAccessView state={client.state} />}
@@ -397,6 +430,14 @@ export default function App() {
               )}
 
               {activeTab === 'benchmark' && <SystemTestView />}
+
+              {activeTab === 'options' && (
+                <GeneralOptionsView
+                  uiTheme={uiTheme}
+                  onChangeTheme={setUiTheme}
+                  connected={client.connected}
+                />
+              )}
 
               {activeTab === 'docs' && <DocsView />}
             </div>

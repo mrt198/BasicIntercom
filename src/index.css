@@ -7,20 +7,100 @@
 }
 
 @layer base {
+  :root,
+  html[data-theme='slate'] {
+    color-scheme: dark;
+    --k-bg: #0b0e11;
+    --k-sidebar: #0e1216;
+    --k-surface: #12161b;
+    --k-border: #232a33;
+    --k-text: #e6ecf2;
+    --k-accent: #f59e0b;
+  }
+
+  html[data-theme='obsidian'] {
+    color-scheme: dark;
+    --k-bg: #06080b;
+    --k-sidebar: #090c10;
+    --k-surface: #0d1117;
+    --k-border: #212936;
+    --k-text: #f1f5f9;
+    --k-accent: #38bdf8;
+  }
+
+  html[data-theme='amber'] {
+    color-scheme: dark;
+    --k-bg: #100e0b;
+    --k-sidebar: #14110d;
+    --k-surface: #1a1611;
+    --k-border: #332a1f;
+    --k-text: #f5efe6;
+    --k-accent: #f59e0b;
+  }
+
+  html[data-theme='daylight'] {
+    color-scheme: light;
+    --k-bg: #f1f5f9;
+    --k-sidebar: #e2e8f0;
+    --k-surface: #ffffff;
+    --k-border: #cbd5e1;
+    --k-text: #0f172a;
+    --k-accent: #d97706;
+  }
+
   html,
   body,
   #root {
     height: 100%;
-    background-color: #0b0e11;
-    color: #e6ecf2;
+    background-color: var(--k-bg);
+    color: var(--k-text);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
+  /* Theme surface adaptations for existing utility classes */
+  html[data-theme='obsidian'] .bg-\[\#0b0e11\],
+  html[data-theme='obsidian'] .bg-\[\#0b0e11\]\/95 { background-color: #06080b; }
+  html[data-theme='obsidian'] .bg-\[\#0e1216\] { background-color: #090c10; }
+  html[data-theme='obsidian'] .bg-\[\#12161b\] { background-color: #0d1117; }
+
+  html[data-theme='amber'] .bg-\[\#0b0e11\],
+  html[data-theme='amber'] .bg-\[\#0b0e11\]\/95 { background-color: #100e0b; }
+  html[data-theme='amber'] .bg-\[\#0e1216\] { background-color: #14110d; }
+  html[data-theme='amber'] .bg-\[\#12161b\] { background-color: #1a1611; }
+  html[data-theme='amber'] .border-\[\#232a33\] { border-color: #332a1f; }
+
+  /* Subtle Daylight broadcast theme (uses balanced high-contrast light slate surfaces) */
+  html[data-theme='daylight'] .bg-\[\#0b0e11\],
+  html[data-theme='daylight'] .bg-\[\#0b0e11\]\/95 { background-color: #f1f5f9; }
+  html[data-theme='daylight'] .bg-\[\#0e1216\],
+  html[data-theme='daylight'] .bg-\[\#0f1318\] { background-color: #e8edf3; }
+  html[data-theme='daylight'] .bg-\[\#12161b\],
+  html[data-theme='daylight'] .bg-\[\#181d24\] { background-color: #ffffff; }
+  html[data-theme='daylight'] .bg-\[\#232a33\] { background-color: #e2e8f0; }
+  html[data-theme='daylight'] .bg-\[\#1a212a\] { background-color: #dbe3ec; }
+  html[data-theme='daylight'] .border-\[\#232a33\],
+  html[data-theme='daylight'] .border-\[\#2b333e\],
+  html[data-theme='daylight'] .border-\[\#262e39\],
+  html[data-theme='daylight'] .border-\[\#1e252e\],
+  html[data-theme='daylight'] .border-\[\#1d232b\] { border-color: #cbd5e1; }
+  html[data-theme='daylight'] .text-\[\#f8fafc\],
+  html[data-theme='daylight'] .text-\[\#f3f6fa\],
+  html[data-theme='daylight'] .text-\[\#e6ecf2\] { color: #0f172a; }
+  html[data-theme='daylight'] .text-\[\#d6e0ec\],
+  html[data-theme='daylight'] .text-\[\#cbd5e1\] { color: #1e293b; }
+  html[data-theme='daylight'] .text-\[\#94a3b8\],
+  html[data-theme='daylight'] .text-\[\#8e99a8\],
+  html[data-theme='daylight'] .text-\[\#7a8696\] { color: #475569; }
+  html[data-theme='daylight'] .text-\[\#64748b\] { color: #64748b; }
+  html[data-theme='daylight'] .text-\[\#86efac\] { color: #15803d; }
+  html[data-theme='daylight'] .text-\[\#fde047\] { color: #b45309; }
+  html[data-theme='daylight'] .text-\[\#7dd3fc\] { color: #0369a1; }
+
   * {
     scrollbar-width: thin;
-    scrollbar-color: #2b333e #0e1216;
+    scrollbar-color: var(--k-border) var(--k-sidebar);
   }
 }
 

@@ -1,8 +1,20 @@
-import { useMemo, useState } from 'react';
-import { Copy, Check, Download, ExternalLink } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Copy,
+  Check,
+  Download,
+  ExternalLink,
+  Server,
+  UploadCloud,
+  Activity,
+  Unplug,
+  AlertTriangle,
+  ArrowLeftRight,
+} from 'lucide-react';
 import {
   type IntercomChannel,
   type IntercomState,
+  type NmosServerConfig,
   generateRavennaAnnouncement,
   generateSapPacket,
   generateSdp,
@@ -11,11 +23,29 @@ import {
 interface Aes67ViewProps {
   state: IntercomState;
   onUpdateChannel: (channelId: string, patch: Partial<IntercomChannel>) => void;
+  onOpenRouting?: () => void;
 }
 
-type InspectorTab = 'sdp' | 'sap' | 'ravenna' | 'avahi';
+type InspectorTab = 'sdp' | 'sap' | 'ravenna' | 'avahi' | 'nmos';
 
-export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
+const DEFAULT_NMOS: NmosServerConfig = {
+  enabled: false,
+  registryUrl: '',
+  queryUrl: '',
+  nodeLabel: 'Korsak Intercom Core',
+  apiVersion: 'v1.3',
+  heartbeatIntervalSec: 5,
+  autoRegister: false,
+  nodeId: '',
+  deviceId: '',
+  lastRegisteredAt: null,
+  lastHeartbeatAt: null,
+  lastStatus: 'idle',
+  lastError: null,
+  registeredCount: 0,
+};
+
+export function Aes67View({ state, onUpdateChannel, onOpenRouting }: Aes67ViewProps) {
   const aesChannels = useMemo(
     () => state.channels.filter((c) => c.transport === 'aes67' || c.aes67Multicast),
     [state.channels]
@@ -25,48 +55,186 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('sdp');
   const [copied, setCopied] = useState(false);
 
+  const [nmosConfig, setNmosConfig] = useState<NmosServerConfig>(DEFAULT_NMOS);
+  const [nmosBundle, setNmosBundle] = useState<unknown>(null);
+  const [nmosBusy, setNmosBusy] = useState(false);
+  const [nmosMsg, setNmosMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  const loadNmos = async () => {
+    try {
+      const [cfgRes, resRes] = await Promise.all([
+        fetch('/api/nmos/config'),
+        fetch('/api/nmos/resources'),
+      ]);
+      if (cfgRes.ok) {
+        const d = await cfgRes.json();
+        setNmosConfig(d.config as NmosServerConfig);
+      }
+      if (resRes.ok) {
+        const b = await resRes.json();
+        setNmosBundle(b);
+      }
+    } catch {
+      // keep existing UI state
+    }
+  };
+
+  useEffect(() => {
+    void loadNmos();
+  }, [aesChannels.length]);
+
+  const saveNmosConfig = async () => {
+    setNmosBusy(true);
+    setNmosMsg(null);
+    try {
+      const r = await fetch('/api/nmos/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: nmosConfig.enabled,
+          registryUrl: nmosConfig.registryUrl,
+          queryUrl: nmosConfig.queryUrl,
+          nodeLabel: nmosConfig.nodeLabel,
+          apiVersion: nmosConfig.apiVersion,
+          heartbeatIntervalSec: nmosConfig.heartbeatIntervalSec,
+          autoRegister: nmosConfig.autoRegister,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        setNmosMsg({ kind: 'error', text: d.error || 'Could not save NMOS configuration.' });
+        return;
+      }
+      setNmosConfig(d.config);
+      setNmosMsg({ kind: 'ok', text: 'NMOS registration settings saved.' });
+      await loadNmos();
+    } catch {
+      setNmosMsg({ kind: 'error', text: 'Network error saving NMOS configuration.' });
+    } finally {
+      setNmosBusy(false);
+    }
+  };
+
+  const handleNmosRegister = async () => {
+    setNmosBusy(true);
+    setNmosMsg(null);
+    try {
+      // Save latest form values first so users don't have to click twice
+      await fetch('/api/nmos/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: true,
+          registryUrl: nmosConfig.registryUrl,
+          queryUrl: nmosConfig.queryUrl,
+          nodeLabel: nmosConfig.nodeLabel,
+          apiVersion: nmosConfig.apiVersion,
+          heartbeatIntervalSec: nmosConfig.heartbeatIntervalSec,
+          autoRegister: nmosConfig.autoRegister,
+        }),
+      });
+      const r = await fetch('/api/nmos/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await r.json();
+      if (d.config) setNmosConfig(d.config);
+      if (!r.ok) {
+        setNmosMsg({ kind: 'error', text: d.error || 'NMOS registration failed.' });
+        return;
+      }
+      setNmosMsg({
+        kind: 'ok',
+        text: `Registered ${d.succeeded}/${d.attempted} IS-04 resources (node, device, flows, senders, receivers).`,
+      });
+      await loadNmos();
+    } catch {
+      setNmosMsg({ kind: 'error', text: 'Unable to reach NMOS registration endpoint.' });
+    } finally {
+      setNmosBusy(false);
+    }
+  };
+
+  const handleNmosHeartbeat = async () => {
+    setNmosBusy(true);
+    setNmosMsg(null);
+    try {
+      const r = await fetch('/api/nmos/heartbeat', { method: 'POST' });
+      const d = await r.json();
+      if (d.config) setNmosConfig(d.config);
+      setNmosMsg(
+        r.ok
+          ? { kind: 'ok', text: 'NMOS node health heartbeat acknowledged.' }
+          : { kind: 'error', text: d.error || 'Heartbeat failed.' }
+      );
+    } catch {
+      setNmosMsg({ kind: 'error', text: 'Could not send heartbeat.' });
+    } finally {
+      setNmosBusy(false);
+    }
+  };
+
+  const handleNmosDeregister = async () => {
+    setNmosBusy(true);
+    setNmosMsg(null);
+    try {
+      const r = await fetch('/api/nmos/register', { method: 'DELETE' });
+      const d = await r.json();
+      if (d.config) setNmosConfig(d.config);
+      setNmosMsg(
+        r.ok
+          ? { kind: 'ok', text: 'Node deregistered from NMOS server.' }
+          : { kind: 'error', text: d.error || 'Deregister failed.' }
+      );
+    } catch {
+      setNmosMsg({ kind: 'error', text: 'Could not deregister node.' });
+    } finally {
+      setNmosBusy(false);
+    }
+  };
+
   const selectedChannel = aesChannels.find((c) => c.id === selectedId) || aesChannels[0];
   const sdpText = selectedChannel ? generateSdp(selectedChannel) : '';
   const sapInfo = selectedChannel ? generateSapPacket(selectedChannel) : null;
   const ravennaInfo = selectedChannel ? generateRavennaAnnouncement(selectedChannel) : null;
 
-  const displayedContent = !selectedChannel
-    ? ''
-    : inspectorTab === 'sdp'
-    ? sdpText
-    : inspectorTab === 'sap' && sapInfo
-    ? JSON.stringify(
-        {
-          protocol: sapInfo.protocol,
-          multicastGroup: `${sapInfo.multicastGroup}:${sapInfo.port}`,
-          versionFlags: sapInfo.versionFlags,
-          msgIdHash: sapInfo.msgIdHash,
-          originatingSource: sapInfo.originatingSource,
-          payloadType: sapInfo.payloadType,
-          intervalSec: sapInfo.intervalSec,
-          headerBytesHex: sapInfo.headerBytesHex,
-          sdpBytes: sapInfo.sdpBytes,
-          enabled: sapInfo.enabled,
-        },
-        null,
-        2
-      )
-    : inspectorTab === 'ravenna' && ravennaInfo
-    ? JSON.stringify(
-        {
-          protocol: ravennaInfo.protocol,
-          mdnsMulticast: ravennaInfo.mdnsMulticast,
-          instanceName: ravennaInfo.instanceName,
-          serviceType: ravennaInfo.serviceType,
-          subtype: ravennaInfo.subtype,
-          rtspUrl: ravennaInfo.rtspUrl,
-          enabled: ravennaInfo.enabled,
-          txtRecords: ravennaInfo.txtRecords,
-        },
-        null,
-        2
-      )
-    : ravennaInfo?.avahiServiceXml || '';
+  const displayedContent =
+    inspectorTab === 'nmos'
+      ? JSON.stringify(nmosBundle || {}, null, 2)
+      : !selectedChannel
+      ? ''
+      : inspectorTab === 'sdp'
+      ? sdpText
+      : inspectorTab === 'sap' && sapInfo
+      ? JSON.stringify(
+          {
+            protocol: sapInfo.protocol,
+            multicastGroup: `${sapInfo.multicastGroup}:${sapInfo.port}`,
+            versionFlags: sapInfo.versionFlags,
+            msgIdHash: sapInfo.msgIdHash,
+            originatingSource: sapInfo.originatingSource,
+            payloadType: sapInfo.payloadType,
+            intervalSec: sapInfo.intervalSec,
+            headerBytesHex: sapInfo.headerBytesHex,
+            sdpBytes: sapInfo.sdpBytes,
+            enabled: sapInfo.enabled,
+          },
+          null,
+          2
+        )
+      : inspectorTab === 'ravenna' && ravennaInfo
+      ? JSON.stringify(
+          {
+            protocol: ravennaInfo.protocol,
+            mdnsMulticast: ravennaInfo.mdnsMulticast,
+            instanceName: ravennaInfo.instanceName,
+            serviceType: ravennaInfo.serviceType,
+            subtype: ravennaInfo.subtype,
+            rtspUrl: ravennaInfo.rtspUrl,
+            enabled: ravennaInfo.enabled,
+            txtRecords: ravennaInfo.txtRecords,
+          },
+          null,
+          2
+        )
+      : ravennaInfo?.avahiServiceXml || '';
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(displayedContent);
@@ -74,30 +242,221 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
     window.setTimeout(() => setCopied(false), 1600);
   };
 
+  const handleDownloadNmosJson = () => {
+    const blob = new Blob([JSON.stringify(nmosBundle || {}, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'korsak-nmos-is04.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232a33] pb-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#f3f6fa]">
-            AES67 Flows — SAP & Ravenna Discovery
+            AES67 Flows — SAP, Ravenna & NMOS Discovery
           </h2>
           <p className="text-xs text-[#8e99a8] mt-1">
-            Every AES67 4-wire flow supports both RFC 2974 SAP announcements (for Dante/AES67 receivers) and Ravenna mDNS / DNS-SD + RTSP announcements (for Riedel, Lawo, and Merging devices).
+            Publish AES67 senders and receivers via RFC 2974 SAP, Ravenna mDNS / RTSP, and AMWA NMOS IS-04 registration for simple studio patching.
           </p>
         </div>
 
-        <div className="flex flex-col items-end gap-1 font-mono text-xs text-[#94a3b8] tabular-nums">
-          <div>PTPv2 Domain {state.ptpGrandmaster.domain} · {state.ptpGrandmaster.syncState}</div>
-          <a
-            href="/api/ravenna/sessions"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[11px] text-[#f59e0b] hover:underline"
-          >
-            Ravenna Directory JSON <ExternalLink className="w-3 h-3" />
-          </a>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col items-end gap-0.5 font-mono text-xs text-[#94a3b8] tabular-nums">
+            <div>PTPv2 Domain {state.ptpGrandmaster.domain} · {state.ptpGrandmaster.syncState}</div>
+            <div className="flex items-center gap-3 text-[11px]">
+              <a
+                href="/api/ravenna/sessions"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[#f59e0b] hover:underline"
+              >
+                Ravenna JSON <ExternalLink className="w-3 h-3" />
+              </a>
+              <a
+                href="/api/nmos/resources"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[#38bdf8] hover:underline"
+              >
+                NMOS IS-04 JSON <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
+
+          {onOpenRouting && (
+            <button
+              type="button"
+              onClick={onOpenRouting}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#12161b] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] whitespace-nowrap cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5 text-[#f59e0b]" />
+              Open Routing
+            </button>
+          )}
         </div>
       </div>
+
+      {/* NMOS Registration Server Panel */}
+      <section className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-[#f59e0b]" />
+            <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+              NMOS IS-04 Registration Server
+            </h3>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-[#8e99a8]">
+            <span>
+              Status:{' '}
+              <span
+                className={
+                  nmosConfig.lastStatus === 'registered'
+                    ? 'text-[#22c55e]'
+                    : nmosConfig.lastStatus === 'error'
+                    ? 'text-[#ef4444]'
+                    : 'text-[#cbd5e1]'
+                }
+              >
+                {nmosConfig.lastStatus === 'registered'
+                  ? `Registered (${nmosConfig.registeredCount})`
+                  : nmosConfig.lastStatus === 'error'
+                  ? 'Unreachable / Error'
+                  : 'Idle'}
+              </span>
+            </span>
+            {nmosConfig.lastRegisteredAt && (
+              <span>Last: {new Date(nmosConfig.lastRegisteredAt).toLocaleTimeString()}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+          <label className="flex flex-col gap-1.5 text-xs">
+            <span className="text-[#94a3b8]">Registration API URL</span>
+            <input
+              type="text"
+              value={nmosConfig.registryUrl}
+              onChange={(e) => setNmosConfig((p) => ({ ...p, registryUrl: e.target.value }))}
+              placeholder="http://10.20.0.50:8010"
+              className="px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-xs">
+            <span className="text-[#94a3b8]">Query API URL (optional)</span>
+            <input
+              type="text"
+              value={nmosConfig.queryUrl}
+              onChange={(e) => setNmosConfig((p) => ({ ...p, queryUrl: e.target.value }))}
+              placeholder="Defaults to Registration URL"
+              className="px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-xs">
+            <span className="text-[#94a3b8]">NMOS Node Label</span>
+            <input
+              type="text"
+              value={nmosConfig.nodeLabel}
+              onChange={(e) => setNmosConfig((p) => ({ ...p, nodeLabel: e.target.value }))}
+              className="px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1.5 text-xs">
+              <span className="text-[#94a3b8]">API Version</span>
+              <select
+                value={nmosConfig.apiVersion}
+                onChange={(e) => setNmosConfig((p) => ({ ...p, apiVersion: e.target.value === 'v1.2' ? 'v1.2' : 'v1.3' }))}
+                className="px-2.5 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+              >
+                <option value="v1.3">IS-04 v1.3</option>
+                <option value="v1.2">IS-04 v1.2</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1.5 text-xs">
+              <span className="text-[#94a3b8]">Heartbeat (s)</span>
+              <input
+                type="number"
+                min={2}
+                max={60}
+                value={nmosConfig.heartbeatIntervalSec}
+                onChange={(e) => setNmosConfig((p) => ({ ...p, heartbeatIntervalSec: Math.round(Number(e.target.value) || 5) }))}
+                className="px-2.5 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono tabular-nums text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#232a33]">
+          <label className="flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={nmosConfig.autoRegister}
+              onChange={(e) => setNmosConfig((p) => ({ ...p, autoRegister: e.target.checked }))}
+              className="accent-[#f59e0b] w-3.5 h-3.5 cursor-pointer"
+            />
+            Include newly created AES67 channels in NMOS registration automatically
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={nmosBusy}
+              onClick={() => void saveNmosConfig()}
+              className="px-3 py-1.5 rounded-md border border-[#2b333e] bg-[#0b0e11] text-xs text-[#e6ecf2] hover:border-[#f59e0b] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              Save Server
+            </button>
+            <button
+              type="button"
+              disabled={nmosBusy}
+              onClick={() => void handleNmosHeartbeat()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#2b333e] bg-[#0b0e11] text-xs text-[#cbd5e1] hover:border-[#f59e0b] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              Heartbeat
+            </button>
+            <button
+              type="button"
+              disabled={nmosBusy}
+              onClick={() => void handleNmosDeregister()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#2b333e] bg-[#0b0e11] text-xs text-[#cbd5e1] hover:text-[#fca5a5] hover:border-[#7f1d1d] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              <Unplug className="w-3.5 h-3.5" />
+              Deregister
+            </button>
+            <button
+              type="button"
+              disabled={nmosBusy}
+              onClick={() => void handleNmosRegister()}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              Register Flows & Receivers
+            </button>
+          </div>
+        </div>
+
+        {nmosMsg && (
+          <div
+            className={`px-3.5 py-2.5 rounded-md border text-xs flex items-center gap-2 ${
+              nmosMsg.kind === 'error'
+                ? 'bg-[#2a1518] border-[#7f1d1d] text-[#fecaca]'
+                : 'bg-[#112217] border-[#14532d] text-[#bbf7d0]'
+            }`}
+          >
+            {nmosMsg.kind === 'error' ? (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#ef4444]" />
+            ) : (
+              <Check className="w-3.5 h-3.5 shrink-0 text-[#22c55e]" />
+            )}
+            <span>{nmosMsg.text}</span>
+          </div>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 xl:grid-cols-[1.25fr_1fr] gap-5 items-start">
         <div className="overflow-x-auto bg-[#12161b] border border-[#232a33] rounded-lg">
@@ -107,8 +466,9 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
                 <th className="py-3 px-4">4-Wire Flow</th>
                 <th className="py-3 px-4">Multicast IP:Port</th>
                 <th className="py-3 px-4">Format</th>
-                <th className="py-3 px-4 text-center">SAP</th>
-                <th className="py-3 px-4 text-center">Ravenna</th>
+                <th className="py-3 px-3 text-center">SAP</th>
+                <th className="py-3 px-3 text-center">Ravenna</th>
+                <th className="py-3 px-3 text-center">NMOS</th>
                 <th className="py-3 px-4 text-right">Files</th>
               </tr>
             </thead>
@@ -116,6 +476,7 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
               {aesChannels.map((ch) => {
                 const sapOn = ch.sapEnabled !== false;
                 const ravOn = ch.ravennaEnabled !== false;
+                const nmosOn = ch.nmosEnabled !== false;
                 return (
                   <tr
                     key={ch.id}
@@ -134,7 +495,7 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
                     <td className="py-3 px-4 font-mono text-[#cbd5e1] whitespace-nowrap">
                       L24/48k/{ch.aes67Channels || 1} · {ch.aes67PtimeMs || 1}ms
                     </td>
-                    <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                    <td className="py-3 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                       <button
                         onClick={() => onUpdateChannel(ch.id, { sapEnabled: !sapOn })}
                         className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer ${
@@ -146,7 +507,7 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
                         {sapOn ? 'On' : 'Off'}
                       </button>
                     </td>
-                    <td className="py-3 px-4 text-center" onClick={(e) => e.stopPropagation()}>
+                    <td className="py-3 px-3 text-center" onClick={(e) => e.stopPropagation()}>
                       <button
                         onClick={() => onUpdateChannel(ch.id, { ravennaEnabled: !ravOn })}
                         className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer ${
@@ -156,6 +517,18 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
                         }`}
                       >
                         {ravOn ? 'On' : 'Off'}
+                      </button>
+                    </td>
+                    <td className="py-3 px-3 text-center" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        onClick={() => onUpdateChannel(ch.id, { nmosEnabled: !nmosOn })}
+                        className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer ${
+                          nmosOn
+                            ? 'bg-[#22c55e]/15 border-[#22c55e]/60 text-[#86efac]'
+                            : 'bg-[#0b0e11] border-[#2b333e] text-[#64748b]'
+                        }`}
+                      >
+                        {nmosOn ? 'On' : 'Off'}
                       </button>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -183,16 +556,17 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
           </table>
         </div>
 
-        {/* Live SDP / SAP / Ravenna Inspector */}
+        {/* Live SDP / SAP / Ravenna / NMOS Inspector */}
         <div className="bg-[#12161b] border border-[#232a33] rounded-lg overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[#232a33] bg-[#0f1318]">
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               {(
                 [
                   { id: 'sdp', label: 'SDP' },
-                  { id: 'sap', label: 'SAP (RFC 2974)' },
+                  { id: 'sap', label: 'SAP' },
                   { id: 'ravenna', label: 'Ravenna' },
                   { id: 'avahi', label: 'Avahi XML' },
+                  { id: 'nmos', label: 'NMOS IS-04' },
                 ] as const
               ).map((t) => (
                 <button
@@ -209,7 +583,17 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
               ))}
             </div>
 
-            {selectedChannel && (
+            <div className="flex items-center gap-1.5">
+              {inspectorTab === 'nmos' && (
+                <button
+                  type="button"
+                  onClick={handleDownloadNmosJson}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-[11px] text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  .json
+                </button>
+              )}
               <button
                 onClick={() => void handleCopy()}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-[11px] text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer"
@@ -217,7 +601,7 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
                 {copied ? <Check className="w-3 h-3 text-[#22c55e]" /> : <Copy className="w-3 h-3" />}
                 {copied ? 'Copied' : 'Copy'}
               </button>
-            )}
+            </div>
           </div>
           <pre className="p-4 text-xs font-mono leading-relaxed text-[#7dd3fc] overflow-x-auto bg-[#0b0e11] max-h-[380px]">
             {displayedContent}
@@ -226,30 +610,40 @@ export function Aes67View({ state, onUpdateChannel }: Aes67ViewProps) {
       </div>
 
       {/* Discovery Protocol Reference Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5">
           <h3 className="font-display text-sm font-semibold text-[#f3f6fa] mb-2">
             SAP Announcement (RFC 2974)
           </h3>
           <p className="text-xs text-[#94a3b8] leading-relaxed mb-3">
-            Broadcasts an uncompressed <span className="font-mono text-[#7dd3fc]">application/sdp</span> packet to multicast <span className="font-mono text-[#7dd3fc]">239.255.255.255:9875</span> every 30 s so Dante Controller (AES67 mode), Q-SYS, and PipeWire automatically discover all active flows.
+            Broadcasts <span className="font-mono text-[#7dd3fc]">application/sdp</span> to <span className="font-mono text-[#7dd3fc]">239.255.255.255:9875</span> so Dante Controller (AES67), Q-SYS, and PipeWire discover flows automatically.
           </p>
           <pre className="p-3 rounded bg-[#0b0e11] border border-[#232a33] text-[11px] font-mono text-[#cbd5e1] overflow-x-auto">
-{`# Verify live SAP packets on Linux:
-tcpdump -i eth0 -n udp port 9875 -X`}
+{`tcpdump -i eth0 -n udp port 9875 -X`}
           </pre>
         </div>
 
         <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5">
           <h3 className="font-display text-sm font-semibold text-[#f3f6fa] mb-2">
-            Ravenna Announcement (mDNS / DNS-SD + RTSP)
+            Ravenna (mDNS / RTSP)
           </h3>
           <p className="text-xs text-[#94a3b8] leading-relaxed mb-3">
-            Publishes <span className="font-mono text-[#fde047]">_ravenna_session._sub._rtsp._tcp.local</span> via Avahi/mDNS (<span className="font-mono text-[#fde047]">224.0.0.251:5353</span>) pointing to <span className="font-mono text-[#fde047]">rtsp://host:8080/by-name/&lt;label&gt;</span> for Riedel Bolero, Lawo, and Merging receivers.
+            Publishes <span className="font-mono text-[#fde047]">_ravenna_session._sub._rtsp._tcp.local</span> via Avahi for Riedel, Lawo, and Merging receivers.
           </p>
           <pre className="p-3 rounded bg-[#0b0e11] border border-[#232a33] text-[11px] font-mono text-[#cbd5e1] overflow-x-auto">
-{`# Browse live Ravenna sessions on Linux:
-avahi-browse -rt _rtsp._tcp`}
+{`avahi-browse -rt _rtsp._tcp`}
+          </pre>
+        </div>
+
+        <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5">
+          <h3 className="font-display text-sm font-semibold text-[#f3f6fa] mb-2">
+            AMWA NMOS IS-04 / IS-05
+          </h3>
+          <p className="text-xs text-[#94a3b8] leading-relaxed mb-3">
+            Registers Node, Device, Sources, Flows, Senders, and Receivers with your studio registry so third-party broadcast controllers can patch intercom audio directly.
+          </p>
+          <pre className="p-3 rounded bg-[#0b0e11] border border-[#232a33] text-[11px] font-mono text-[#cbd5e1] overflow-x-auto">
+{`POST /x-nmos/registration/v1.3/resource`}
           </pre>
         </div>
       </div>

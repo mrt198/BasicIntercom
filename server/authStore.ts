@@ -22,10 +22,16 @@ const SESSION_SECRET =
     : crypto.randomBytes(32).toString('hex');
 
 const DEFAULT_TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const MAX_USERS = 200;
+const MAX_INVITES = 200;
+const MAX_REVOKED_TOKENS = 5000;
+const LOGIN_WINDOW_MS = 60_000;
+const MAX_LOGIN_ATTEMPTS_PER_WINDOW = 10;
 
 const users = new Map<string, StoredPanelUser>();
 const invites = new Map<string, StoredInvite>();
 const revokedTokens = new Set<string>();
+const loginAttempts = new Map<string, number[]>();
 
 let securitySettings: SecuritySettings = {
   requirePanelAuth: false, // Off by default in local preview; operators can enable with 1 click after adding users
@@ -135,12 +141,15 @@ export function createPanelUser(params: {
   allowedPanelIds?: string[];
   role?: 'operator' | 'admin';
 }): { ok: true; user: PanelUserSummary } | { ok: false; error: string } {
+  if (users.size >= MAX_USERS) {
+    return { ok: false, error: `Maximum account limit (${MAX_USERS}) reached.` };
+  }
   const username = params.username.trim().toLowerCase();
   if (!/^[a-z0-9._-]{3,32}$/.test(username)) {
     return { ok: false, error: 'Username must be 3–32 characters (letters, numbers, ., _, -).' };
   }
-  if (!params.password || params.password.length < 8) {
-    return { ok: false, error: 'Password must be at least 8 characters long.' };
+  if (!params.password || params.password.length < 8 || params.password.length > 256) {
+    return { ok: false, error: 'Password must be 8–256 characters long.' };
   }
   for (const existing of users.values()) {
     if (existing.username === username) {
@@ -171,9 +180,18 @@ export function deletePanelUser(userId: string): boolean {
 export function authenticatePanelUser(
   usernameRaw: string,
   passwordRaw: string,
-  isEncryptedTransport: boolean
+  isEncryptedTransport: boolean,
+  clientKey = 'unknown'
 ): { ok: true; session: AuthSession } | { ok: false; error: string } {
-  const username = usernameRaw.trim().toLowerCase();
+  const now = Date.now();
+  const rateKey = `${clientKey}:${String(usernameRaw || '').trim().toLowerCase().slice(0, 32)}`;
+  const recent = (loginAttempts.get(rateKey) || []).filter((ts) => now - ts < LOGIN_WINDOW_MS);
+  if (recent.length >= MAX_LOGIN_ATTEMPTS_PER_WINDOW) {
+    return { ok: false, error: 'Too many sign-in attempts. Please wait a minute and try again.' };
+  }
+
+  const username = String(usernameRaw || '').trim().toLowerCase();
+  const password = String(passwordRaw || '').slice(0, 256);
   let matched: StoredPanelUser | undefined;
   for (const u of users.values()) {
     if (u.username === username) {
@@ -181,11 +199,15 @@ export function authenticatePanelUser(
       break;
     }
   }
-  if (!matched || !verifyPassword(passwordRaw, matched.passwordSalt, matched.passwordHashHex)) {
+  if (!matched || !verifyPassword(password, matched.passwordSalt, matched.passwordHashHex)) {
+    recent.push(now);
+    loginAttempts.set(rateKey, recent);
+    if (loginAttempts.size > 1000) loginAttempts.clear();
     return { ok: false, error: 'Invalid username or password.' };
   }
-  matched.lastLoginAt = Date.now();
-  const expiresAt = Date.now() + DEFAULT_TOKEN_TTL_MS;
+  loginAttempts.delete(rateKey);
+  matched.lastLoginAt = now;
+  const expiresAt = now + DEFAULT_TOKEN_TTL_MS;
   const payload = { sub: matched.id, u: matched.username, exp: expiresAt, jti: crypto.randomUUID() };
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
   const sig = signPayload(payloadB64);
@@ -201,7 +223,7 @@ export function authenticatePanelUser(
 }
 
 export function verifySessionToken(token: string | undefined | null): PanelUserSummary | null {
-  if (!token || typeof token !== 'string') return null;
+  if (!token || typeof token !== 'string' || token.length > 2048) return null;
   if (revokedTokens.has(token)) return null;
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -226,7 +248,12 @@ export function verifySessionToken(token: string | undefined | null): PanelUserS
 }
 
 export function revokeSessionToken(token: string) {
-  if (token) revokedTokens.add(token);
+  if (!token || token.length > 2048) return;
+  if (revokedTokens.size >= MAX_REVOKED_TOKENS) {
+    const first = revokedTokens.values().next().value;
+    if (first) revokedTokens.delete(first);
+  }
+  revokedTokens.add(token);
 }
 
 export function listInvites(): InviteRecord[] {
@@ -246,6 +273,12 @@ export async function createInvite(params: {
   const safeBase = sanitizeBaseUrl(params.baseUrl);
   if (!safeBase) {
     return { ok: false, error: 'Please enter a valid https:// or http:// server URL.' };
+  }
+  if (!/^[a-zA-Z0-9_-]{1,32}$/.test(params.panelId)) {
+    return { ok: false, error: 'Invalid panel ID format.' };
+  }
+  if (invites.size >= MAX_INVITES) {
+    return { ok: false, error: `Maximum active invite limit (${MAX_INVITES}) reached. Revoke old invites first.` };
   }
   const ttlHours = Math.max(1, Math.min(168, Number(params.ttlHours) || 24));
   const id = crypto.randomUUID();

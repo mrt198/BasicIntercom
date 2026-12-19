@@ -3,6 +3,19 @@ export type PortClass = 'panel-port' | 'four-wire' | 'bus';
 export type TransportType = 'opus-webrtc' | 'aes67' | 'usb-headset' | 'local-io' | 'internal';
 export type CrosspointMode = 'p2p' | 'group' | 'partyline' | 'ifb' | 'pgm';
 export type PanelKeyMode = 'momentary' | 'latch' | 'both' | 'listen-only';
+export type UiThemeId = 'slate' | 'obsidian' | 'amber' | 'daylight';
+
+export interface GeneralSettings {
+  httpControlPort: number;
+  wsPort: number;
+  wsPath: string;
+  bindInterface: string;
+  aes67BasePort: number;
+  sapPort: number;
+  ravennaRtspPort: number;
+  uiTheme: UiThemeId;
+  restartRequiresConfirmation: boolean;
+}
 
 export type EqBandType = 'lowshelf' | 'peaking' | 'highshelf';
 
@@ -178,6 +191,14 @@ export interface IntercomChannel {
   sapIntervalSec?: number;
   ravennaEnabled?: boolean;
   ravennaRtspPort?: number;
+  nmosEnabled?: boolean;
+  nmosSenderId?: string;
+  nmosReceiverId?: string;
+  patchedInputFlowId?: string;
+  patchedInputLabel?: string;
+  patchedInputProtocol?: 'sap' | 'ravenna' | 'nmos';
+  patchedInputMulticast?: string;
+  patchedInputPort?: number;
   // Opus specifics (virtual panels)
   opusBitrateKbps?: number;
   opusFrameMs?: 10 | 20 | 40;
@@ -415,20 +436,35 @@ export function dbToLinear(db: number): number {
   return Math.pow(10, db / 20);
 }
 
+function stripCrlf(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim().slice(0, 120);
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 export function generateSdp(ch: IntercomChannel): string {
-  const multicast = ch.aes67Multicast || '239.69.1.10';
-  const port = ch.aes67Port || 5004;
+  const multicast = stripCrlf(ch.aes67Multicast || '239.69.1.10');
+  const port = Math.max(1024, Math.min(65535, Math.round(ch.aes67Port || 5004)));
   const ptime = ch.aes67PtimeMs || 1;
-  const channels = ch.aes67Channels || 1;
-  const domain = ch.ptpDomain ?? 0;
+  const channels = ch.aes67Channels === 2 ? 2 : 1;
+  const domain = Math.max(0, Math.min(127, Math.round(ch.ptpDomain ?? 0)));
   const sessionId = Math.floor(ch.createdAt / 1000) || 1734567890;
   const payloadType = 97;
+  const safeLabel = stripCrlf(ch.label);
+  const safeName = stripCrlf(ch.name);
 
   return [
     'v=0',
     `o=- ${sessionId} ${sessionId} IN IP4 10.20.0.10`,
-    `s=Korsak ${ch.label} (${ch.name})`,
-    `i=AES67 Intercom ${ch.type.toUpperCase()} Stream`,
+    `s=Korsak ${safeLabel} (${safeName})`,
+    `i=AES67 Intercom ${stripCrlf(ch.type.toUpperCase())} Stream`,
     `c=IN IP4 ${multicast}/32`,
     't=0 0',
     'a=clock-domain:PTPv2 0',
@@ -486,13 +522,20 @@ export function generateSapPacket(ch: IntercomChannel, hostIp = '10.20.0.10') {
 }
 
 export function generateRavennaAnnouncement(ch: IntercomChannel, hostName = 'korsak-core.local', hostIp = '10.20.0.10') {
-  const rtspPort = ch.ravennaRtspPort ?? 8080;
+  const rtspPort = Math.max(1024, Math.min(65535, Math.round(ch.ravennaRtspPort ?? 8080)));
   const sessionSlug = ch.id.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const rtspUrl = `rtsp://${hostIp}:${rtspPort}/by-name/${encodeURIComponent(ch.label)}`;
+  const safeLabel = stripCrlf(ch.label);
+  const safeName = stripCrlf(ch.name);
+  const safeMcast = stripCrlf(ch.aes67Multicast || '239.69.1.10');
+  const safeAesPort = Math.max(1024, Math.min(65535, Math.round(ch.aes67Port || 5004)));
+  const safeChCount = ch.aes67Channels === 2 ? 2 : 1;
+  const safePtime = ch.aes67PtimeMs || 1;
+  const safeDomain = Math.max(0, Math.min(127, Math.round(ch.ptpDomain ?? 0)));
+  const rtspUrl = `rtsp://${hostIp}:${rtspPort}/by-name/${encodeURIComponent(safeLabel)}`;
   return {
     protocol: 'RAVENNA (mDNS / DNS-SD + RTSP)',
     mdnsMulticast: '224.0.0.251:5353',
-    instanceName: `Korsak ${ch.label}`,
+    instanceName: `Korsak ${safeLabel}`,
     serviceType: '_rtsp._tcp.local',
     subtype: '_ravenna_session._sub._rtsp._tcp.local',
     hostTarget: hostName,
@@ -502,29 +545,253 @@ export function generateRavennaAnnouncement(ch: IntercomChannel, hostName = 'kor
     enabled: ch.ravennaEnabled ?? true,
     txtRecords: [
       'txtvers=1',
-      `name=Korsak ${ch.label}`,
-      `info=${ch.name}`,
+      `name=Korsak ${safeLabel}`,
+      `info=${safeName}`,
       `type=audio`,
-      `codec=L24/48000/${ch.aes67Channels || 1}`,
-      `ptime=${ch.aes67PtimeMs || 1}`,
-      `mcast=${ch.aes67Multicast || '239.69.1.10'}:${ch.aes67Port || 5004}`,
-      `ptp=IEEE1588-2008:00-1B-21-FF-FE-AA-BB-01:${ch.ptpDomain ?? 0}`,
+      `codec=L24/48000/${safeChCount}`,
+      `ptime=${safePtime}`,
+      `mcast=${safeMcast}:${safeAesPort}`,
+      `ptp=IEEE1588-2008:00-1B-21-FF-FE-AA-BB-01:${safeDomain}`,
       `uri=/by-name/${sessionSlug}`,
     ],
     avahiServiceXml: `<?xml version="1.0" standalone="no"?>
 <!DOCTYPE service-group SYSTEM "avahi-service.dtd">
 <service-group>
-  <name>Korsak ${ch.label}</name>
+  <name>Korsak ${escapeXml(safeLabel)}</name>
   <service>
     <type>_rtsp._tcp</type>
     <subtype>_ravenna_session._sub._rtsp._tcp</subtype>
     <port>${rtspPort}</port>
     <txt-record>txtvers=1</txt-record>
-    <txt-record>codec=L24/48000/${ch.aes67Channels || 1}</txt-record>
-    <txt-record>ptime=${ch.aes67PtimeMs || 1}</txt-record>
-    <txt-record>mcast=${ch.aes67Multicast || '239.69.1.10'}:${ch.aes67Port || 5004}</txt-record>
+    <txt-record>codec=L24/48000/${safeChCount}</txt-record>
+    <txt-record>ptime=${escapeXml(String(safePtime))}</txt-record>
+    <txt-record>mcast=${escapeXml(safeMcast)}:${safeAesPort}</txt-record>
   </service>
 </service-group>`,
   };
 }
 
+export type NetworkFlowProtocol = 'sap' | 'ravenna' | 'nmos';
+
+export interface NmosServerConfig {
+  enabled: boolean;
+  registryUrl: string;
+  queryUrl: string;
+  nodeLabel: string;
+  apiVersion: 'v1.3' | 'v1.2';
+  heartbeatIntervalSec: number;
+  autoRegister: boolean;
+  nodeId: string;
+  deviceId: string;
+  lastRegisteredAt: number | null;
+  lastHeartbeatAt: number | null;
+  lastStatus: 'idle' | 'registered' | 'error';
+  lastError: string | null;
+  registeredCount: number;
+}
+
+export interface DiscoveredNetworkFlow {
+  id: string;
+  label: string;
+  description: string;
+  protocol: NetworkFlowProtocol;
+  origin: string;
+  multicastIp: string;
+  rtpPort: number;
+  format: string;
+  channels: 1 | 2;
+  ptimeMs: number;
+  ptpDomain: number;
+  sdp?: string;
+  rtspUrl?: string;
+  nmosSenderId?: string;
+  nmosFlowId?: string;
+  sourceChannelId?: string;
+  sourceKind: 'local-engine' | 'nmos-registry' | 'manual';
+  discoveredAt: number;
+}
+
+/** Deterministic RFC 4122-shaped UUID derived from a string seed (stable across restarts). */
+export function deriveNmosUuid(seed: string): string {
+  const clean = seed.trim().toLowerCase();
+  const h = [0x811c9dc5, 0x9e3779b1, 0x85ebca6b, 0xc2b2ae35];
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean.charCodeAt(i);
+    h[0] = Math.imul(h[0] ^ c, 0x01000193) >>> 0;
+    h[1] = Math.imul(h[1] ^ (c + i), 0x85ebca6b) >>> 0;
+    h[2] = Math.imul(h[2] ^ (c * 31 + i), 0xc2b2ae35) >>> 0;
+    h[3] = Math.imul(h[3] ^ (c + i * 17), 0x27d4eb2d) >>> 0;
+  }
+  const hex = h.map((v) => v.toString(16).padStart(8, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function buildNmosResourceBundle(
+  channels: IntercomChannel[],
+  config: NmosServerConfig,
+  hostIp = '10.20.0.10',
+  controlPort = 3000
+) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const version = `${nowSec}:000000000`;
+  const apiVer = config.apiVersion;
+  const nodeLabel = stripCrlf(config.nodeLabel || 'Korsak Intercom Core');
+  const nodeId = config.nodeId || deriveNmosUuid(`korsak:node:${nodeLabel}`);
+  const deviceId = config.deviceId || deriveNmosUuid(`korsak:device:${nodeLabel}`);
+
+  const activeChannels = channels.filter(
+    (c) => (c.transport === 'aes67' || Boolean(c.aes67Multicast)) && c.nmosEnabled !== false
+  );
+
+  const sources: Record<string, unknown>[] = [];
+  const flows: Record<string, unknown>[] = [];
+  const senders: Record<string, unknown>[] = [];
+  const receivers: Record<string, unknown>[] = [];
+
+  for (const ch of activeChannels) {
+    const safeLabel = stripCrlf(ch.label);
+    const safeName = stripCrlf(ch.name);
+    const sourceId = deriveNmosUuid(`korsak:source:${ch.id}`);
+    const flowId = deriveNmosUuid(`korsak:flow:${ch.id}`);
+    const senderId = ch.nmosSenderId || deriveNmosUuid(`korsak:sender:${ch.id}`);
+    const receiverId = ch.nmosReceiverId || deriveNmosUuid(`korsak:receiver:${ch.id}`);
+    const chCount = ch.aes67Channels === 2 ? 2 : 1;
+    const mcast = stripCrlf(ch.aes67Multicast || '239.69.1.10');
+    const port = Math.max(1024, Math.min(65535, Math.round(ch.aes67Port || 5004)));
+
+    sources.push({
+      id: sourceId,
+      version,
+      label: `${safeLabel} Source`,
+      description: `${safeName} intercom audio source`,
+      format: 'urn:x-nmos:format:audio',
+      caps: {},
+      tags: { korsak_channel_id: [ch.id], channel_type: [ch.type] },
+      device_id: deviceId,
+      parents: [],
+      clock_name: 'clk0',
+      channels: Array.from({ length: chCount }, (_, i) => ({
+        label: chCount === 1 ? 'Mono' : i === 0 ? 'Left' : 'Right',
+        symbol: chCount === 1 ? 'M' : i === 0 ? 'L' : 'R',
+      })),
+    });
+
+    flows.push({
+      id: flowId,
+      version,
+      label: `${safeLabel} Flow`,
+      description: `L24/48000/${chCount} AES67 flow (${mcast}:${port})`,
+      format: 'urn:x-nmos:format:audio',
+      tags: { korsak_channel_id: [ch.id] },
+      source_id: sourceId,
+      device_id: deviceId,
+      parents: [],
+      media_type: 'audio/L24',
+      sample_rate: { numerator: 48000 },
+      bit_depth: 24,
+    });
+
+    senders.push({
+      id: senderId,
+      version,
+      label: `${safeLabel} TX`,
+      description: `${safeName} AES67 Sender`,
+      flow_id: flowId,
+      transport: 'urn:x-nmos:transport:rtp.mcast',
+      device_id: deviceId,
+      manifest_href: `http://${hostIp}:${controlPort}/api/sdp/${encodeURIComponent(ch.id)}`,
+      interface_bindings: ['eth0'],
+      subscription: { receiver_id: null, active: true },
+      tags: { korsak_channel_id: [ch.id], multicast: [`${mcast}:${port}`] },
+    });
+
+    receivers.push({
+      id: receiverId,
+      version,
+      label: `${safeLabel} RX`,
+      description: `${safeName} Intercom Input Receiver`,
+      format: 'urn:x-nmos:format:audio',
+      caps: { media_types: ['audio/L24'] },
+      transport: 'urn:x-nmos:transport:rtp.mcast',
+      device_id: deviceId,
+      interface_bindings: ['eth0'],
+      subscription: {
+        sender_id: ch.patchedInputFlowId ? deriveNmosUuid(`korsak:patch:${ch.patchedInputFlowId}`) : null,
+        active: Boolean(ch.patchedInputFlowId),
+      },
+      tags: {
+        korsak_channel_id: [ch.id],
+        patched_label: ch.patchedInputLabel ? [ch.patchedInputLabel] : [],
+      },
+    });
+  }
+
+  const node = {
+    id: nodeId,
+    version,
+    label: nodeLabel,
+    description: 'Korsak Linux Intercom Engine (AES67 / SAP / Ravenna / NMOS)',
+    href: `http://${hostIp}:${controlPort}/`,
+    hostname: 'korsak-core.local',
+    caps: {},
+    tags: { role: ['intercom'], engine: ['korsak'] },
+    api: {
+      versions: [apiVer],
+      endpoints: [{ host: hostIp, port: controlPort, protocol: 'http' }],
+    },
+    services: [
+      { href: `http://${hostIp}:${controlPort}/api/ravenna/sessions`, type: 'urn:x-korsak:service:ravenna' },
+    ],
+    clocks: [{ name: 'clk0', ref_type: 'ptp', trace: false, version: 'IEEE1588-2008', gmid: '00-1b-21-ff-fe-aa-bb-01', locked: true }],
+    interfaces: [{ name: 'eth0', chassis_id: null, port_id: '00-1b-21-aa-bb-01' }],
+  };
+
+  const device = {
+    id: deviceId,
+    version,
+    label: `${nodeLabel} Matrix`,
+    description: 'Variable-level crosspoint intercom matrix device',
+    type: 'urn:x-nmos:device:generic',
+    node_id: nodeId,
+    senders: senders.map((s) => s.id as string),
+    receivers: receivers.map((r) => r.id as string),
+    controls: [
+      { href: `http://${hostIp}:${controlPort}/api/nmos/resources`, type: 'urn:x-nmos:control:sr-ctrl/v1.1' },
+    ],
+    tags: {},
+  };
+
+  return { node, device, sources, flows, senders, receivers };
+}
+
+export function generateIs05PatchPayload(params: {
+  receiverId: string;
+  senderId: string | null;
+  multicastIp?: string;
+  rtpPort?: number;
+  sdp?: string;
+  masterEnable: boolean;
+}) {
+  return {
+    receiverId: params.receiverId,
+    endpoint: `/x-nmos/connection/v1.1/single/receivers/${params.receiverId}/staged`,
+    body: {
+      sender_id: params.senderId,
+      master_enable: params.masterEnable,
+      activation: {
+        mode: 'activate_immediate',
+      },
+      transport_file: {
+        data: params.sdp || null,
+        type: params.sdp ? 'application/sdp' : null,
+      },
+      transport_params: [
+        {
+          destination_port: params.rtpPort ?? 5004,
+          multicast_ip: params.multicastIp ?? null,
+          rtp_enabled: params.masterEnable,
+        },
+      ],
+    },
+  };
+}
