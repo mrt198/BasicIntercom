@@ -3,6 +3,7 @@ import type {
   ClientMessage,
   ConnectedPeer,
   CrosspointMode,
+  IfbPriority,
   IntercomChannel,
   IntercomState,
   PanelKeyConfig,
@@ -26,6 +27,13 @@ export interface IntercomClient {
     muted?: boolean;
     mode?: CrosspointMode;
     dimDb?: number;
+    ifbPriority?: IfbPriority;
+  }) => void;
+  configureIfb: (params: {
+    channelId: string;
+    defaultSourceId?: string;
+    dimDb?: number;
+    sourcePriorities?: Record<string, IfbPriority>;
   }) => void;
   clearCrosspoint: (sourceId: string, destId: string) => void;
   setTalk: (sourceId: string, destId: string, active: boolean) => void;
@@ -259,6 +267,7 @@ export function useIntercomClient(): IntercomClient {
     updateChannel: (channelId, patch) => send({ type: 'channel:update', channelId, patch }),
     deleteChannel: (channelId) => send({ type: 'channel:delete', channelId }),
     setCrosspoint: (params) => send({ type: 'crosspoint:set', ...params }),
+    configureIfb: (params) => send({ type: 'ifb:configure', ...params }),
     clearCrosspoint: (sourceId, destId) => send({ type: 'crosspoint:clear', sourceId, destId }),
     setTalk: (sourceId, destId, active) => {
       send({ type: 'crosspoint:talk', sourceId, destId, active });

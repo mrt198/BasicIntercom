@@ -14,8 +14,9 @@ export interface IntercomChannel {
   description: string;
   // Dynamic routing configuration
   memberIds?: string[];   // Used for group (point-to-many) and partyline (many-to-many)
-  programSourceId?: string; // Used for IFB: nominal program audio feed
+  programSourceId?: string; // Used for IFB: default audio feed (port, group bus, or partyline bus)
   ifbDimDb?: number;      // Used for IFB: ducking amount when interrupted (e.g. -18)
+  ifbSourcePriorities?: Record<string, 0 | 1 | 2 | 3 | 4>; // 0 = No Duck (default), 1 = Highest, 4 = Lowest
   // AES67 + SAP + Ravenna announcement specifics
   aes67Multicast?: string;
   aes67Port?: number;
@@ -83,6 +84,8 @@ export interface BenchmarkResult {
   blockTimeHistoryUs: number[];
 }
 
+export type IfbPriority = 0 | 1 | 2 | 3 | 4;
+
 export interface Crosspoint {
   sourceId: string;
   destId: string;
@@ -90,8 +93,10 @@ export interface Crosspoint {
   muted: boolean;
   mode: CrosspointMode;
   active: boolean;        // Currently passing audio (talk tally or latched)
-  isDimmed: boolean;      // True when IFB interrupt is ducking this PGM feed
+  isDimmed: boolean;      // True when IFB priority ducking is attenuating this route
   dimDb: number;          // Ducking attenuation in dB (e.g. -18)
+  ifbPriority?: IfbPriority; // 0 = No Duck (default), 1 = Highest .. 4 = Lowest
+  dimmedBySourceId?: string; // Source ID currently ducking this crosspoint
 }
 
 export interface ReplyRecord {
@@ -159,7 +164,8 @@ export type ClientMessage =
   | { type: 'channel:create'; channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'> }
   | { type: 'channel:update'; channelId: string; patch: Partial<IntercomChannel> }
   | { type: 'channel:delete'; channelId: string }
-  | { type: 'crosspoint:set'; sourceId: string; destId: string; gainDb?: number; muted?: boolean; mode?: CrosspointMode; dimDb?: number }
+  | { type: 'crosspoint:set'; sourceId: string; destId: string; gainDb?: number; muted?: boolean; mode?: CrosspointMode; dimDb?: number; ifbPriority?: IfbPriority }
+  | { type: 'ifb:configure'; channelId: string; defaultSourceId?: string; dimDb?: number; sourcePriorities?: Record<string, IfbPriority> }
   | { type: 'crosspoint:talk'; sourceId: string; destId: string; active: boolean }
   | { type: 'crosspoint:clear'; sourceId: string; destId: string }
   | { type: 'panel:setKey'; panelId: string; key: PanelKeyConfig }

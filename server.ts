@@ -226,6 +226,10 @@ function createInitialState(): IntercomState {
       description: '4-Wire audio output — Interruptible foldback carrying PGM-1, dimming -18 dB on Director/Producer talk.',
       programSourceId: 'pgm-1',
       ifbDimDb: -18,
+      ifbSourcePriorities: {
+        dir: 1,
+        prod: 2,
+      },
       aes67Multicast: '239.69.2.1',
       aes67Port: 5004,
       aes67PtimeMs: 1,
@@ -292,10 +296,12 @@ function createInitialState(): IntercomState {
     setXp('grp-crew', member, 0, 'group', false, -18, true);
   }
 
-  // IFB routes: Program feed active nominally + Director/Producer interrupt ducking
+  // IFB routes: Default audio feed active nominally + Director (P1) / Producer (P2) priority ducking
   setXp('pgm-1', 'ifb-1', -3, 'pgm', false, -18, true);
   setXp('dir', 'ifb-1', +2, 'ifb', false, -18, false);
+  crosspoints[crosspointKey('dir', 'ifb-1')].ifbPriority = 1;
   setXp('prod', 'ifb-1', 0, 'ifb', false, -18, false);
+  crosspoints[crosspointKey('prod', 'ifb-1')].ifbPriority = 2;
 
   return {
     graphVersion: 1,
@@ -369,27 +375,52 @@ let state: IntercomState = createInitialState();
 const clients = new Map<string, { ws: WebSocket; peer: ConnectedPeer | null }>();
 
 function recomputeDerivedState() {
-  // Determine active IFB ducking & transmitting states cleanly on the server
-  const interruptedIfbs = new Set<string>();
   const talkCountPerDest = new Map<string, number>();
   const transmittingSources = new Set<string>();
 
   for (const xp of Object.values(state.crosspoints)) {
     xp.isDimmed = false;
-    if (xp.active && !xp.muted) {
-      if (xp.mode !== 'pgm') {
-        transmittingSources.add(xp.sourceId);
-        talkCountPerDest.set(xp.destId, (talkCountPerDest.get(xp.destId) || 0) + 1);
-      }
-      if (xp.mode === 'ifb') {
-        interruptedIfbs.add(xp.destId);
-      }
+    xp.dimmedBySourceId = undefined;
+    if (xp.active && !xp.muted && xp.mode !== 'pgm') {
+      transmittingSources.add(xp.sourceId);
+      talkCountPerDest.set(xp.destId, (talkCountPerDest.get(xp.destId) || 0) + 1);
     }
   }
 
-  for (const xp of Object.values(state.crosspoints)) {
-    if (xp.mode === 'pgm' && interruptedIfbs.has(xp.destId)) {
-      xp.isDimmed = true;
+  // Enforce 4-level IFB priority ducking (0 = No Duck, 1 = Highest .. 4 = Lowest)
+  // An active talker at priority P ducks the default feed AND any talker at priority > P (e.g. P1 ducks P2-P4).
+  for (const ch of state.channels) {
+    if (ch.type !== 'ifb') continue;
+    const priorities = ch.ifbSourcePriorities || {};
+    let bestPriority = 99;
+    let bestTalkerId: string | undefined;
+
+    for (const xp of Object.values(state.crosspoints)) {
+      if (xp.destId !== ch.id || xp.sourceId === ch.programSourceId) continue;
+      if (!xp.active || xp.muted) continue;
+      const p = xp.ifbPriority ?? priorities[xp.sourceId] ?? 0;
+      if (p >= 1 && p <= 4 && p < bestPriority) {
+        bestPriority = p;
+        bestTalkerId = xp.sourceId;
+      }
+    }
+
+    if (bestPriority <= 4 && bestTalkerId) {
+      for (const xp of Object.values(state.crosspoints)) {
+        if (xp.destId !== ch.id) continue;
+        // Duck the default audio feed (port, group bus, or partyline bus)
+        if (xp.mode === 'pgm' || xp.sourceId === ch.programSourceId) {
+          xp.isDimmed = true;
+          xp.dimmedBySourceId = bestTalkerId;
+          continue;
+        }
+        // Duck lower-priority active talkers (priority number strictly greater than bestPriority)
+        const p = xp.ifbPriority ?? priorities[xp.sourceId] ?? 0;
+        if (p >= 1 && p <= 4 && p > bestPriority) {
+          xp.isDimmed = true;
+          xp.dimmedBySourceId = bestTalkerId;
+        }
+      }
     }
   }
 
@@ -647,12 +678,82 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         active: existing?.active ?? (defaultMode === 'pgm'),
         isDimmed: existing?.isDimmed ?? false,
         dimDb: msg.dimDb !== undefined ? clampGain(msg.dimDb) : existing?.dimDb ?? dest.ifbDimDb ?? -18,
+        ifbPriority: msg.ifbPriority !== undefined ? msg.ifbPriority : existing?.ifbPriority ?? 0,
+        dimmedBySourceId: existing?.dimmedBySourceId,
       };
       recomputeDerivedState();
       recordSwap(
         'crosspoint_update',
         `Set ${src.label} → ${dest.label} crosspoint to ${state.crosspoints[key].muted ? 'MUTE' : `${state.crosspoints[key].gainDb.toFixed(1)} dB`}`
       );
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'ifb:configure': {
+      const ch = state.channels.find((c) => c.id === msg.channelId);
+      if (!ch) return;
+
+      // Ensure channel is configured as an IFB output
+      ch.type = 'ifb';
+      if (msg.dimDb !== undefined) {
+        ch.ifbDimDb = Math.max(-48, Math.min(-3, msg.dimDb));
+        for (const xp of Object.values(state.crosspoints)) {
+          if (xp.destId === ch.id) xp.dimDb = ch.ifbDimDb;
+        }
+      }
+
+      if (msg.defaultSourceId !== undefined && msg.defaultSourceId !== ch.programSourceId) {
+        const oldFeed = ch.programSourceId;
+        if (oldFeed) {
+          const oldKey = crosspointKey(oldFeed, ch.id);
+          if (state.crosspoints[oldKey]?.mode === 'pgm') {
+            delete state.crosspoints[oldKey];
+          }
+        }
+        ch.programSourceId = msg.defaultSourceId;
+        if (msg.defaultSourceId) {
+          const newKey = crosspointKey(msg.defaultSourceId, ch.id);
+          state.crosspoints[newKey] = {
+            sourceId: msg.defaultSourceId,
+            destId: ch.id,
+            gainDb: state.crosspoints[newKey]?.gainDb ?? -3,
+            muted: false,
+            mode: 'pgm',
+            active: true,
+            isDimmed: false,
+            dimDb: ch.ifbDimDb ?? -18,
+            ifbPriority: 0,
+          };
+        }
+      }
+
+      if (msg.sourcePriorities) {
+        ch.ifbSourcePriorities = { ...(ch.ifbSourcePriorities || {}), ...msg.sourcePriorities };
+        for (const [srcId, prio] of Object.entries(msg.sourcePriorities)) {
+          if (srcId === ch.id || srcId === ch.programSourceId) continue;
+          const k = crosspointKey(srcId, ch.id);
+          if (state.crosspoints[k]) {
+            state.crosspoints[k].ifbPriority = prio;
+            state.crosspoints[k].mode = 'ifb';
+          } else if (prio > 0) {
+            state.crosspoints[k] = {
+              sourceId: srcId,
+              destId: ch.id,
+              gainDb: 0,
+              muted: false,
+              mode: 'ifb',
+              active: false,
+              isDimmed: false,
+              dimDb: ch.ifbDimDb ?? -18,
+              ifbPriority: prio,
+            };
+          }
+        }
+      }
+
+      recomputeDerivedState();
+      recordSwap('channel_update', `Updated IFB priority rules for ${ch.label}`);
       broadcast({ type: 'state:delta', state });
       break;
     }

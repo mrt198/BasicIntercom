@@ -7,6 +7,7 @@ import {
   Cpu,
   Gauge,
   BookOpen,
+  GitBranch,
   Plus,
   Menu,
   X,
@@ -15,18 +16,20 @@ import { useIntercomClient } from './hooks/useIntercomClient';
 import { CrosspointMatrix } from './components/CrosspointMatrix';
 import { VirtualPanel } from './components/VirtualPanel';
 import { ChannelsView } from './components/ChannelsView';
+import { IfbConfigView } from './components/IfbConfigView';
 import { Aes67View } from './components/Aes67View';
 import { ControllersAndCodeView } from './components/ControllersAndCodeView';
 import { SystemTestView } from './components/SystemTestView';
 import { DocsView } from './components/DocsView';
 import { AddChannelModal } from './components/AddChannelModal';
 
-type TabId = 'matrix' | 'panel' | 'channels' | 'aes67' | 'controllers' | 'benchmark' | 'docs';
+type TabId = 'matrix' | 'panel' | 'channels' | 'ifb' | 'aes67' | 'controllers' | 'benchmark' | 'docs';
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3 },
   { id: 'panel', label: 'Virtual Panel', icon: Headphones },
   { id: 'channels', label: 'Channels & 4-Wire', icon: Layers },
+  { id: 'ifb', label: 'IFB Config', icon: GitBranch },
   { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio },
   { id: 'controllers', label: 'Hardware & Code', icon: Cpu },
   { id: 'benchmark', label: 'System Test', icon: Gauge },
@@ -241,6 +244,15 @@ export default function App() {
                   onDeleteChannel={client.deleteChannel}
                   onOpenAddChannel={() => setAddOpen(true)}
                   onResetPreset={client.resetPreset}
+                />
+              )}
+
+              {activeTab === 'ifb' && (
+                <IfbConfigView
+                  state={client.state}
+                  onConfigureIfb={client.configureIfb}
+                  onSetTalk={client.setTalk}
+                  onCreateChannel={client.createChannel}
                 />
               )}
 
