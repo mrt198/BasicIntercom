@@ -11,11 +11,16 @@ import {
   Plus,
   Minus,
   Headphones,
+  Lock,
+  LogOut,
+  ShieldCheck,
 } from 'lucide-react';
 import {
+  type AuthSession,
   type CrosspointMode,
   type IntercomState,
   type PanelKeyConfig,
+  type SecuritySettings,
   crosspointKey,
   formatGainDb,
   isPanelPort,
@@ -69,6 +74,86 @@ export function VirtualPanel({
   const [micLevel, setMicLevel] = useState(0);
   const [pgmAudition, setPgmAudition] = useState(false);
   const [assignTargetId, setAssignTargetId] = useState<string>('');
+
+  // Panel Authentication & Encryption state (Bearer token kept strictly in React memory)
+  const [security, setSecurity] = useState<SecuritySettings | null>(null);
+  const [transportEncrypted, setTransportEncrypted] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [showSignIn, setShowSignIn] = useState(false);
+  const [loginUser, setLoginUser] = useState('');
+  const [loginPass, setLoginPass] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [inviteStatus, setInviteStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    void fetch('/api/security')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { settings: SecuritySettings; currentTransportEncrypted: boolean } | null) => {
+        if (d) {
+          setSecurity(d.settings);
+          setTransportEncrypted(d.currentTransportEncrypted);
+          if (d.settings.requirePanelAuth) setShowSignIn(true);
+        }
+      })
+      .catch(() => undefined);
+
+    const params = new URLSearchParams(window.location.search);
+    const inviteToken = params.get('invite');
+    const panelHint = params.get('panel');
+    const userHint = params.get('user');
+    if (panelHint) setActivePanelId(panelHint);
+    if (userHint) setLoginUser(userHint);
+
+    if (inviteToken) {
+      void fetch('/api/auth/verify-invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: inviteToken }),
+      })
+        .then((r) => r.json())
+        .then((res: { valid: boolean; panelId?: string; label?: string; usernameHint?: string; reason?: string }) => {
+          if (res.valid) {
+            if (res.panelId) setActivePanelId(res.panelId);
+            if (res.usernameHint) setLoginUser(res.usernameHint);
+            setInviteStatus(`Invite verified: ${res.label || res.panelId}. Sign in below to connect securely.`);
+            setShowSignIn(true);
+          } else {
+            setInviteStatus(res.reason || 'Invite link could not be verified.');
+          }
+        })
+        .catch(() => undefined);
+    }
+  }, [setActivePanelId]);
+
+  const handlePanelLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: loginUser, password: loginPass }),
+    });
+    const data = (await res.json()) as AuthSession & { error?: string };
+    if (!res.ok || !data.token) {
+      setLoginError(data.error || 'Sign-in failed.');
+      return;
+    }
+    setAuthSession(data);
+    setLoginPass('');
+    setShowSignIn(false);
+  };
+
+  const handlePanelLogout = async () => {
+    if (authSession) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authSession.token}` },
+      }).catch(() => undefined);
+    }
+    setAuthSession(null);
+  };
+
+  const authRequiredAndLocked = Boolean(security?.requirePanelAuth && !authSession);
 
   const panelChannels = useMemo(
     () => state.channels.filter((c) => isPanelPort(c)),
@@ -234,6 +319,96 @@ export function VirtualPanel({
         </div>
       </div>
 
+      {/* Security, Encryption & Optional Sign-In Strip */}
+      <div className="bg-[#12161b] border border-[#232a33] rounded-lg px-4 py-3 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#86efac]">
+              <Lock className="w-3.5 h-3.5" />
+              {transportEncrypted || window.location.protocol === 'https:'
+                ? 'TLS/WSS + DTLS-SRTP Opus'
+                : 'DTLS-SRTP Opus (Local HTTP)'}
+            </span>
+            <span aria-hidden="true" className="text-[#334155]">·</span>
+            {authSession ? (
+              <span className="inline-flex items-center gap-1.5 text-[#cbd5e1]">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#22c55e]" />
+                Signed in as <strong className="font-mono text-[#f8fafc]">{authSession.user.username}</strong>
+              </span>
+            ) : (
+              <span className="text-[#94a3b8]">
+                {security?.requirePanelAuth ? 'Sign-in required for this panel' : 'Open local session (authentication optional)'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {authSession ? (
+              <button
+                onClick={() => void handlePanelLogout()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#cbd5e1] hover:border-[#f43f5e]/60 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Sign Out
+              </button>
+            ) : (
+              <button
+                onClick={() => setShowSignIn((v) => !v)}
+                className="px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#f3f6fa] hover:border-[#f59e0b] cursor-pointer"
+              >
+                {showSignIn ? 'Hide Sign-In' : 'Panel Sign-In'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {inviteStatus && (
+          <div className="text-[11px] font-mono text-[#7dd3fc] border-t border-[#232a33] pt-2">
+            {inviteStatus}
+          </div>
+        )}
+
+        {(showSignIn || authRequiredAndLocked) && !authSession && (
+          <form onSubmit={(e) => void handlePanelLogin(e)} className="border-t border-[#232a33] pt-3 flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              Username
+              <input
+                type="text"
+                required
+                value={loginUser}
+                onChange={(e) => setLoginUser(e.target.value)}
+                placeholder="operator"
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-3 py-1.5 text-xs font-mono text-[#f3f6fa] w-[170px]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              Password
+              <input
+                type="password"
+                required
+                value={loginPass}
+                onChange={(e) => setLoginPass(e.target.value)}
+                placeholder="••••••••"
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-3 py-1.5 text-xs text-[#f3f6fa] w-[170px]"
+              />
+            </label>
+            <button
+              type="submit"
+              className="px-4 py-1.5 rounded bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24] cursor-pointer"
+            >
+              Sign In
+            </button>
+            {loginError && <span className="text-xs text-[#fca5a5]">{loginError}</span>}
+          </form>
+        )}
+      </div>
+
+      {authRequiredAndLocked ? (
+        <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-10 text-center text-xs text-[#8e99a8]">
+          Enter your panel username and password above to unlock audio and talk keys for <span className="font-mono text-[#f3f6fa]">{activePanel.label}</span>.
+        </div>
+      ) : (
+        <>
       {/* Audio / Opus Configuration Bar */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr_auto] gap-4 bg-[#12161b] border border-[#232a33] rounded-lg p-4 items-center">
         <div className="flex flex-wrap items-center gap-3">
@@ -629,6 +804,8 @@ export function VirtualPanel({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

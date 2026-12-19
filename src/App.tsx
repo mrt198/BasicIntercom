@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Grid3X3,
   Headphones,
@@ -8,6 +8,7 @@ import {
   Gauge,
   BookOpen,
   GitBranch,
+  ShieldCheck,
   Plus,
   Menu,
   X,
@@ -21,9 +22,10 @@ import { Aes67View } from './components/Aes67View';
 import { ControllersAndCodeView } from './components/ControllersAndCodeView';
 import { SystemTestView } from './components/SystemTestView';
 import { DocsView } from './components/DocsView';
+import { RemoteAccessView } from './components/RemoteAccessView';
 import { AddChannelModal } from './components/AddChannelModal';
 
-type TabId = 'matrix' | 'panel' | 'channels' | 'ifb' | 'aes67' | 'controllers' | 'benchmark' | 'docs';
+type TabId = 'matrix' | 'panel' | 'channels' | 'ifb' | 'aes67' | 'remote' | 'controllers' | 'benchmark' | 'docs';
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3 },
@@ -31,6 +33,7 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'channels', label: 'Channels & 4-Wire', icon: Layers },
   { id: 'ifb', label: 'IFB Config', icon: GitBranch },
   { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio },
+  { id: 'remote', label: 'Remote Access', icon: ShieldCheck },
   { id: 'controllers', label: 'Hardware & Code', icon: Cpu },
   { id: 'benchmark', label: 'System Test', icon: Gauge },
   { id: 'docs', label: 'Docs & README', icon: BookOpen },
@@ -41,6 +44,13 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('matrix');
   const [addOpen, setAddOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('invite')) {
+      setActiveTab('panel');
+    }
+  }, []);
 
   const stats = useMemo(() => {
     if (!client.state) {
@@ -262,6 +272,8 @@ export default function App() {
                   onUpdateChannel={client.updateChannel}
                 />
               )}
+
+              {activeTab === 'remote' && <RemoteAccessView state={client.state} />}
 
               {activeTab === 'controllers' && (
                 <ControllersAndCodeView

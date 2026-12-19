@@ -1367,6 +1367,107 @@ int main(int argc, char** argv) {
       },
     ],
   },
+  {
+    id: 'remote-access-configs',
+    title: 'Remote Access, TLS/WSS & Firewall Traversal',
+    category: 'network',
+    hardware: 'Cloudflare Tunnel, Tailscale/WireGuard, Caddy HTTPS, or coturn TURN-TLS',
+    estimatedCost: '$0 (open-source)',
+    audioIo: 'Encrypted WebRTC Opus (DTLS-SRTP) + WSS signaling',
+    levelModeSupport: 'Full encrypted crosspoint sync through NAT/firewalls',
+    replySupport: 'Works identically off-site via QR code or email invite',
+    pros: [
+      'Zero open inbound firewall ports required using Cloudflare Tunnel or Tailscale',
+      'Automatic Let’s Encrypt HTTPS + WSS certificates via Caddy',
+      'coturn TURN-over-TLS on port 443 traverses strict corporate & hotel firewalls',
+    ],
+    files: [
+      {
+        filename: 'cloudflared-config.yml',
+        language: 'yaml',
+        description: 'Zero-port-forwarding Cloudflare Tunnel config exposing Korsak over automatic HTTPS + WSS.',
+        content: `# Install: curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
+# Login:   cloudflared tunnel login
+# Create:  cloudflared tunnel create korsak-intercom
+# Route:   cloudflared tunnel route dns korsak-intercom comms.your-studio.example
+
+tunnel: YOUR_TUNNEL_UUID
+credentials-file: /etc/cloudflared/YOUR_TUNNEL_UUID.json
+
+ingress:
+  - hostname: comms.your-studio.example
+    service: http://127.0.0.1:3000
+    originRequest:
+      noTLSVerify: false
+  - service: http_status:404
+`,
+      },
+      {
+        filename: 'Caddyfile',
+        language: 'caddy',
+        description: 'Automatic Let’s Encrypt HTTPS and WebSocket (WSS) reverse proxy for direct external access.',
+        content: `# Install: sudo apt install -y caddy
+# Place at /etc/caddy/Caddyfile and run: sudo systemctl reload caddy
+
+comms.your-studio.example {
+    encode gzip zstd
+
+    # Automatically upgrades /ws to wss:// with TLS 1.3
+    reverse_proxy 127.0.0.1:3000
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+    }
+}
+`,
+      },
+      {
+        filename: 'turnserver.conf',
+        language: 'ini',
+        description: 'coturn TURN-over-TLS (port 443) config so off-site WebRTC Opus audio works through strict NATs and UDP-blocking firewalls.',
+        content: `# /etc/turnserver.conf (sudo apt install -y coturn)
+# Relays encrypted DTLS-SRTP Opus audio when direct peer-to-peer UDP is blocked.
+
+listening-port=3478
+tls-listening-port=443
+fingerprint
+use-auth-secret
+static-auth-secret=REPLACE_WITH_OPENSSL_RAND_HEX_32
+realm=turn.your-studio.example
+server-name=turn.your-studio.example
+
+cert=/etc/letsencrypt/live/turn.your-studio.example/fullchain.pem
+pkey=/etc/letsencrypt/live/turn.your-studio.example/privkey.pem
+
+# Harden against SSRF / internal relay abuse
+no-loopback-peers
+no-multicast-peers
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+`,
+      },
+      {
+        filename: 'tailscale-setup.sh',
+        language: 'bash',
+        description: 'One-command Tailscale / WireGuard mesh VPN setup for private off-site virtual panels with zero public exposure.',
+        content: `#!/usr/bin/env bash
+set -euo pipefail
+
+# 1. Install Tailscale on the Linux intercom server
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up --ssh
+
+# 2. Provision an automatic HTTPS cert for the private tailnet hostname
+# Off-site users install Tailscale on iOS/Android/PC/Mac and scan your QR invite!
+sudo tailscale serve --bg https / http://127.0.0.1:3000
+tailscale status
+`,
+      },
+    ],
+  },
 ];
 
 export interface HardwareComparisonRow {

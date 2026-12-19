@@ -234,3 +234,29 @@ The benchmark reports `avg`, `p95`, `p99`, `max` block time, scheduling jitter, 
 | `/api/codebases` | GET | Manifest of all downloadable engine & controller bundles |
 | `/api/download/:bundleId/:filename` | GET | Download any source file directly |
 | `/api/readme` | GET | Raw `README.md` documentation |
+| `/api/security` | GET / PUT | Read or update panel authentication, encryption, and tunnel settings |
+| `/api/users` | GET / POST | Manage salted `scrypt` hashed virtual panel accounts |
+| `/api/auth/login` | POST | Verify username/password and issue an HMAC-SHA256 Bearer session token |
+| `/api/invites` | GET / POST | Create or list expiring signed setup links + QR code PNG data URLs |
+| `/api/auth/verify-invite` | POST | Validate an off-site QR/email invite token |
+
+---
+
+## 9. Off-Site Virtual Panels: Security, Encryption & Firewall Traversal
+
+Open **Remote Access** to configure secure off-site virtual panels without painful router port forwarding:
+
+1. **Username & Password Authentication**: Create operator accounts stored as salted `scrypt` hashes on the server (`POST /api/users`), then enable **Require Username & Password**.
+2. **Encrypted External Traffic**:
+   - Control plane & signaling use **TLS 1.3 / WSS (`wss://`)** via Caddy, Cloudflare Tunnel, or Tailscale.
+   - Audio media uses **WebRTC DTLS-SRTP + Opus**, encrypted end-to-end across Wi-Fi and cellular networks.
+   - Enable **Require Encrypted External Links** to block off-site sign-ins over plaintext HTTP.
+3. **Firewall Traversal Options** (download turnkey configs under **Remote Access** or **Hardware & Code**):
+   - **Cloudflare Tunnel (`cloudflared-config.yml`)**: Zero open inbound firewall ports; server dials out and gets automatic HTTPS/WSS.
+   - **Tailscale Mesh VPN (`tailscale-setup.sh`)**: Zero public exposure; off-site phones/laptops join your encrypted private tailnet.
+   - **Caddy + coturn TURN-over-TLS (`Caddyfile`, `turnserver.conf`)**: Automatic Let's Encrypt HTTPS plus TCP/TLS port 443 relay for strict firewalls blocking UDP.
+4. **One-Click QR Code & Email Invites**:
+   - Select the operator's **Panel Port**, expiry (`1h`, `24h`, `7d`), optional username hint, and email.
+   - Send via **Save QR** (scannable on iOS/Android cameras), **Copy Link**, or **Send Email Invite** (`mailto:`).
+   - Passwords are **never embedded** inside invite URLs, QR codes, or email drafts.
+

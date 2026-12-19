@@ -99,6 +99,48 @@ export interface Crosspoint {
   dimmedBySourceId?: string; // Source ID currently ducking this crosspoint
 }
 
+export type TunnelMode = 'cloudflare-tunnel' | 'tailscale-vpn' | 'direct-tls-turn' | 'wireguard';
+
+export interface SecuritySettings {
+  requirePanelAuth: boolean;
+  requireEncryptedExternal: boolean;
+  enableControlEnvelopeEncryption: boolean;
+  tunnelMode: TunnelMode;
+  publicExternalUrl: string;
+  turnServerUrl: string;
+  turnTlsPort: number;
+}
+
+export interface PanelUserSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  allowedPanelIds: string[];
+  role: 'operator' | 'admin';
+  createdAt: number;
+  lastLoginAt?: number;
+}
+
+export interface InviteRecord {
+  id: string;
+  label: string;
+  panelId: string;
+  usernameHint?: string;
+  recipientEmail?: string;
+  inviteUrl: string;
+  qrDataUrl: string;
+  expiresAt: number;
+  createdAt: number;
+  revoked: boolean;
+}
+
+export interface AuthSession {
+  token: string;
+  user: PanelUserSummary;
+  expiresAt: number;
+  encryptedTransport: boolean;
+}
+
 export interface ReplyRecord {
   targetChannelId: string;
   lastCallerId: string;

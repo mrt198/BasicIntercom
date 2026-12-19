@@ -22,6 +22,20 @@ import {
   MAX_GAIN_DB,
 } from './src/types/intercom';
 import { CODEBASE_BUNDLES } from './src/data/codebases';
+import {
+  authenticatePanelUser,
+  createInvite,
+  createPanelUser,
+  deletePanelUser,
+  getSecuritySettings,
+  listInvites,
+  listPanelUsers,
+  revokeInvite,
+  revokeSessionToken,
+  updateSecuritySettings,
+  verifyInviteToken,
+  verifySessionToken,
+} from './server/authStore';
 
 const PORT = 3000;
 
@@ -895,7 +909,197 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
 
 async function startServer() {
   const app = express();
-  app.use(express.json());
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '256kb' }));
+
+  const isHttpsRequest = (req: express.Request): boolean => {
+    const fwd = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+    return req.secure || fwd === 'https';
+  };
+
+  const extractBearerToken = (req: express.Request): string | null => {
+    const auth = req.headers.authorization || '';
+    if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
+    return null;
+  };
+
+  const isLocalRequest = (req: express.Request): boolean =>
+    req.hostname === 'localhost' || req.hostname === '127.0.0.1' || req.hostname === '::1';
+
+  const requireConsoleAuth = (req: express.Request, res: express.Response): boolean => {
+    const settings = getSecuritySettings();
+    if (!settings.requirePanelAuth || listPanelUsers().length === 0) return true;
+    const token = extractBearerToken(req);
+    if (token && verifySessionToken(token)) return true;
+    if (isLocalRequest(req)) return true;
+    res.status(401).json({ error: 'Sign in with a valid panel session to modify remote access settings.' });
+    return false;
+  };
+
+  // Security & Remote Access settings
+  app.get('/api/security', (req, res) => {
+    res.json({
+      settings: getSecuritySettings(),
+      currentTransportEncrypted: isHttpsRequest(req),
+      userCount: listPanelUsers().length,
+    });
+  });
+
+  app.put('/api/security', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = req.body as Record<string, unknown>;
+    const updated = updateSecuritySettings({
+      requirePanelAuth: typeof body.requirePanelAuth === 'boolean' ? body.requirePanelAuth : undefined,
+      requireEncryptedExternal: typeof body.requireEncryptedExternal === 'boolean' ? body.requireEncryptedExternal : undefined,
+      enableControlEnvelopeEncryption:
+        typeof body.enableControlEnvelopeEncryption === 'boolean' ? body.enableControlEnvelopeEncryption : undefined,
+      tunnelMode: typeof body.tunnelMode === 'string' ? (body.tunnelMode as ReturnType<typeof getSecuritySettings>['tunnelMode']) : undefined,
+      publicExternalUrl: typeof body.publicExternalUrl === 'string' ? body.publicExternalUrl : undefined,
+      turnServerUrl: typeof body.turnServerUrl === 'string' ? body.turnServerUrl : undefined,
+      turnTlsPort: typeof body.turnTlsPort === 'number' ? body.turnTlsPort : undefined,
+    });
+    res.json({
+      settings: updated,
+      currentTransportEncrypted: isHttpsRequest(req),
+      userCount: listPanelUsers().length,
+    });
+  });
+
+  // Panel User Accounts (salted scrypt hashes only — never returns passwords or hashes)
+  app.get('/api/users', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    res.json({ users: listPanelUsers() });
+  });
+
+  app.post('/api/users', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = req.body as {
+      username?: string;
+      password?: string;
+      displayName?: string;
+      allowedPanelIds?: string[];
+      role?: 'operator' | 'admin';
+    };
+    const result = createPanelUser({
+      username: String(body.username || ''),
+      password: String(body.password || ''),
+      displayName: body.displayName ? String(body.displayName) : undefined,
+      allowedPanelIds: Array.isArray(body.allowedPanelIds) ? body.allowedPanelIds.map(String) : [],
+      role: body.role === 'admin' ? 'admin' : 'operator',
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ user: result.user });
+  });
+
+  app.delete('/api/users/:userId', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const deleted = deletePanelUser(req.params.userId);
+    if (!deleted) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Virtual Panel Authentication (Bearer token held in JS memory)
+  app.post('/api/auth/login', (req, res) => {
+    const body = req.body as { username?: string; password?: string };
+    const encrypted = isHttpsRequest(req);
+    const settings = getSecuritySettings();
+    const isLocalHost = isLocalRequest(req);
+
+    if (settings.requireEncryptedExternal && !encrypted && !isLocalHost) {
+      res.status(403).json({
+        error: 'Encrypted HTTPS/WSS connection is required for external panel sign-in.',
+      });
+      return;
+    }
+
+    const result = authenticatePanelUser(
+      String(body.username || ''),
+      String(body.password || ''),
+      encrypted || isLocalHost
+    );
+    if (!result.ok) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+    res.json(result.session);
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const token = extractBearerToken(req);
+    const user = verifySessionToken(token);
+    if (!user) {
+      res.status(401).json({ error: 'Session invalid or expired.' });
+      return;
+    }
+    res.json({ user, encryptedTransport: isHttpsRequest(req) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) revokeSessionToken(token);
+    res.json({ ok: true });
+  });
+
+  // Signed QR Code & Email Invites (never embeds plaintext passwords in URLs or QR codes)
+  app.get('/api/invites', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    res.json({ invites: listInvites() });
+  });
+
+  app.post('/api/invites', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = req.body as {
+      panelId?: string;
+      label?: string;
+      baseUrl?: string;
+      ttlHours?: number;
+      usernameHint?: string;
+      recipientEmail?: string;
+    };
+    const settings = getSecuritySettings();
+    const fallbackUrl = `${isHttpsRequest(req) ? 'https' : 'http'}://${req.get('host')}`;
+    const baseUrl = (body.baseUrl || settings.publicExternalUrl || fallbackUrl).trim();
+
+    const result = await createInvite({
+      panelId: String(body.panelId || 'dir'),
+      label: String(body.label || 'Remote Panel Invite'),
+      baseUrl,
+      ttlHours: Number(body.ttlHours) || 24,
+      usernameHint: body.usernameHint ? String(body.usernameHint) : undefined,
+      recipientEmail: body.recipientEmail ? String(body.recipientEmail) : undefined,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ invite: result.invite });
+  });
+
+  app.delete('/api/invites/:inviteId', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const ok = revokeInvite(req.params.inviteId);
+    if (!ok) {
+      res.status(404).json({ error: 'Invite not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/verify-invite', (req, res) => {
+    const body = req.body as { token?: string };
+    const result = verifyInviteToken(String(body.token || ''));
+    if (!result.valid) {
+      res.status(401).json(result);
+      return;
+    }
+    res.json(result);
+  });
 
   app.get('/api/state', (_req, res) => {
     res.json(state);
