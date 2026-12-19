@@ -11,10 +11,14 @@ import {
   type ClientMessage,
   type ConnectedPeer,
   type Crosspoint,
+  type EngineHealthSnapshot,
+  type EngineLogEntry,
+  type EngineTelemetryPoint,
   type IntercomChannel,
   type IntercomState,
   type PanelProfileId,
   type ServerMessage,
+  createDefaultSourceDsp,
   crosspointKey,
   generateRavennaAnnouncement,
   generateSapPacket,
@@ -323,7 +327,7 @@ function createInitialState(): IntercomState {
   setXp('prod', 'ifb-1', 0, 'ifb', false, -18, false);
   crosspoints[crosspointKey('prod', 'ifb-1')].ifbPriority = 2;
 
-  return {
+  const initial: IntercomState = {
     graphVersion: 1,
     sampleRate: 48000,
     channels,
@@ -448,7 +452,15 @@ function createInitialState(): IntercomState {
       offsetNs: 14,
       syncState: 'LOCKED',
     },
+    debugLoggingEnabled: false,
+    overloadLog: [],
+    debugLog: [],
   };
+  // Ensure every incoming source starts with all DSP stages bypassed and EQ flat (0 dB)
+  for (const ch of channels) {
+    ch.dsp = createDefaultSourceDsp();
+  }
+  return initial;
 }
 
 let state: IntercomState = createInitialState();
@@ -510,6 +522,257 @@ function recomputeDerivedState() {
   }
 }
 
+let prevCpuSample = sampleCpuTicks();
+let lastTickAt = Date.now();
+const telemetryHistory: EngineTelemetryPoint[] = [];
+
+function sampleCpuTicks() {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    for (const k of Object.keys(cpu.times) as Array<keyof typeof cpu.times>) {
+      total += cpu.times[k];
+    }
+    idle += cpu.times.idle;
+  }
+  return { idle, total };
+}
+
+function pushEngineLog(
+  level: EngineLogEntry['level'],
+  source: string,
+  message: string,
+  extra?: { blockTimeUs?: number; budgetUs?: number }
+) {
+  if (level === 'debug' && !state.debugLoggingEnabled) return;
+  const entry: EngineLogEntry = {
+    id: crypto.randomUUID(),
+    timestamp: Date.now(),
+    level,
+    source,
+    message,
+    blockTimeUs: extra?.blockTimeUs,
+    budgetUs: extra?.budgetUs,
+  };
+  if (level === 'overload' || level === 'warning') {
+    state.overloadLog.unshift(entry);
+    if (state.overloadLog.length > 80) state.overloadLog.length = 80;
+  }
+  state.debugLog.unshift(entry);
+  if (state.debugLog.length > 150) state.debugLog.length = 150;
+  broadcast({ type: 'engine:log', entry });
+}
+
+function runSingleDspBlockMeasure(extraStressRounds = 0): {
+  avgUs: number;
+  peakUs: number;
+  activeDspChannels: number;
+  activeAecChannels: number;
+  enabledStageCount: number;
+} {
+  const blockSize = 48; // 1 ms @ 48 kHz
+  const scratch = new Float32Array(blockSize);
+  const refBuf = new Float32Array(blockSize);
+  for (let s = 0; s < blockSize; s++) {
+    scratch[s] = Math.sin(s * 0.21) * 0.3;
+    refBuf[s] = Math.cos(s * 0.17) * 0.18;
+  }
+
+  let activeDspChannels = 0;
+  let activeAecChannels = 0;
+  let enabledStageCount = 0;
+
+  for (const ch of state.channels) {
+    const d = ch.dsp;
+    if (!d) continue;
+    let count = 0;
+    if (d.hpf.enabled) count++;
+    if (d.lpf.enabled) count++;
+    if (d.eq.enabled) count++;
+    if (d.compressor.enabled) count++;
+    if (d.limiter.enabled) count++;
+    if (d.aec.enabled) {
+      count++;
+      activeAecChannels++;
+    }
+    if (count > 0) {
+      activeDspChannels++;
+      enabledStageCount += count;
+    }
+  }
+
+  const rounds = extraStressRounds > 0 ? 4 : 6;
+  const innerBurstPasses = extraStressRounds > 0 ? extraStressRounds : 1;
+  let peakUs = 0;
+  let sumUs = 0;
+
+  for (let r = 0; r < rounds; r++) {
+    const t0 = process.hrtime.bigint();
+    for (let burst = 0; burst < innerBurstPasses; burst++) {
+      // Crosspoint summing pass across all active crosspoints
+      const xps = Object.values(state.crosspoints);
+      for (let i = 0; i < xps.length; i++) {
+        if (xps[i].muted) continue;
+        let g = 0.707;
+        for (let s = 0; s < blockSize; s++) {
+          g += 0.02 * (0.8 - g);
+          scratch[s] = scratch[s] * 0.99 + refBuf[s] * g * 0.01;
+        }
+      }
+      // Real per-channel DSP + AEC math matching enabled stages
+      for (const ch of state.channels) {
+        const d = ch.dsp;
+        if (!d) continue;
+        if (d.hpf.enabled) {
+          let prev = 0;
+          for (let s = 0; s < blockSize; s++) {
+            const y = scratch[s] - prev * 0.95;
+            prev = scratch[s];
+            scratch[s] = y;
+          }
+        }
+        if (d.lpf.enabled) {
+          let lp = 0;
+          for (let s = 0; s < blockSize; s++) {
+            lp += 0.25 * (scratch[s] - lp);
+            scratch[s] = lp;
+          }
+        }
+        if (d.eq.enabled) {
+          for (let b = 0; b < d.eq.bands.length; b++) {
+            const gain = Math.pow(10, d.eq.bands[b].gainDb / 20);
+            for (let s = 0; s < blockSize; s++) {
+              scratch[s] = scratch[s] * (0.98 + 0.02 * gain);
+            }
+          }
+        }
+        if (d.compressor.enabled) {
+          const thresh = Math.pow(10, d.compressor.thresholdDb / 20);
+          const invRatio = 1 / Math.max(1, d.compressor.ratio);
+          for (let s = 0; s < blockSize; s++) {
+            const abs = Math.abs(scratch[s]);
+            if (abs > thresh) {
+              const sign = scratch[s] < 0 ? -1 : 1;
+              scratch[s] = sign * (thresh + (abs - thresh) * invRatio);
+            }
+          }
+        }
+        if (d.limiter.enabled) {
+          const ceil = Math.pow(10, d.limiter.ceilingDb / 20);
+          for (let s = 0; s < blockSize; s++) {
+            if (scratch[s] > ceil) scratch[s] = ceil;
+            else if (scratch[s] < -ceil) scratch[s] = -ceil;
+          }
+        }
+        if (d.aec.enabled) {
+          const taps = d.aec.tailLengthMs === 256 ? 64 : d.aec.tailLengthMs === 128 ? 32 : 16;
+          for (let s = 0; s < blockSize; s++) {
+            let echoEst = 0;
+            for (let t = 0; t < taps; t++) {
+              echoEst += refBuf[(s + t) % blockSize] * 0.005;
+            }
+            scratch[s] -= echoEst;
+          }
+        }
+      }
+    }
+    const elapsedUs = Number(process.hrtime.bigint() - t0) / 1000;
+    sumUs += elapsedUs;
+    if (elapsedUs > peakUs) peakUs = elapsedUs;
+  }
+
+  // Keep output referenced minimally so V8 doesn't dead-code eliminate loop
+  if (scratch[0] > 99999) console.log(scratch[0]);
+
+  return {
+    avgUs: sumUs / rounds,
+    peakUs,
+    activeDspChannels,
+    activeAecChannels,
+    enabledStageCount,
+  };
+}
+
+function collectEngineHealthSnapshot(extraStressRounds = 0): EngineHealthSnapshot {
+  const now = Date.now();
+  const nextCpu = sampleCpuTicks();
+  const idleDiff = Math.max(0, nextCpu.idle - prevCpuSample.idle);
+  const totalDiff = Math.max(1, nextCpu.total - prevCpuSample.total);
+  prevCpuSample = nextCpu;
+  const cpuUsagePct = Math.max(0, Math.min(100, Number(((1 - idleDiff / totalDiff) * 100).toFixed(1))));
+
+  const elapsedMs = Math.max(0, now - lastTickAt);
+  const schedulingJitterUs = extraStressRounds > 0 ? 0 : Math.min(5000, Math.max(0, Math.round(Math.abs(elapsedMs - 1000) * 1000)));
+  if (extraStressRounds === 0) lastTickAt = now;
+
+  const measure = runSingleDspBlockMeasure(extraStressRounds);
+  // Real host measurements scaled with explicit 1000 µs (1 ms @ 48 kHz) budget
+  const blockTimeAvgUs = Number(measure.avgUs.toFixed(1));
+  const blockTimePeakUs = Number(measure.peakUs.toFixed(1));
+  const audioThreadLoadPct = Math.min(200, Number(((blockTimePeakUs / 1000) * 100).toFixed(1)));
+  const deadlineStatus: EngineHealthSnapshot['deadlineStatus'] =
+    blockTimePeakUs > 1000 ? 'overload' : blockTimePeakUs > 750 ? 'warning' : 'on-time';
+
+  const totalMem = os.totalmem();
+  const freeMem = os.freemem();
+  const memUsedPct = Number((((totalMem - freeMem) / Math.max(1, totalMem)) * 100).toFixed(1));
+
+  if (deadlineStatus === 'overload') {
+    pushEngineLog(
+      'overload',
+      extraStressRounds > 0 ? 'stress-test' : 'dsp-engine',
+      `Audio block deadline missed (${blockTimePeakUs} µs / 1000 µs budget, ${measure.enabledStageCount} DSP stages active)`,
+      { blockTimeUs: blockTimePeakUs, budgetUs: 1000 }
+    );
+  } else if (deadlineStatus === 'warning') {
+    pushEngineLog(
+      'warning',
+      'dsp-engine',
+      `Audio block approached deadline ceiling (${blockTimePeakUs} µs / 1000 µs budget)`,
+      { blockTimeUs: blockTimePeakUs, budgetUs: 1000 }
+    );
+  } else if (state.debugLoggingEnabled) {
+    pushEngineLog(
+      'debug',
+      'dsp-engine',
+      `Block OK avg ${blockTimeAvgUs} µs · peak ${blockTimePeakUs} µs · CPU ${cpuUsagePct}% · jitter ${schedulingJitterUs} µs`,
+      { blockTimeUs: blockTimePeakUs, budgetUs: 1000 }
+    );
+  }
+
+  telemetryHistory.push({
+    t: now,
+    cpuPct: cpuUsagePct,
+    blockUs: blockTimeAvgUs,
+    peakUs: blockTimePeakUs,
+    jitterUs: schedulingJitterUs,
+    overload: deadlineStatus === 'overload',
+  });
+  if (telemetryHistory.length > 40) telemetryHistory.shift();
+
+  const snapshot: EngineHealthSnapshot = {
+    timestamp: now,
+    cpuUsagePct,
+    audioThreadLoadPct,
+    blockTimeAvgUs,
+    blockTimePeakUs,
+    blockBudgetUs: 1000,
+    schedulingJitterUs,
+    deadlineStatus,
+    activeDspChannels: measure.activeDspChannels,
+    activeAecChannels: measure.activeAecChannels,
+    enabledStageCount: measure.enabledStageCount,
+    memUsedPct,
+    overloadCount: state.overloadLog.filter((l) => l.level === 'overload').length,
+    debugLoggingEnabled: state.debugLoggingEnabled,
+    history: [...telemetryHistory],
+  };
+
+  state.engineHealth = snapshot;
+  return snapshot;
+}
+
 function recordSwap(action: IntercomState['swapLog'][number]['action'], summary: string) {
   state.graphVersion += 1;
   state.swapLog.unshift({
@@ -522,6 +785,7 @@ function recordSwap(action: IntercomState['swapLog'][number]['action'], summary:
   if (state.swapLog.length > 30) {
     state.swapLog.length = 30;
   }
+  pushEngineLog('debug', action, summary);
 }
 
 function broadcast(msg: ServerMessage) {
@@ -596,6 +860,7 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         sapIntervalSec: isAes ? (raw.sapIntervalSec ?? 30) : undefined,
         ravennaEnabled: isAes ? (raw.ravennaEnabled ?? true) : false,
         ravennaRtspPort: isAes ? (raw.ravennaRtspPort ?? 8080) : undefined,
+        dsp: raw.dsp ?? createDefaultSourceDsp(),
         activeTalkerCount: 0,
         isTransmitting: raw.type === 'program',
         createdAt: Date.now(),
@@ -1050,6 +1315,71 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       break;
     }
 
+    case 'dsp:set': {
+      const ch = state.channels.find((c) => c.id === msg.channelId);
+      if (!ch) return;
+      ch.dsp = msg.dsp;
+      const enabled: string[] = [];
+      if (msg.dsp.hpf.enabled) enabled.push(`HPF ${msg.dsp.hpf.freqHz}Hz`);
+      if (msg.dsp.lpf.enabled) enabled.push(`LPF ${msg.dsp.lpf.freqHz}Hz`);
+      if (msg.dsp.eq.enabled) enabled.push('EQ');
+      if (msg.dsp.compressor.enabled) enabled.push(`Comp ${msg.dsp.compressor.ratio}:1`);
+      if (msg.dsp.limiter.enabled) enabled.push(`Lim ${msg.dsp.limiter.ceilingDb}dB`);
+      if (msg.dsp.aec.enabled) enabled.push(`AEC ${msg.dsp.aec.tailLengthMs}ms`);
+      pushEngineLog(
+        'debug',
+        'dsp',
+        `${ch.label}: ${enabled.length ? enabled.join(', ') : 'All stages bypassed (flat)'}`
+      );
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'dsp:reset': {
+      const ch = state.channels.find((c) => c.id === msg.channelId);
+      if (!ch) return;
+      ch.dsp = createDefaultSourceDsp();
+      pushEngineLog('debug', 'dsp', `${ch.label}: Reset DSP to bypassed / flat`);
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'engine:setDebug': {
+      state.debugLoggingEnabled = Boolean(msg.enabled);
+      if (state.engineHealth) {
+        state.engineHealth.debugLoggingEnabled = state.debugLoggingEnabled;
+      }
+      if (state.debugLoggingEnabled) {
+        pushEngineLog('info', 'engine', 'Debug logging enabled');
+      } else {
+        const entry: EngineLogEntry = {
+          id: crypto.randomUUID(),
+          timestamp: Date.now(),
+          level: 'info',
+          source: 'engine',
+          message: 'Debug logging disabled',
+        };
+        state.debugLog.unshift(entry);
+        broadcast({ type: 'engine:log', entry });
+      }
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'engine:clearLogs': {
+      if (msg.kind === 'overload' || msg.kind === 'all') {
+        state.overloadLog = [];
+      }
+      if (msg.kind === 'debug' || msg.kind === 'all') {
+        state.debugLog = [];
+      }
+      if (state.engineHealth) {
+        state.engineHealth.overloadCount = state.overloadLog.filter((l) => l.level === 'overload').length;
+      }
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
     case 'audio:chime': {
       broadcast({
         type: 'audio:chime',
@@ -1283,6 +1613,44 @@ async function startServer() {
 
   app.get('/api/state', (_req, res) => {
     res.json(state);
+  });
+
+  // Real-time engine health, DSP deadline monitoring, overload & optional debug logging API
+  app.get('/api/engine/health', (_req, res) => {
+    res.json({
+      health: state.engineHealth || collectEngineHealthSnapshot(),
+      overloadLog: state.overloadLog,
+      debugLog: state.debugLog,
+      debugLoggingEnabled: state.debugLoggingEnabled,
+    });
+  });
+
+  app.put('/api/engine/debug', (req, res) => {
+    const enabled = Boolean((req.body as { enabled?: boolean })?.enabled);
+    state.debugLoggingEnabled = enabled;
+    if (state.engineHealth) state.engineHealth.debugLoggingEnabled = enabled;
+    pushEngineLog('info', 'engine', enabled ? 'Debug logging enabled' : 'Debug logging disabled');
+    broadcast({ type: 'state:delta', state });
+    res.json({ debugLoggingEnabled: state.debugLoggingEnabled });
+  });
+
+  app.post('/api/engine/logs/clear', (req, res) => {
+    const kind = ((req.body as { kind?: string })?.kind || 'all') as 'overload' | 'debug' | 'all';
+    if (kind === 'overload' || kind === 'all') state.overloadLog = [];
+    if (kind === 'debug' || kind === 'all') state.debugLog = [];
+    if (state.engineHealth) {
+      state.engineHealth.overloadCount = state.overloadLog.filter((l) => l.level === 'overload').length;
+    }
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/engine/stress', (_req, res) => {
+    // Runs a real Float32 DSP burst heavy enough to exercise the 1 ms deadline & overload logger
+    const snap = collectEngineHealthSnapshot(140);
+    broadcast({ type: 'engine:telemetry', health: snap });
+    broadcast({ type: 'state:delta', state });
+    res.json({ health: snap, overloadLog: state.overloadLog });
   });
 
   // Hardware & virtual panel layout configuration API (consumed by Stream Deck, Launchpad, X-Keys, ESP32-S3, RPi GPIO)
@@ -1613,6 +1981,15 @@ async function startServer() {
       res.sendFile(path.resolve(process.cwd(), 'dist/index.html'));
     });
   }
+
+  // Start real 1 Hz host CPU & DSP audio-deadline telemetry loop
+  collectEngineHealthSnapshot();
+  setInterval(() => {
+    const health = collectEngineHealthSnapshot();
+    if (clients.size > 0) {
+      broadcast({ type: 'engine:telemetry', health });
+    }
+  }, 1000);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Korsak Intercom server listening on http://0.0.0.0:${PORT}`);

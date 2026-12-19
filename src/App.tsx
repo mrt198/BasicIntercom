@@ -10,6 +10,8 @@ import {
   GitBranch,
   ShieldCheck,
   SlidersHorizontal,
+  AudioWaveform,
+  Activity,
   Plus,
   Menu,
   X,
@@ -18,6 +20,8 @@ import { useIntercomClient } from './hooks/useIntercomClient';
 import { CrosspointMatrix } from './components/CrosspointMatrix';
 import { VirtualPanel } from './components/VirtualPanel';
 import { PanelConfigView } from './components/PanelConfigView';
+import { SourceDspView } from './components/SourceDspView';
+import { EngineHealthView } from './components/EngineHealthView';
 import { ChannelsView } from './components/ChannelsView';
 import { IfbConfigView } from './components/IfbConfigView';
 import { Aes67View } from './components/Aes67View';
@@ -27,12 +31,26 @@ import { DocsView } from './components/DocsView';
 import { RemoteAccessView } from './components/RemoteAccessView';
 import { AddChannelModal } from './components/AddChannelModal';
 
-type TabId = 'matrix' | 'panel' | 'panel-config' | 'channels' | 'ifb' | 'aes67' | 'remote' | 'controllers' | 'benchmark' | 'docs';
+type TabId =
+  | 'matrix'
+  | 'panel'
+  | 'panel-config'
+  | 'dsp'
+  | 'engine-health'
+  | 'channels'
+  | 'ifb'
+  | 'aes67'
+  | 'remote'
+  | 'controllers'
+  | 'benchmark'
+  | 'docs';
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3 },
   { id: 'panel', label: 'Virtual Panel', icon: Headphones },
   { id: 'panel-config', label: 'Panel Config', icon: SlidersHorizontal },
+  { id: 'dsp', label: 'Source DSP', icon: AudioWaveform },
+  { id: 'engine-health', label: 'Engine Health', icon: Activity },
   { id: 'channels', label: 'Channels & 4-Wire', icon: Layers },
   { id: 'ifb', label: 'IFB Config', icon: GitBranch },
   { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio },
@@ -149,6 +167,60 @@ export default function App() {
                 <span>Connected Panels</span>
                 <span className="font-mono tabular-nums text-[#e6ecf2]">{stats.peers}</span>
               </div>
+              {client.engineHealth && (
+                <button
+                  type="button"
+                  onClick={() => handleNavClick('engine-health')}
+                  className="mt-1 pt-2 border-t border-[#1e252e] flex flex-col gap-1.5 text-left cursor-pointer group"
+                >
+                  <div className="flex items-center justify-between text-[#94a3b8]">
+                    <span className="group-hover:text-[#f8fafc]">Host CPU</span>
+                    <span className="font-mono tabular-nums text-[#e6ecf2]">
+                      {client.engineHealth.cpuUsagePct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-[#0b0e11] rounded-sm overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-200 ${
+                        client.engineHealth.cpuUsagePct > 85
+                          ? 'bg-[#ef4444]'
+                          : client.engineHealth.cpuUsagePct > 65
+                          ? 'bg-[#eab308]'
+                          : 'bg-[#22c55e]'
+                      }`}
+                      style={{ width: `${Math.min(100, client.engineHealth.cpuUsagePct)}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between text-[#94a3b8] pt-0.5">
+                    <span className="group-hover:text-[#f8fafc]">1 ms Block</span>
+                    <span
+                      className={`font-mono tabular-nums ${
+                        client.engineHealth.deadlineStatus === 'overload'
+                          ? 'text-[#ef4444]'
+                          : client.engineHealth.deadlineStatus === 'warning'
+                          ? 'text-[#eab308]'
+                          : 'text-[#86efac]'
+                      }`}
+                    >
+                      {client.engineHealth.blockTimePeakUs.toFixed(0)} µs
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 bg-[#0b0e11] rounded-sm overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-150 ${
+                        client.engineHealth.deadlineStatus === 'overload'
+                          ? 'bg-[#ef4444]'
+                          : client.engineHealth.deadlineStatus === 'warning'
+                          ? 'bg-[#eab308]'
+                          : 'bg-[#22c55e]'
+                      }`}
+                      style={{
+                        width: `${Math.min(100, (client.engineHealth.blockTimePeakUs / 1000) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                </button>
+              )}
             </>
           )}
         </div>
@@ -263,6 +335,27 @@ export default function App() {
                   onResetPanelLayout={client.resetPanelLayout}
                   onReportEndpointDetection={client.reportEndpointDetection}
                   detectedLocalProfile={client.detectedLocalProfile}
+                />
+              )}
+
+              {activeTab === 'dsp' && (
+                <SourceDspView
+                  state={client.state}
+                  engineHealth={client.engineHealth}
+                  onSetSourceDsp={client.setSourceDsp}
+                  onResetSourceDsp={client.resetSourceDsp}
+                  onOpenEngineHealth={() => setActiveTab('engine-health')}
+                />
+              )}
+
+              {activeTab === 'engine-health' && (
+                <EngineHealthView
+                  engineHealth={client.engineHealth}
+                  overloadLog={client.overloadLog}
+                  debugLog={client.debugLog}
+                  debugLoggingEnabled={client.state.debugLoggingEnabled}
+                  onSetDebugLogging={client.setDebugLogging}
+                  onClearLogs={client.clearEngineLogs}
                 />
               )}
 

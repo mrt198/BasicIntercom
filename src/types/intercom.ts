@@ -3,6 +3,133 @@ export type PortClass = 'panel-port' | 'four-wire' | 'bus';
 export type TransportType = 'opus-webrtc' | 'aes67' | 'usb-headset' | 'local-io' | 'internal';
 export type CrosspointMode = 'p2p' | 'group' | 'partyline' | 'ifb' | 'pgm';
 export type PanelKeyMode = 'momentary' | 'latch' | 'both' | 'listen-only';
+
+export type EqBandType = 'lowshelf' | 'peaking' | 'highshelf';
+
+export interface EqBand {
+  id: string;
+  label: string;
+  type: EqBandType;
+  freqHz: number;
+  gainDb: number; // -15 to +15 (0 = flat)
+  q: number;      // 0.3 to 8.0
+}
+
+export interface SourceDspConfig {
+  hpf: {
+    enabled: boolean;
+    freqHz: number;       // 20 to 400
+    slopeDbOct: 12 | 24;
+  };
+  lpf: {
+    enabled: boolean;
+    freqHz: number;       // 2000 to 20000
+    slopeDbOct: 12 | 24;
+  };
+  eq: {
+    enabled: boolean;
+    bands: EqBand[];
+  };
+  compressor: {
+    enabled: boolean;
+    thresholdDb: number;  // -48 to 0
+    ratio: number;        // 1.5 to 20
+    attackMs: number;     // 1 to 100
+    releaseMs: number;    // 20 to 500
+    makeupGainDb: number; // 0 to 18
+  };
+  limiter: {
+    enabled: boolean;
+    ceilingDb: number;    // -12 to 0
+    releaseMs: number;    // 10 to 250
+  };
+  aec: {
+    enabled: boolean;
+    tailLengthMs: 64 | 128 | 256;
+    suppressionDb: number; // -36 to -6
+    referenceSourceId?: string;
+  };
+}
+
+export function createDefaultSourceDsp(): SourceDspConfig {
+  return {
+    hpf: {
+      enabled: false,
+      freqHz: 80,
+      slopeDbOct: 12,
+    },
+    lpf: {
+      enabled: false,
+      freqHz: 12000,
+      slopeDbOct: 12,
+    },
+    eq: {
+      enabled: false,
+      bands: [
+        { id: 'b1', label: 'Low', type: 'lowshelf', freqHz: 120, gainDb: 0, q: 0.7 },
+        { id: 'b2', label: 'Low-Mid', type: 'peaking', freqHz: 500, gainDb: 0, q: 1.2 },
+        { id: 'b3', label: 'High-Mid', type: 'peaking', freqHz: 2500, gainDb: 0, q: 1.4 },
+        { id: 'b4', label: 'High', type: 'highshelf', freqHz: 6500, gainDb: 0, q: 0.7 },
+      ],
+    },
+    compressor: {
+      enabled: false,
+      thresholdDb: -18,
+      ratio: 3,
+      attackMs: 10,
+      releaseMs: 120,
+      makeupGainDb: 0,
+    },
+    limiter: {
+      enabled: false,
+      ceilingDb: -1,
+      releaseMs: 50,
+    },
+    aec: {
+      enabled: false,
+      tailLengthMs: 128,
+      suppressionDb: -18,
+      referenceSourceId: '',
+    },
+  };
+}
+
+export interface EngineTelemetryPoint {
+  t: number;
+  cpuPct: number;
+  blockUs: number;
+  peakUs: number;
+  jitterUs: number;
+  overload: boolean;
+}
+
+export interface EngineHealthSnapshot {
+  timestamp: number;
+  cpuUsagePct: number;
+  audioThreadLoadPct: number;
+  blockTimeAvgUs: number;
+  blockTimePeakUs: number;
+  blockBudgetUs: 1000;
+  schedulingJitterUs: number;
+  deadlineStatus: 'on-time' | 'warning' | 'overload';
+  activeDspChannels: number;
+  activeAecChannels: number;
+  enabledStageCount: number;
+  memUsedPct: number;
+  overloadCount: number;
+  debugLoggingEnabled: boolean;
+  history: EngineTelemetryPoint[];
+}
+
+export interface EngineLogEntry {
+  id: string;
+  timestamp: number;
+  level: 'overload' | 'warning' | 'debug' | 'info';
+  source: string;
+  message: string;
+  blockTimeUs?: number;
+  budgetUs?: number;
+}
 export type PanelProfileId =
   | 'virtual-desktop'
   | 'virtual-mobile'
@@ -60,6 +187,7 @@ export interface IntercomChannel {
   isMuted: boolean;
   outputGainDb: number;
   inputGainDb: number;
+  dsp?: SourceDspConfig;  // Per-source DSP chain (all stages off & EQ flat by default)
   createdAt: number;
   color: string;          // Semantic key indicator color
 }
@@ -223,11 +351,17 @@ export interface IntercomState {
     offsetNs: number;
     syncState: 'LOCKED';
   };
+  debugLoggingEnabled: boolean;
+  engineHealth?: EngineHealthSnapshot;
+  overloadLog: EngineLogEntry[];
+  debugLog: EngineLogEntry[];
 }
 
 export type ServerMessage =
   | { type: 'state:init'; state: IntercomState; yourPeerId: string }
   | { type: 'state:delta'; state: IntercomState }
+  | { type: 'engine:telemetry'; health: EngineHealthSnapshot }
+  | { type: 'engine:log'; entry: EngineLogEntry }
   | { type: 'rtc:signal'; fromPeerId: string; fromChannelId: string; payload: unknown }
   | { type: 'tally:talk'; sourceId: string; destId: string; active: boolean; callerName?: string }
   | { type: 'reply:alert'; targetChannelId: string; record: ReplyRecord }
@@ -249,6 +383,10 @@ export type ClientMessage =
   | { type: 'channel:create'; channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'> }
   | { type: 'channel:update'; channelId: string; patch: Partial<IntercomChannel> }
   | { type: 'channel:delete'; channelId: string }
+  | { type: 'dsp:set'; channelId: string; dsp: SourceDspConfig }
+  | { type: 'dsp:reset'; channelId: string }
+  | { type: 'engine:setDebug'; enabled: boolean }
+  | { type: 'engine:clearLogs'; kind: 'overload' | 'debug' | 'all' }
   | { type: 'crosspoint:set'; sourceId: string; destId: string; gainDb?: number; muted?: boolean; mode?: CrosspointMode; dimDb?: number; ifbPriority?: IfbPriority }
   | { type: 'ifb:configure'; channelId: string; defaultSourceId?: string; dimDb?: number; sourcePriorities?: Record<string, IfbPriority> }
   | { type: 'crosspoint:talk'; sourceId: string; destId: string; active: boolean }

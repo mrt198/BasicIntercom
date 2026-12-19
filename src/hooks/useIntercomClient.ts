@@ -3,6 +3,8 @@ import type {
   ClientMessage,
   ConnectedPeer,
   CrosspointMode,
+  EngineHealthSnapshot,
+  EngineLogEntry,
   IfbPriority,
   IntercomChannel,
   IntercomState,
@@ -10,6 +12,7 @@ import type {
   PanelKeyConfig,
   PanelProfileId,
   ServerMessage,
+  SourceDspConfig,
 } from '../types/intercom';
 import { audioEngine } from '../utils/audioUtils';
 import { detectLocalBrowserPanel } from '../utils/panelDetect';
@@ -51,6 +54,13 @@ export interface IntercomClient {
     endpointDetail: string;
   }) => void;
   detectedLocalProfile: ReturnType<typeof detectLocalBrowserPanel>;
+  engineHealth: EngineHealthSnapshot | null;
+  overloadLog: EngineLogEntry[];
+  debugLog: EngineLogEntry[];
+  setSourceDsp: (channelId: string, dsp: SourceDspConfig) => void;
+  resetSourceDsp: (channelId: string) => void;
+  setDebugLogging: (enabled: boolean) => void;
+  clearEngineLogs: (kind: 'overload' | 'debug' | 'all') => void;
   resetPreset: () => void;
   soundEnabled: boolean;
   setSoundEnabled: (v: boolean) => void;
@@ -76,6 +86,9 @@ export function useIntercomClient(): IntercomClient {
   const [micActive, setMicActive] = useState(false);
   const [connectedAudioPeers, setConnectedAudioPeers] = useState(0);
   const [detectedLocalProfile, setDetectedLocalProfile] = useState(() => detectLocalBrowserPanel());
+  const [engineHealth, setEngineHealth] = useState<EngineHealthSnapshot | null>(null);
+  const [overloadLog, setOverloadLog] = useState<EngineLogEntry[]>([]);
+  const [debugLog, setDebugLog] = useState<EngineLogEntry[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
@@ -196,8 +209,21 @@ export function useIntercomClient(): IntercomClient {
           if (msg.type === 'state:init') {
             setState(msg.state);
             setPeerId(msg.yourPeerId);
+            if (msg.state.engineHealth) setEngineHealth(msg.state.engineHealth);
+            setOverloadLog(msg.state.overloadLog || []);
+            setDebugLog(msg.state.debugLog || []);
           } else if (msg.type === 'state:delta') {
             setState(msg.state);
+            if (msg.state.engineHealth) setEngineHealth(msg.state.engineHealth);
+            setOverloadLog(msg.state.overloadLog || []);
+            setDebugLog(msg.state.debugLog || []);
+          } else if (msg.type === 'engine:telemetry') {
+            setEngineHealth(msg.health);
+          } else if (msg.type === 'engine:log') {
+            if (msg.entry.level === 'overload' || msg.entry.level === 'warning') {
+              setOverloadLog((prev) => [msg.entry, ...prev].slice(0, 80));
+            }
+            setDebugLog((prev) => [msg.entry, ...prev].slice(0, 150));
           } else if (msg.type === 'tally:talk') {
             if (soundEnabledRef.current && msg.active && msg.destId === activePanelRef.current) {
               audioEngine.playIntercomChime(740, -20, 95);
@@ -263,6 +289,13 @@ export function useIntercomClient(): IntercomClient {
     }
   }, [activePanelId, connected, detectedLocalProfile, send]);
 
+  // Keep browser mic Web Audio DSP synchronized with the active station's DSP settings
+  useEffect(() => {
+    if (!micActive || !state) return;
+    const ch = state.channels.find((c) => c.id === activePanelId);
+    if (ch?.dsp) audioEngine.applyDsp(ch.dsp);
+  }, [activePanelId, micActive, state]);
+
   const toggleMic = useCallback(
     async (deviceId?: string) => {
       if (micActive) {
@@ -272,7 +305,8 @@ export function useIntercomClient(): IntercomClient {
         rtcPeersRef.current.clear();
         return;
       }
-      const stream = await audioEngine.startMic(deviceId);
+      const chDsp = state?.channels.find((c) => c.id === activePanelId)?.dsp;
+      const stream = await audioEngine.startMic(deviceId, chDsp);
       if (stream) {
         setMicActive(true);
         // Offer Opus audio to all other connected peers
@@ -283,7 +317,7 @@ export function useIntercomClient(): IntercomClient {
         }
       }
     },
-    [ensureRtcConnection, micActive, peerId, state]
+    [activePanelId, ensureRtcConnection, micActive, peerId, state]
   );
 
   return {
@@ -334,6 +368,13 @@ export function useIntercomClient(): IntercomClient {
       });
     },
     detectedLocalProfile,
+    engineHealth,
+    overloadLog,
+    debugLog,
+    setSourceDsp: (channelId, dsp) => send({ type: 'dsp:set', channelId, dsp }),
+    resetSourceDsp: (channelId) => send({ type: 'dsp:reset', channelId }),
+    setDebugLogging: (enabled) => send({ type: 'engine:setDebug', enabled }),
+    clearEngineLogs: (kind) => send({ type: 'engine:clearLogs', kind }),
     resetPreset: () => send({ type: 'preset:reset' }),
     soundEnabled,
     setSoundEnabled,
