@@ -1,0 +1,236 @@
+# Korsak Intercom — Linux Broadcast Intercom Engine
+
+Korsak is a Linux broadcast intercom engine and control plane modeled after **Riedel Artist** and **Unity Intercom**. It features a **variable-level crosspoint matrix** (`-∞` to `+12 dB`), **dynamic channel addition/removal with zero audio dropout** (lock-free atomic RCU graph swaps), explicit separation of **Panel Ports** vs **4-Wire Audio Ports**, **AES67** flows with **both SAP (RFC 2974) and Ravenna (mDNS/DNS-SD + RTSP)** announcements, **Opus virtual panels** for PC/Mac/Linux/iOS/Android, low-cost hardware controller daemons, and a **System Capacity & Jitter Benchmark** tool.
+
+---
+
+## 1. Architecture Overview
+
+| Layer | Technology | Purpose |
+| --- | --- | --- |
+| **Core DSP Engine** (`korsak-engine`) | C++20, `PREEMPT_RT`, PipeWire/ALSA, `SCHED_FIFO` | Lock-free RCU variable-level crosspoint matrix (`48 kHz`, `48-sample / 1 ms` blocks) |
+| **AES67 + Discovery** | RTP L24/48kHz, PTPv2 IEEE 1588, **SAP (RFC 2974)**, **Ravenna (Avahi mDNS/RTSP)** | Interoperates with Dante, Ravenna, Riedel Bolero, Q-SYS, Lawo, PipeWire, and GStreamer |
+| **Virtual Panels Gateway** | WebRTC **Opus** (`16–64 kbps`, `20 ms`, in-band FEC) + WebSocket control | Reliable low-latency comms on PC, Mac, Linux, iOS, and Android without multicast |
+| **Control Plane & UI** | Express + `ws` authoritative state server + React console | Live matrix editing, Level Mode, Reply-to-last-caller, 4-Wire manager, System Test |
+| **Hardware Surfaces** | Stream Deck Studio 1U, SBC + Stream Deck MK.2/XL, Launchpad, X-Keys, ESP32-S3, RPi GPIO | Tactile control with local mic/speaker or class-compliant USB headset |
+
+### Port Types: Panel Ports vs 4-Wire Ports vs Buses
+
+- **Panel Port (`panel-port`)**: Has an associated control surface (Virtual Panel on PC/Mac/Linux/iOS/Android, Stream Deck Studio 1U, X-Keys, Launchpad, ESP32-S3, or RPi GPIO). Features talk/listen keys, **Level Mode**, and a **Reply** button tracking the last incoming caller.
+- **4-Wire Port (`four-wire`)**: Audio-only bidirectional endpoint with **no control panel** (camera beltpacks, OB truck tie-lines, UHF radio gateways, telephone hybrids, program feeds `PGM-1`, and `IFB-1` earpieces). Add or remove them instantly in **Channels & 4-Wire → Quick Add 4-Wire Port**.
+- **Routing Bus (`bus`)**: Internal DSP mixing nodes:
+  - **Partyline / Conference (Many-to-Many)**: Automatic **N-1 mix-minus** so callers never hear their own echo.
+  - **Group Page (Point-to-Many)**: One announcement crosspoint fanning out to multiple members.
+
+---
+
+## 2. Quick Start (Web Console & Signaling Server)
+
+```bash
+npm install
+npm run dev
+# Opens http://localhost:3000 with Express + WebSocket (/ws) + live Virtual Panel & System Test
+```
+
+To build for production:
+
+```bash
+npm run build
+NODE_ENV=production node server.ts
+```
+
+---
+
+## 3. Linux Core Engine Setup (Debian / Ubuntu Server)
+
+### 3.1 Install dependencies
+
+```bash
+sudo apt update
+sudo apt install -y build-essential cmake pkg-config git \
+  libpipewire-0.3-dev libopus-dev avahi-daemon avahi-utils \
+  linuxptp pipewire wireplumber python3-venv python3-pip
+```
+
+### 3.2 Recommended Real-Time Kernel & PTPv2 Clock Setup
+
+For sub-millisecond AES67 reliability on dedicated hardware:
+
+```bash
+# Optional PREEMPT_RT kernel (Debian 12+)
+sudo apt install -y linux-image-rt-amd64
+
+# Allow the intercom user real-time thread priority and locked memory
+sudo tee /etc/security/limits.d/99-korsak.conf <<'EOF'
+@audio   -  rtprio     95
+@audio   -  memlock    unlimited
+intercom -  rtprio     95
+intercom -  memlock    unlimited
+EOF
+
+# Sync Linux system clock to the studio PTPv2 Grandmaster (domain 0)
+sudo ptp4l -i eth0 -m -s -S &   # use -H instead of -S if NIC supports hardware timestamping
+sudo phc2sys -s eth0 -c CLOCK_REALTIME -O 0 -m &
+```
+
+### 3.3 Build `korsak-engine` (C++20)
+
+Download the source files from **Hardware & Code → Korsak Linux Core Engine (C++20)** (or `/api/download/linux-engine/...`), then:
+
+```bash
+mkdir -p build && cd build
+cmake -DCMAKE_BUILD_TYPE=Release ..
+make -j$(nproc)
+sudo chrt -f 90 ./korsak-engine
+```
+
+### 3.4 Install PipeWire AES67 Config
+
+Copy `pipewire-aes67.conf` into `/etc/pipewire/pipewire.conf.d/10-korsak-aes67.conf` and restart PipeWire:
+
+```bash
+systemctl --user restart pipewire wireplumber
+```
+
+---
+
+## 4. AES67 Flows: Both SAP & Ravenna Announcements
+
+Every AES67 4-wire flow simultaneously supports two broadcast discovery standards:
+
+### 4.1 SAP Announcements (RFC 2974)
+- **Multicast**: `239.255.255.255:9875` (UDP, TTL 32)
+- **Payload**: Uncompressed `application/sdp` describing `L24/48000`, `1 ms` ptime, and IEEE 1588-2008 PTPv2 reference clock.
+- **Compatible Receivers**: Dante Controller (AES67 mode), Q-SYS, Biamp, PipeWire, VLC, GStreamer.
+- **Inspect live**: `GET /api/sap/<channelId>` or `tcpdump -i eth0 -n udp port 9875 -X`.
+
+### 4.2 Ravenna Announcements (mDNS / DNS-SD + RTSP)
+- **Multicast**: `224.0.0.251:5353` via Avahi daemon
+- **Service Type**: `_rtsp._tcp.local` with subtype `_ravenna_session._sub._rtsp._tcp.local`
+- **RTSP URI**: `rtsp://<host-ip>:8080/by-name/<LABEL>`
+- **Compatible Receivers**: Riedel Bolero / Artist, Lawo, Merging Technologies Horus/Hapi/Anubis.
+- **Install Avahi service file on Linux**:
+  ```bash
+  curl http://<engine-ip>:3000/api/ravenna/avahi/cam1 -o /etc/avahi/services/korsak-cam1.service
+  sudo systemctl reload avahi-daemon
+  avahi-browse -rt _rtsp._tcp
+  ```
+- **Inspect directory JSON**: `GET /api/ravenna/sessions`.
+
+### 4.3 Quick GStreamer Audio Monitor Test
+
+```bash
+gst-launch-1.0 udpsrc multicast-group=239.69.1.11 port=5004 \
+  caps="application/x-rtp,media=audio,clock-rate=48000,encoding-name=L24,payload=97" \
+  ! rtpL24depay ! audioconvert ! autoaudiosink sync=false
+```
+
+---
+
+## 5. Virtual Panels (PC, Mac, Linux, iOS & Android)
+
+Virtual panels use **Opus over WebRTC** (`16–64 kbps`, `20 ms`, in-band FEC) rather than AES67 multicast so they work seamlessly across Wi-Fi, VPNs, and cellular networks:
+
+1. Open `https://<engine-ip>:3000` on any desktop or mobile browser (use HTTPS or `localhost` for microphone permission).
+2. Switch to **Virtual Panel**.
+3. Pick your **Panel Port** (`DIR`, `PROD`, `STAGE` — 4-Wire ports intentionally do not appear as station choices).
+4. Choose **Desktop (PC/Mac/Linux)** or **Mobile (iOS/Android)** layout.
+5. Click **Enable Mic / Headset** and select either your **built-in mic/speaker** or **USB headset**.
+6. Use **Opus Bitrate** (`16 kbps` for cellular, `24 kbps` for Wi-Fi mobile, `32–64 kbps` for studio).
+7. Press **Level Mode** to vary per-crosspoint gain directly on each key (`-∞` to `+12 dB`).
+8. Press **Reply** to instantly talk back to the last person who called your channel.
+
+*(Tip: Open a second browser tab pointing to another Panel Port to talk live with real Opus WebRTC audio.)*
+
+---
+
+## 6. Installing & Setting Up Hardware Control Surfaces
+
+All controllers connect over WebSocket (`ws://<engine-ip>:3000/ws`) and pair with either a **local microphone + speaker** or a **class-compliant USB headset**.
+
+### 6.1 Elgato Stream Deck Studio 1U (Rackmount) or SBC + Stream Deck MK.2 / XL
+- **Hardware**: Stream Deck Studio 1U (PoE, 32 keys + 2 rotary encoders) OR Raspberry Pi 4/5 + Stream Deck MK.2/XL.
+- **Setup**:
+  ```bash
+  sudo apt install -y libusb-1.0-0-dev libhidapi-libusb0 libportaudio2 python3-venv
+  python3 -m venv /opt/korsak/.venv
+  /opt/korsak/.venv/bin/pip install streamdeck websockets pillow sounddevice numpy
+  # Copy korsak_streamdeck.py -> /opt/korsak/korsak_streamdeck.py
+  # Configure KORSAK_WS_URL, KORSAK_CHANNEL_ID, KORSAK_AUDIO_IN/OUT in korsak-streamdeck.service
+  sudo cp korsak-streamdeck.service /etc/systemd/system/
+  sudo systemctl enable --now korsak-streamdeck
+  ```
+- **Udev rule** (non-root USB access on Linux):
+  ```bash
+  echo 'SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", MODE="0666"' | sudo tee /etc/udev/rules.d/99-streamdeck.rules
+  sudo udevadm control --reload-rules && sudo udevadm trigger
+  ```
+
+### 6.2 Novation Launchpad Mini MK3 / Akai APC Mini (USB MIDI, ~$79–$109)
+```bash
+pip install mido python-rtmidi websockets
+export KORSAK_WS_URL=ws://10.20.0.10:3000/ws
+export KORSAK_CHANNEL_ID=prod
+python3 korsak_launchpad.py
+```
+Top row = Talk keys (red = talk, green = listen, yellow = Level Mode). Side pads toggle Level Mode and Reply.
+
+### 6.3 P.I. Engineering X-Keys XK-24 / XK-60 (USB HID, ~$149–$299)
+```bash
+pip install hidapi websockets
+echo 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05f3", MODE="0666"' | sudo tee /etc/udev/rules.d/99-xkeys.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
+python3 korsak_xkeys.py
+```
+Dual Red/Blue LEDs show active talk vs assigned key; key 24 acts as the Reply pushbutton.
+
+### 6.4 ESP32-S3 Custom Desktop / Beltpack ($22–$38 BOM)
+- **Parts**: ESP32-S3 DevKitC (or PoE W5500 board), INMP441 I2S MEMS mic, MAX98357A I2S speaker amp (or TRRS headset jack), EC11 rotary encoder (Level Mode), 4–6 Cherry MX switches, 1 red Reply LED.
+- **Flash**: Open `src/main.cpp` in PlatformIO, install `WebSockets` and `ArduinoJson`, set `WIFI_SSID`, `WIFI_PASS`, `KORSAK_HOST`, and `MY_CHANNEL`, then upload via USB-C.
+
+### 6.5 Raspberry Pi Zero 2 W GPIO + Arcade Buttons ($38–$55)
+```bash
+pip install gpiozero websockets
+# Wire illuminated momentary arcade buttons to GPIO 17, 27, 22, 23 (Talk), 24 (Reply), 25 (Reply LED)
+# Plug in any class-compliant USB headset
+python3 korsak_gpio.py
+```
+
+### 6.6 Bitfocus Companion / Generic REST & WebSocket Bridge ($0)
+Use the included `companion-actions.json` with Companion's Generic HTTP/WebSocket module to bind Loupedeck, iPad Touch Portal, ATEM, vMix, or QLab cues directly to Korsak talks, crosspoint dB gains, and dynamic channel creation.
+
+---
+
+## 7. Running the System Capacity & Jitter Test
+
+Use the benchmark tool to measure real host performance and calculate safe maximum channel counts (targeting a 60% single-core RT audio ceiling per `1000 µs` AES67 block):
+
+1. **Inside the Web Console**: Open **System Test** and click **Run System Test** to execute a live Float32 `48 kHz / 48-sample` DSP benchmark on the host running Korsak.
+2. **CLI Python Test** (zero dependencies on any target Linux box or Raspberry Pi):
+   ```bash
+   python3 korsak_bench.py --channels 64 --blocks 2000
+   ```
+3. **Native C++20 `PREEMPT_RT` Test** (most accurate measurement):
+   ```bash
+   g++ -O3 -std=c++20 -march=native korsak_bench.cpp -o korsak-bench -pthread
+   sudo chrt -f 90 ./korsak-bench --channels 128 --blocks 5000
+   ```
+
+The benchmark reports `avg`, `p95`, `p99`, `max` block time, scheduling jitter, recommended AES67 `ptime` (`0.25 ms` vs `1.0 ms`), **Max 4-Wire AES67 Ports**, and **Max Opus Virtual Panels**.
+
+---
+
+## 8. HTTP & WebSocket API Reference
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/ws` | WebSocket | Live state sync, talk tally, Reply history, Level Mode, WebRTC Opus SDP/ICE relay |
+| `/api/state` | GET | Full authoritative intercom state snapshot |
+| `/api/sdp/:channelId` | GET | Download RFC 4566 AES67 `.sdp` file |
+| `/api/sap/:channelId` | GET | Inspect RFC 2974 SAP multicast announcement packet |
+| `/api/ravenna/sessions` | GET | Ravenna HTTP/RTSP session directory JSON |
+| `/api/ravenna/avahi/:channelId` | GET | Download Avahi `.service` XML for mDNS/DNS-SD |
+| `/api/benchmark` | POST | Run live DSP capacity & jitter test (`{ matrixSize, iterations }`) |
+| `/api/codebases` | GET | Manifest of all downloadable engine & controller bundles |
+| `/api/download/:bundleId/:filename` | GET | Download any source file directly |
+| `/api/readme` | GET | Raw `README.md` documentation |

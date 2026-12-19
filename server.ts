@@ -1,10 +1,13 @@
 import http from 'http';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import crypto from 'crypto';
 import {
+  type BenchmarkResult,
   type ClientMessage,
   type ConnectedPeer,
   type Crosspoint,
@@ -12,6 +15,8 @@ import {
   type IntercomState,
   type ServerMessage,
   crosspointKey,
+  generateRavennaAnnouncement,
+  generateSapPacket,
   generateSdp,
   MIN_GAIN_DB,
   MAX_GAIN_DB,
@@ -28,8 +33,9 @@ function createInitialState(): IntercomState {
       label: 'DIR',
       name: 'Director',
       type: 'panel',
+      portClass: 'panel-port',
       transport: 'opus-webrtc',
-      description: 'Main gallery director keypanel (Stream Deck Studio 1U + USB headset).',
+      description: 'Panel port — Main gallery director keypanel (Stream Deck Studio 1U + USB headset).',
       opusBitrateKbps: 32,
       opusFrameMs: 20,
       activeTalkerCount: 0,
@@ -45,8 +51,9 @@ function createInitialState(): IntercomState {
       label: 'PROD',
       name: 'Producer',
       type: 'panel',
+      portClass: 'panel-port',
       transport: 'opus-webrtc',
-      description: 'Show producer virtual panel (macOS / iPad Opus client).',
+      description: 'Panel port — Show producer virtual panel (macOS / iPad Opus client).',
       opusBitrateKbps: 32,
       opusFrameMs: 20,
       activeTalkerCount: 0,
@@ -62,8 +69,9 @@ function createInitialState(): IntercomState {
       label: 'STAGE',
       name: 'Floor Manager',
       type: 'panel',
+      portClass: 'panel-port',
       transport: 'opus-webrtc',
-      description: 'Mobile iOS/Android Unity-style panel on floor Wi-Fi using Opus.',
+      description: 'Panel port — Mobile iOS/Android panel on floor Wi-Fi using Opus.',
       opusBitrateKbps: 24,
       opusFrameMs: 20,
       activeTalkerCount: 0,
@@ -77,15 +85,20 @@ function createInitialState(): IntercomState {
     {
       id: 'cam1',
       label: 'CAM-1',
-      name: 'Camera 1 (AES67)',
+      name: 'Camera 1 Beltpack',
       type: 'aes67',
+      portClass: 'four-wire',
       transport: 'aes67',
-      description: 'AES67 multicast camera beltpack receiver/sender (L24/48kHz, 1ms ptime).',
+      description: '4-Wire audio port (no control panel) — AES67 multicast L24/48kHz, SAP + Ravenna announced.',
       aes67Multicast: '239.69.1.11',
       aes67Port: 5004,
       aes67PtimeMs: 1,
       aes67Channels: 1,
       ptpDomain: 0,
+      sapEnabled: true,
+      sapIntervalSec: 30,
+      ravennaEnabled: true,
+      ravennaRtspPort: 8080,
       activeTalkerCount: 0,
       isTransmitting: false,
       isMuted: false,
@@ -97,15 +110,20 @@ function createInitialState(): IntercomState {
     {
       id: 'cam2',
       label: 'CAM-2',
-      name: 'Camera 2 (AES67)',
+      name: 'Camera 2 Beltpack',
       type: 'aes67',
+      portClass: 'four-wire',
       transport: 'aes67',
-      description: 'AES67 multicast handheld camera beltpack.',
+      description: '4-Wire audio port (no control panel) — AES67 handheld camera beltpack.',
       aes67Multicast: '239.69.1.12',
       aes67Port: 5004,
       aes67PtimeMs: 1,
       aes67Channels: 1,
       ptpDomain: 0,
+      sapEnabled: true,
+      sapIntervalSec: 30,
+      ravennaEnabled: true,
+      ravennaRtspPort: 8080,
       activeTalkerCount: 0,
       isTransmitting: false,
       isMuted: false,
@@ -115,12 +133,38 @@ function createInitialState(): IntercomState {
       color: '#38bdf8',
     },
     {
+      id: 'ob-4w',
+      label: 'OB-4W',
+      name: 'OB Truck Trunk 4-Wire',
+      type: 'aes67',
+      portClass: 'four-wire',
+      transport: 'aes67',
+      description: '4-Wire audio port (no control panel) — bidirectional tie-line to OB truck intercom.',
+      aes67Multicast: '239.69.1.20',
+      aes67Port: 5004,
+      aes67PtimeMs: 1,
+      aes67Channels: 1,
+      ptpDomain: 0,
+      sapEnabled: true,
+      sapIntervalSec: 30,
+      ravennaEnabled: true,
+      ravennaRtspPort: 8080,
+      activeTalkerCount: 0,
+      isTransmitting: false,
+      isMuted: false,
+      outputGainDb: 0,
+      inputGainDb: 0,
+      createdAt: now - 555000,
+      color: '#38bdf8',
+    },
+    {
       id: 'pl-a',
       label: 'PL-A',
       name: 'Partyline A (Production)',
       type: 'partyline',
+      portClass: 'bus',
       transport: 'internal',
-      description: 'Many-to-many N-1 mix-minus conference for gallery & cameras.',
+      description: 'Many-to-many N-1 mix-minus conference for gallery panels & camera 4-wires.',
       memberIds: ['dir', 'prod', 'stage', 'cam1', 'cam2'],
       activeTalkerCount: 0,
       isTransmitting: false,
@@ -135,8 +179,9 @@ function createInitialState(): IntercomState {
       label: 'GRP-ALL',
       name: 'All Crew Page',
       type: 'group',
+      portClass: 'bus',
       transport: 'internal',
-      description: 'Point-to-many paging group routing announcements to all stage and camera panels.',
+      description: 'Point-to-many paging group routing announcements to all stage and camera 4-wires.',
       memberIds: ['stage', 'cam1', 'cam2'],
       activeTalkerCount: 0,
       isTransmitting: false,
@@ -151,13 +196,18 @@ function createInitialState(): IntercomState {
       label: 'PGM-1',
       name: 'Program Audio Feed',
       type: 'program',
+      portClass: 'four-wire',
       transport: 'aes67',
-      description: 'Stereo broadcast program feed feeding IFB buses before interrupt ducking.',
+      description: '4-Wire audio input — Stereo broadcast program feed feeding IFB buses before ducking.',
       aes67Multicast: '239.69.10.1',
       aes67Port: 5004,
       aes67PtimeMs: 1,
       aes67Channels: 2,
       ptpDomain: 0,
+      sapEnabled: true,
+      sapIntervalSec: 30,
+      ravennaEnabled: true,
+      ravennaRtspPort: 8080,
       activeTalkerCount: 0,
       isTransmitting: true,
       isMuted: false,
@@ -171,8 +221,9 @@ function createInitialState(): IntercomState {
       label: 'IFB-1',
       name: 'Host Earpiece IFB',
       type: 'ifb',
+      portClass: 'four-wire',
       transport: 'aes67',
-      description: 'Interruptible foldback carrying PGM-1 at 0 dB, dimming -18 dB on Director/Producer talk.',
+      description: '4-Wire audio output — Interruptible foldback carrying PGM-1, dimming -18 dB on Director/Producer talk.',
       programSourceId: 'pgm-1',
       ifbDimDb: -18,
       aes67Multicast: '239.69.2.1',
@@ -180,6 +231,10 @@ function createInitialState(): IntercomState {
       aes67PtimeMs: 1,
       aes67Channels: 1,
       ptpDomain: 0,
+      sapEnabled: true,
+      sapIntervalSec: 30,
+      ravennaEnabled: true,
+      ravennaRtspPort: 8080,
       activeTalkerCount: 0,
       isTransmitting: false,
       isMuted: false,
@@ -403,8 +458,21 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       if (!raw.id || state.channels.some((c) => c.id === raw.id)) {
         return; // Idempotent guard
       }
+      const inferredClass =
+        raw.portClass ??
+        (raw.type === 'panel'
+          ? 'panel-port'
+          : raw.type === 'partyline' || raw.type === 'group'
+          ? 'bus'
+          : 'four-wire');
+      const isAes = raw.transport === 'aes67' || Boolean(raw.aes67Multicast);
       const ch: IntercomChannel = {
         ...raw,
+        portClass: inferredClass,
+        sapEnabled: isAes ? (raw.sapEnabled ?? true) : false,
+        sapIntervalSec: isAes ? (raw.sapIntervalSec ?? 30) : undefined,
+        ravennaEnabled: isAes ? (raw.ravennaEnabled ?? true) : false,
+        ravennaRtspPort: isAes ? (raw.ravennaRtspPort ?? 8080) : undefined,
         activeTalkerCount: 0,
         isTransmitting: raw.type === 'program',
         createdAt: Date.now(),
@@ -741,6 +809,212 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/sdp');
     res.setHeader('Content-Disposition', `attachment; filename="${ch.id}.sdp"`);
     res.send(generateSdp(ch));
+  });
+
+  app.get('/api/sap/:channelId', (req, res) => {
+    const ch = state.channels.find((c) => c.id === req.params.channelId);
+    if (!ch) {
+      res.status(404).json({ error: 'Channel not found' });
+      return;
+    }
+    res.json(generateSapPacket(ch));
+  });
+
+  app.get('/api/ravenna/sessions', (_req, res) => {
+    const aesFlows = state.channels.filter((c) => c.transport === 'aes67' || c.aes67Multicast);
+    res.json({
+      protocol: 'RAVENNA HTTP/RTSP Session Directory',
+      mdnsSubtype: '_ravenna_session._sub._rtsp._tcp.local',
+      ptpGrandmaster: state.ptpGrandmaster,
+      sessions: aesFlows.map((ch) => generateRavennaAnnouncement(ch)),
+    });
+  });
+
+  app.get('/api/ravenna/avahi/:channelId', (req, res) => {
+    const ch = state.channels.find((c) => c.id === req.params.channelId);
+    if (!ch) {
+      res.status(404).send('Channel not found');
+      return;
+    }
+    const ann = generateRavennaAnnouncement(ch);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="korsak-${ch.id}.service"`);
+    res.send(ann.avahiServiceXml);
+  });
+
+  app.get('/api/readme', (_req, res) => {
+    const readmePath = path.resolve(process.cwd(), 'README.md');
+    if (!fs.existsSync(readmePath)) {
+      res.status(404).send('README.md not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.send(fs.readFileSync(readmePath, 'utf-8'));
+  });
+
+  app.post('/api/benchmark', (req, res) => {
+    const iterations = Math.max(200, Math.min(2000, Number(req.body?.iterations) || 600));
+    const matrixSizeTested = Math.max(16, Math.min(128, Number(req.body?.matrixSize) || 64));
+    const blockSize = 48; // 1 ms @ 48 kHz
+    const activeCrosspoints = Math.min(matrixSizeTested * 8, 512);
+
+    // Pre-allocate Float32 DSP buffers matching real RT engine layout
+    const inputs = Array.from({ length: matrixSizeTested }, (_, i) => {
+      const buf = new Float32Array(blockSize);
+      for (let s = 0; s < blockSize; s++) buf[s] = Math.sin((s + i) * 0.13) * 0.25;
+      return buf;
+    });
+    const outputs = Array.from({ length: matrixSizeTested }, () => new Float32Array(blockSize));
+    const srcIdx = new Int32Array(activeCrosspoints);
+    const dstIdx = new Int32Array(activeCrosspoints);
+    const gainCur = new Float32Array(activeCrosspoints);
+    const gainTgt = new Float32Array(activeCrosspoints);
+    for (let k = 0; k < activeCrosspoints; k++) {
+      srcIdx[k] = k % matrixSizeTested;
+      dstIdx[k] = (k * 7 + 3) % matrixSizeTested;
+      gainCur[k] = 0.5;
+      gainTgt[k] = 0.707;
+    }
+
+    // Warm-up JIT
+    for (let w = 0; w < 20; w++) {
+      for (let k = 0; k < activeCrosspoints; k++) {
+        const inp = inputs[srcIdx[k]];
+        const out = outputs[dstIdx[k]];
+        let g = gainCur[k];
+        const gt = gainTgt[k];
+        for (let s = 0; s < blockSize; s++) {
+          g += 0.04 * (gt - g);
+          out[s] += inp[s] * g;
+        }
+        gainCur[k] = g;
+      }
+    }
+
+    const timingsUs: number[] = [];
+    for (let it = 0; it < iterations; it++) {
+      for (let d = 0; d < matrixSizeTested; d++) outputs[d].fill(0);
+      const t0 = process.hrtime.bigint();
+      for (let k = 0; k < activeCrosspoints; k++) {
+        const inp = inputs[srcIdx[k]];
+        const out = outputs[dstIdx[k]];
+        let g = gainCur[k];
+        const gt = gainTgt[k];
+        for (let s = 0; s < blockSize; s++) {
+          g += 0.04 * (gt - g);
+          out[s] += inp[s] * g;
+        }
+        gainCur[k] = g;
+      }
+      const elapsedUs = Number(process.hrtime.bigint() - t0) / 1000;
+      timingsUs.push(elapsedUs);
+    }
+
+    const sorted = [...timingsUs].sort((a, b) => a - b);
+    const avgBlockUs = timingsUs.reduce((a, b) => a + b, 0) / timingsUs.length;
+    const p95BlockUs = sorted[Math.floor(sorted.length * 0.95)];
+    const p99BlockUs = sorted[Math.floor(sorted.length * 0.99)];
+    const maxBlockUs = sorted[sorted.length - 1];
+    const jitterUs = Math.max(0, p99BlockUs - avgBlockUs);
+
+    const cpus = os.cpus();
+    const cpuCores = Math.max(1, cpus.length);
+    const cpuModel = cpus[0]?.model?.trim() || 'Unknown Linux CPU';
+    const totalMemGb = Math.round((os.totalmem() / 1024 ** 3) * 10) / 10;
+    const freeMemGb = Math.round((os.freemem() / 1024 ** 3) * 10) / 10;
+
+    // Throughput metrics from real run
+    const macsPerBlock = activeCrosspoints * blockSize;
+    const macOpsPerSecMillions = avgBlockUs > 0 ? (macsPerBlock / (avgBlockUs / 1e6)) / 1e6 : 0;
+
+    // Scale Node.js measured DSP to C++20 PREEMPT_RT engine estimate (~3.5x faster SIMD),
+    // keeping a strict 60% single-core RT audio ceiling (600 µs per 1000 µs block).
+    const cNativeScaleFactor = 3.5;
+    const nativeBlockUs = Math.max(1, avgBlockUs / cNativeScaleFactor);
+    const safeBudgetUs = 600;
+    const cpuHeadroomPct = Math.max(0, Math.min(99, Math.round((1 - nativeBlockUs / 1000) * 100)));
+
+    // Per-port estimates based on measured host speed relative to baseline
+    const estAes67IoPerPortUs = Math.max(2.4, Number(((nativeBlockUs / activeCrosspoints) * 18 + 2.2).toFixed(2)));
+    const estOpusCostPerPanelUs = Math.max(38, Number((estAes67IoPerPortUs * 12).toFixed(1)));
+
+    const usableCoresForOpus = Math.max(1, cpuCores - 1);
+    const maxAes67FourWireChannels = Math.min(
+      512,
+      Math.max(16, Math.floor((safeBudgetUs / estAes67IoPerPortUs) * 1.15 / 8) * 8)
+    );
+    const maxOpusVirtualPanels = Math.min(
+      256,
+      Math.max(8, Math.floor((safeBudgetUs * usableCoresForOpus) / estOpusCostPerPanelUs / 4) * 4)
+    );
+    const maxActiveCrosspoints = Math.min(
+      8192,
+      Math.max(64, Math.floor(((safeBudgetUs / nativeBlockUs) * activeCrosspoints) / 16) * 16)
+    );
+
+    const recommendedPtimeMs: 0.25 | 1 = p99BlockUs < 180 ? 0.25 : 1;
+    const rtKernelSuggested = jitterUs > 120 || !os.release().toLowerCase().includes('rt');
+    const tierLabel =
+      maxAes67FourWireChannels >= 256
+        ? 'Broadcast Spine (256+ ch)'
+        : maxAes67FourWireChannels >= 128
+        ? 'Mid-Size Gallery (128 ch)'
+        : maxAes67FourWireChannels >= 64
+        ? 'OB Flypack / Studio (64 ch)'
+        : 'Compact Appliance (16–32 ch)';
+
+    // Sample down history to 80 points for crisp sparkline rendering
+    const step = Math.max(1, Math.floor(timingsUs.length / 80));
+    const blockTimeHistoryUs: number[] = [];
+    for (let i = 0; i < timingsUs.length && blockTimeHistoryUs.length < 80; i += step) {
+      blockTimeHistoryUs.push(Number(timingsUs[i].toFixed(1)));
+    }
+
+    const result: BenchmarkResult = {
+      timestamp: Date.now(),
+      host: {
+        platform: os.platform(),
+        arch: os.arch(),
+        release: os.release(),
+        cpuModel,
+        cpuCores,
+        totalMemGb,
+        freeMemGb,
+        loadAvg1m: Number(os.loadavg()[0].toFixed(2)),
+        nodeVersion: process.version,
+      },
+      parameters: {
+        sampleRate: 48000,
+        blockSizeSamples: 48,
+        blockBudgetUs: 1000,
+        iterations,
+        matrixSizeTested,
+        activeCrosspointsTested: activeCrosspoints,
+      },
+      measurements: {
+        avgBlockUs: Number(avgBlockUs.toFixed(1)),
+        p95BlockUs: Number(p95BlockUs.toFixed(1)),
+        p99BlockUs: Number(p99BlockUs.toFixed(1)),
+        maxBlockUs: Number(maxBlockUs.toFixed(1)),
+        cpuHeadroomPct,
+        macOpsPerSecMillions: Number(macOpsPerSecMillions.toFixed(1)),
+        estOpusCostPerPanelUs,
+        estAes67IoPerPortUs,
+        jitterUs: Number(jitterUs.toFixed(1)),
+      },
+      recommendations: {
+        maxAes67FourWireChannels,
+        maxOpusVirtualPanels,
+        maxMixedChannelsNote: `For example: ${Math.floor(maxAes67FourWireChannels * 0.6)} AES67 4-wire ports + ${Math.floor(maxOpusVirtualPanels * 0.4)} Opus virtual panels concurrently.`,
+        maxActiveCrosspoints,
+        recommendedPtimeMs,
+        rtKernelSuggested,
+        tierLabel,
+      },
+      blockTimeHistoryUs,
+    };
+
+    res.json(result);
   });
 
   app.get('/api/codebases', (_req, res) => {

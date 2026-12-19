@@ -18,6 +18,7 @@ import {
   type PanelKeyConfig,
   crosspointKey,
   formatGainDb,
+  isPanelPort,
   MIN_GAIN_DB,
   MAX_GAIN_DB,
 } from '../types/intercom';
@@ -70,7 +71,7 @@ export function VirtualPanel({
   const [assignTargetId, setAssignTargetId] = useState<string>('');
 
   const panelChannels = useMemo(
-    () => state.channels.filter((c) => c.type === 'panel' || c.type === 'aes67'),
+    () => state.channels.filter((c) => isPanelPort(c)),
     [state.channels]
   );
 

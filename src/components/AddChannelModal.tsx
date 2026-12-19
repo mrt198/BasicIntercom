@@ -25,6 +25,8 @@ export function AddChannelModal({ open, onClose, existingChannels, onCreate }: A
   const [transport, setTransport] = useState<TransportType>('aes67');
   const [multicast, setMulticast] = useState(`239.69.1.${20 + existingChannels.length}`);
   const [ifbDimDb, setIfbDimDb] = useState(-18);
+  const [sapEnabled, setSapEnabled] = useState(true);
+  const [ravennaEnabled, setRavennaEnabled] = useState(true);
   const [programSourceId, setProgramSourceId] = useState(
     existingChannels.find((c) => c.type === 'program')?.id || 'pgm-1'
   );
@@ -57,8 +59,12 @@ export function AddChannelModal({ open, onClose, existingChannels, onCreate }: A
       label: cleanLabel.slice(0, 10),
       name: cleanName,
       type,
+      portClass: type === 'panel' ? 'panel-port' : type === 'partyline' || type === 'group' ? 'bus' : 'four-wire',
       transport,
-      description: `Dynamically added ${type} channel via atomic graph swap (0 dropped samples).`,
+      description:
+        type === 'panel'
+          ? 'Panel port (with control surface) added live via atomic graph swap.'
+          : '4-Wire audio port (no control panel) added live via atomic graph swap.',
       memberIds: type === 'partyline' || type === 'group' ? selectedMembers : undefined,
       programSourceId: type === 'ifb' ? programSourceId : undefined,
       ifbDimDb: type === 'ifb' ? ifbDimDb : undefined,
@@ -67,6 +73,10 @@ export function AddChannelModal({ open, onClose, existingChannels, onCreate }: A
       aes67PtimeMs: transport === 'aes67' ? 1 : undefined,
       aes67Channels: type === 'program' ? 2 : 1,
       ptpDomain: 0,
+      sapEnabled: transport === 'aes67' ? sapEnabled : false,
+      sapIntervalSec: transport === 'aes67' ? 30 : undefined,
+      ravennaEnabled: transport === 'aes67' ? ravennaEnabled : false,
+      ravennaRtspPort: transport === 'aes67' ? 8080 : undefined,
       opusBitrateKbps: transport === 'opus-webrtc' ? 32 : undefined,
       opusFrameMs: transport === 'opus-webrtc' ? 20 : undefined,
       isMuted: false,
@@ -111,12 +121,12 @@ export function AddChannelModal({ open, onClose, existingChannels, onCreate }: A
                 onChange={(e) => handleTypeChange(e.target.value as ChannelType)}
                 className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#e6ecf2]"
               >
-                <option value="aes67">AES67 Client (Sender / Receiver)</option>
-                <option value="panel">Virtual Panel (Opus PC/Mac/iOS/Android)</option>
-                <option value="partyline">Partyline / Conference (Many-to-Many N-1)</option>
-                <option value="group">Group Page (Point-to-Many)</option>
-                <option value="ifb">IFB (Interruptible Foldback)</option>
-                <option value="program">Program Audio Feed (PGM)</option>
+                <option value="aes67">4-Wire Port — AES67 (No Control Panel)</option>
+                <option value="panel">Panel Port — Virtual/Hardware Control (Opus)</option>
+                <option value="partyline">Partyline / Conference Bus (Many-to-Many N-1)</option>
+                <option value="group">Group Page Bus (Point-to-Many)</option>
+                <option value="ifb">4-Wire IFB Output (Interruptible Foldback)</option>
+                <option value="program">4-Wire Program Input (PGM)</option>
               </select>
             </label>
 
@@ -163,15 +173,37 @@ export function AddChannelModal({ open, onClose, existingChannels, onCreate }: A
           </div>
 
           {transport === 'aes67' && (
-            <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
-              AES67 Multicast Address (RTP Port 5004, L24/48kHz, 1ms ptime)
-              <input
-                type="text"
-                value={multicast}
-                onChange={(e) => setMulticast(e.target.value)}
-                className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#7dd3fc] focus:outline-none focus:border-[#38bdf8]"
-              />
-            </label>
+            <div className="flex flex-col gap-3">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                AES67 Multicast Address (RTP Port 5004, L24/48kHz, 1ms ptime)
+                <input
+                  type="text"
+                  value={multicast}
+                  onChange={(e) => setMulticast(e.target.value)}
+                  className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#7dd3fc] focus:outline-none focus:border-[#38bdf8]"
+                />
+              </label>
+              <div className="flex flex-wrap items-center gap-5 text-xs text-[#cbd5e1]">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={sapEnabled}
+                    onChange={(e) => setSapEnabled(e.target.checked)}
+                    className="accent-[#38bdf8]"
+                  />
+                  SAP Announce (239.255.255.255:9875)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ravennaEnabled}
+                    onChange={(e) => setRavennaEnabled(e.target.checked)}
+                    className="accent-[#f59e0b]"
+                  />
+                  Ravenna Announce (mDNS / RTSP)
+                </label>
+              </div>
+            </div>
           )}
 
           {(type === 'partyline' || type === 'group') && (

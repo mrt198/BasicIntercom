@@ -1,4 +1,5 @@
 export type ChannelType = 'panel' | 'partyline' | 'group' | 'ifb' | 'aes67' | 'program';
+export type PortClass = 'panel-port' | 'four-wire' | 'bus';
 export type TransportType = 'opus-webrtc' | 'aes67' | 'usb-headset' | 'local-io' | 'internal';
 export type CrosspointMode = 'p2p' | 'group' | 'partyline' | 'ifb' | 'pgm';
 export type PanelKeyMode = 'momentary' | 'latch' | 'both' | 'listen-only';
@@ -8,18 +9,23 @@ export interface IntercomChannel {
   label: string;          // Short OLED label (e.g. DIR, CAM-1, PL-A)
   name: string;           // Full name (e.g. Director, Camera 1)
   type: ChannelType;
+  portClass?: PortClass;  // Distinguishes Panel Ports (with control) vs 4-Wire Ports (audio-only) vs internal Buses
   transport: TransportType;
   description: string;
   // Dynamic routing configuration
   memberIds?: string[];   // Used for group (point-to-many) and partyline (many-to-many)
   programSourceId?: string; // Used for IFB: nominal program audio feed
   ifbDimDb?: number;      // Used for IFB: ducking amount when interrupted (e.g. -18)
-  // AES67 specifics
+  // AES67 + SAP + Ravenna announcement specifics
   aes67Multicast?: string;
   aes67Port?: number;
   aes67PtimeMs?: 0.125 | 0.25 | 1;
   aes67Channels?: 1 | 2;
   ptpDomain?: number;
+  sapEnabled?: boolean;
+  sapIntervalSec?: number;
+  ravennaEnabled?: boolean;
+  ravennaRtspPort?: number;
   // Opus specifics (virtual panels)
   opusBitrateKbps?: number;
   opusFrameMs?: 10 | 20 | 40;
@@ -31,6 +37,50 @@ export interface IntercomChannel {
   inputGainDb: number;
   createdAt: number;
   color: string;          // Semantic key indicator color
+}
+
+export interface BenchmarkResult {
+  timestamp: number;
+  host: {
+    platform: string;
+    arch: string;
+    release: string;
+    cpuModel: string;
+    cpuCores: number;
+    totalMemGb: number;
+    freeMemGb: number;
+    loadAvg1m: number;
+    nodeVersion: string;
+  };
+  parameters: {
+    sampleRate: 48000;
+    blockSizeSamples: 48;
+    blockBudgetUs: 1000;
+    iterations: number;
+    matrixSizeTested: number;
+    activeCrosspointsTested: number;
+  };
+  measurements: {
+    avgBlockUs: number;
+    p95BlockUs: number;
+    p99BlockUs: number;
+    maxBlockUs: number;
+    cpuHeadroomPct: number;
+    macOpsPerSecMillions: number;
+    estOpusCostPerPanelUs: number;
+    estAes67IoPerPortUs: number;
+    jitterUs: number;
+  };
+  recommendations: {
+    maxAes67FourWireChannels: number;
+    maxOpusVirtualPanels: number;
+    maxMixedChannelsNote: string;
+    maxActiveCrosspoints: number;
+    recommendedPtimeMs: 0.25 | 1;
+    rtKernelSuggested: boolean;
+    tierLabel: string;
+  };
+  blockTimeHistoryUs: number[];
 }
 
 export interface Crosspoint {
@@ -158,3 +208,91 @@ export function generateSdp(ch: IntercomChannel): string {
     'a=sendrecv',
   ].join('\r\n');
 }
+
+export function getPortClass(ch: IntercomChannel): PortClass {
+  if (ch.portClass) return ch.portClass;
+  if (ch.type === 'panel') return 'panel-port';
+  if (ch.type === 'partyline' || ch.type === 'group') return 'bus';
+  return 'four-wire';
+}
+
+export function isFourWire(ch: IntercomChannel): boolean {
+  return getPortClass(ch) === 'four-wire';
+}
+
+export function isPanelPort(ch: IntercomChannel): boolean {
+  return getPortClass(ch) === 'panel-port';
+}
+
+export function generateSapPacket(ch: IntercomChannel, hostIp = '10.20.0.10') {
+  const sdp = generateSdp(ch);
+  const hash = Math.abs(
+    ch.id.split('').reduce((acc, c) => ((acc << 5) - acc + c.charCodeAt(0)) | 0, 0)
+  ) & 0xffff;
+  const msgIdHex = '0x' + hash.toString(16).padStart(4, '0').toUpperCase();
+  const intervalSec = ch.sapIntervalSec ?? 30;
+  return {
+    protocol: 'SAP (RFC 2974)',
+    multicastGroup: '239.255.255.255',
+    port: 9875,
+    versionFlags: '0x20 (v1, IPv4, announce, uncompressed)',
+    msgIdHash: msgIdHex,
+    originatingSource: hostIp,
+    payloadType: 'application/sdp',
+    intervalSec,
+    enabled: ch.sapEnabled ?? true,
+    headerBytesHex: [
+      '20',
+      '00',
+      ((hash >> 8) & 0xff).toString(16).padStart(2, '0').toUpperCase(),
+      (hash & 0xff).toString(16).padStart(2, '0').toUpperCase(),
+      ...hostIp.split('.').map((o) => Number(o).toString(16).padStart(2, '0').toUpperCase()),
+    ].join(' '),
+    sdpBytes: sdp.length,
+    sdp,
+  };
+}
+
+export function generateRavennaAnnouncement(ch: IntercomChannel, hostName = 'korsak-core.local', hostIp = '10.20.0.10') {
+  const rtspPort = ch.ravennaRtspPort ?? 8080;
+  const sessionSlug = ch.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const rtspUrl = `rtsp://${hostIp}:${rtspPort}/by-name/${encodeURIComponent(ch.label)}`;
+  return {
+    protocol: 'RAVENNA (mDNS / DNS-SD + RTSP)',
+    mdnsMulticast: '224.0.0.251:5353',
+    instanceName: `Korsak ${ch.label}`,
+    serviceType: '_rtsp._tcp.local',
+    subtype: '_ravenna_session._sub._rtsp._tcp.local',
+    hostTarget: hostName,
+    hostIp,
+    rtspPort,
+    rtspUrl,
+    enabled: ch.ravennaEnabled ?? true,
+    txtRecords: [
+      'txtvers=1',
+      `name=Korsak ${ch.label}`,
+      `info=${ch.name}`,
+      `type=audio`,
+      `codec=L24/48000/${ch.aes67Channels || 1}`,
+      `ptime=${ch.aes67PtimeMs || 1}`,
+      `mcast=${ch.aes67Multicast || '239.69.1.10'}:${ch.aes67Port || 5004}`,
+      `ptp=IEEE1588-2008:00-1B-21-FF-FE-AA-BB-01:${ch.ptpDomain ?? 0}`,
+      `uri=/by-name/${sessionSlug}`,
+    ],
+    avahiServiceXml: `<?xml version="1.0" standalone="no"?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name>Korsak ${ch.label}</name>
+  <service>
+    <type>_rtsp._tcp</type>
+    <subtype>_ravenna_session._sub._rtsp._tcp</subtype>
+    <port>${rtspPort}</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>codec=L24/48000/${ch.aes67Channels || 1}</txt-record>
+    <txt-record>ptime=${ch.aes67PtimeMs || 1}</txt-record>
+    <txt-record>mcast=${ch.aes67Multicast || '239.69.1.10'}:${ch.aes67Port || 5004}</txt-record>
+  </service>
+</service-group>`,
+  };
+}
+

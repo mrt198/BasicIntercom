@@ -7,6 +7,7 @@ import {
   type IntercomState,
   crosspointKey,
   formatGainDb,
+  getPortClass,
   MIN_GAIN_DB,
   MAX_GAIN_DB,
 } from '../types/intercom';
@@ -27,10 +28,10 @@ interface CrosspointMatrixProps {
   onOpenAddChannel: () => void;
 }
 
-const MODE_OPTIONS: Array<{ value: 'all' | 'panel' | 'partyline' | 'group' | 'ifb' | 'aes67'; label: string }> = [
+const MODE_OPTIONS: Array<{ value: 'all' | 'panel-port' | 'four-wire' | 'partyline' | 'group' | 'ifb'; label: string }> = [
   { value: 'all', label: 'All' },
-  { value: 'panel', label: 'Panels' },
-  { value: 'aes67', label: 'AES67' },
+  { value: 'panel-port', label: 'Panel Ports' },
+  { value: 'four-wire', label: '4-Wire Ports' },
   { value: 'partyline', label: 'Partyline' },
   { value: 'group', label: 'Groups' },
   { value: 'ifb', label: 'IFBs' },
@@ -43,7 +44,7 @@ export function CrosspointMatrix({
   onSetTalk,
   onOpenAddChannel,
 }: CrosspointMatrixProps) {
-  const [filter, setFilter] = useState<'all' | 'panel' | 'partyline' | 'group' | 'ifb' | 'aes67'>('all');
+  const [filter, setFilter] = useState<'all' | 'panel-port' | 'four-wire' | 'partyline' | 'group' | 'ifb'>('all');
   const [levelMode, setLevelMode] = useState(false);
   const [selectedCell, setSelectedCell] = useState<{ sourceId: string; destId: string } | null>({
     sourceId: 'dir',
@@ -52,6 +53,8 @@ export function CrosspointMatrix({
 
   const visibleChannels = useMemo(() => {
     if (filter === 'all') return state.channels;
+    if (filter === 'panel-port') return state.channels.filter((c) => getPortClass(c) === 'panel-port');
+    if (filter === 'four-wire') return state.channels.filter((c) => getPortClass(c) === 'four-wire');
     return state.channels.filter((c) => c.type === filter || c.type === 'program');
   }, [filter, state.channels]);
 
@@ -180,8 +183,14 @@ export function CrosspointMatrix({
                     <div className="font-mono text-[11px] font-semibold text-[#e6ecf2] whitespace-nowrap">
                       {dst.label}
                     </div>
-                    <div className="text-[10px] text-[#7a8696] font-normal capitalize whitespace-nowrap">
-                      {dst.type}
+                    <div className="text-[10px] text-[#7a8696] font-normal whitespace-nowrap">
+                      {getPortClass(dst) === 'panel-port'
+                        ? 'Panel Port'
+                        : getPortClass(dst) === 'four-wire'
+                        ? '4-Wire'
+                        : dst.type === 'partyline'
+                        ? 'Partyline'
+                        : 'Group'}
                     </div>
                   </th>
                 ))}
@@ -195,8 +204,10 @@ export function CrosspointMatrix({
                       <span className="font-mono text-xs font-semibold text-[#f3f6fa] whitespace-nowrap">
                         {src.label}
                       </span>
-                      <span className="text-[10px] text-[#7a8696] capitalize whitespace-nowrap">
-                        {src.type}
+                      <span className={`text-[10px] whitespace-nowrap ${
+                        getPortClass(src) === 'panel-port' ? 'text-[#f59e0b]' : getPortClass(src) === 'four-wire' ? 'text-[#38bdf8]' : 'text-[#86efac]'
+                      }`}>
+                        {getPortClass(src) === 'panel-port' ? 'Panel' : getPortClass(src) === 'four-wire' ? '4-Wire' : 'Bus'}
                       </span>
                     </div>
                     <div className="text-[11px] text-[#8e99a8] font-normal truncate max-w-[130px]">

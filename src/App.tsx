@@ -5,6 +5,8 @@ import {
   Layers,
   Radio,
   Cpu,
+  Gauge,
+  BookOpen,
   Plus,
   Menu,
   X,
@@ -15,16 +17,20 @@ import { VirtualPanel } from './components/VirtualPanel';
 import { ChannelsView } from './components/ChannelsView';
 import { Aes67View } from './components/Aes67View';
 import { ControllersAndCodeView } from './components/ControllersAndCodeView';
+import { SystemTestView } from './components/SystemTestView';
+import { DocsView } from './components/DocsView';
 import { AddChannelModal } from './components/AddChannelModal';
 
-type TabId = 'matrix' | 'panel' | 'channels' | 'aes67' | 'controllers';
+type TabId = 'matrix' | 'panel' | 'channels' | 'aes67' | 'controllers' | 'benchmark' | 'docs';
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3 },
   { id: 'panel', label: 'Virtual Panel', icon: Headphones },
-  { id: 'channels', label: 'Channels & Routing', icon: Layers },
-  { id: 'aes67', label: 'AES67 & SDP', icon: Radio },
+  { id: 'channels', label: 'Channels & 4-Wire', icon: Layers },
+  { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio },
   { id: 'controllers', label: 'Hardware & Code', icon: Cpu },
+  { id: 'benchmark', label: 'System Test', icon: Gauge },
+  { id: 'docs', label: 'Docs & README', icon: BookOpen },
 ];
 
 export default function App() {
@@ -231,13 +237,19 @@ export default function App() {
               {activeTab === 'channels' && (
                 <ChannelsView
                   state={client.state}
+                  onCreateChannel={client.createChannel}
                   onDeleteChannel={client.deleteChannel}
                   onOpenAddChannel={() => setAddOpen(true)}
                   onResetPreset={client.resetPreset}
                 />
               )}
 
-              {activeTab === 'aes67' && <Aes67View state={client.state} />}
+              {activeTab === 'aes67' && (
+                <Aes67View
+                  state={client.state}
+                  onUpdateChannel={client.updateChannel}
+                />
+              )}
 
               {activeTab === 'controllers' && (
                 <ControllersAndCodeView
@@ -247,6 +259,10 @@ export default function App() {
                   onSetCrosspoint={client.setCrosspoint}
                 />
               )}
+
+              {activeTab === 'benchmark' && <SystemTestView />}
+
+              {activeTab === 'docs' && <DocsView />}
             </div>
           )}
         </main>
