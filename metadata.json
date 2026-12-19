@@ -1,0 +1,6 @@
+{
+  "name": "Korsak Intercom",
+  "description": "Linux broadcast intercom engine with a variable-level crosspoint matrix, dynamic channels, AES67 streams, Opus virtual panels, and Stream Deck controller codebases.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

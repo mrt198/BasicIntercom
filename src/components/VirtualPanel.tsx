@@ -1,0 +1,634 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Mic,
+  MicOff,
+  Monitor,
+  Smartphone,
+  Sliders,
+  CornerUpLeft,
+  Volume2,
+  VolumeX,
+  Plus,
+  Minus,
+  Headphones,
+} from 'lucide-react';
+import {
+  type CrosspointMode,
+  type IntercomState,
+  type PanelKeyConfig,
+  crosspointKey,
+  formatGainDb,
+  MIN_GAIN_DB,
+  MAX_GAIN_DB,
+} from '../types/intercom';
+import { audioEngine } from '../utils/audioUtils';
+
+interface VirtualPanelProps {
+  state: IntercomState;
+  activePanelId: string;
+  setActivePanelId: (id: string) => void;
+  onSetTalk: (sourceId: string, destId: string, active: boolean) => void;
+  onSetCrosspoint: (params: {
+    sourceId: string;
+    destId: string;
+    gainDb?: number;
+    muted?: boolean;
+    mode?: CrosspointMode;
+  }) => void;
+  onSetPanelKey: (panelId: string, key: PanelKeyConfig) => void;
+  soundEnabled: boolean;
+  setSoundEnabled: (v: boolean) => void;
+  opusBitrateKbps: number;
+  setOpusBitrateKbps: (v: number) => void;
+  micActive: boolean;
+  onToggleMic: (deviceId?: string) => Promise<void>;
+  connectedAudioPeers: number;
+}
+
+export function VirtualPanel({
+  state,
+  activePanelId,
+  setActivePanelId,
+  onSetTalk,
+  onSetCrosspoint,
+  onSetPanelKey,
+  soundEnabled,
+  setSoundEnabled,
+  opusBitrateKbps,
+  setOpusBitrateKbps,
+  micActive,
+  onToggleMic,
+  connectedAudioPeers,
+}: VirtualPanelProps) {
+  const [formFactor, setFormFactor] = useState<'desktop' | 'mobile'>('desktop');
+  const [levelMode, setLevelMode] = useState(false);
+  const [latchedTargets, setLatchedTargets] = useState<Set<string>>(new Set());
+  const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedInput, setSelectedInput] = useState<string>('');
+  const [micLevel, setMicLevel] = useState(0);
+  const [pgmAudition, setPgmAudition] = useState(false);
+  const [assignTargetId, setAssignTargetId] = useState<string>('');
+
+  const panelChannels = useMemo(
+    () => state.channels.filter((c) => c.type === 'panel' || c.type === 'aes67'),
+    [state.channels]
+  );
+
+  const activePanel = state.channels.find((c) => c.id === activePanelId) || panelChannels[0];
+  const keys = (activePanel && state.panelLayouts[activePanel.id]) || [];
+  const replyRecord = activePanel ? state.replyHistory[activePanel.id] : undefined;
+
+  // Detect whether any IFB crosspoint is actively dimming PGM-1
+  const ifbDimmed = useMemo(() => {
+    return Object.values(state.crosspoints).some((xp) => xp.mode === 'pgm' && xp.isDimmed);
+  }, [state.crosspoints]);
+
+  useEffect(() => {
+    audioEngine.updateProgramBedGain(-18, ifbDimmed, -18);
+  }, [ifbDimmed]);
+
+  useEffect(() => {
+    return () => {
+      audioEngine.toggleProgramBed(false);
+    };
+  }, []);
+
+  useEffect(() => {
+    void audioEngine.listAudioDevices().then((d) => setInputs(d.inputs));
+  }, [micActive]);
+
+  useEffect(() => {
+    if (!micActive) {
+      setMicLevel(0);
+      return;
+    }
+    const id = window.setInterval(() => setMicLevel(audioEngine.getMicLevel()), 60);
+    return () => clearInterval(id);
+  }, [micActive]);
+
+  const handleTogglePgmBed = () => {
+    const next = !pgmAudition;
+    setPgmAudition(next);
+    audioEngine.toggleProgramBed(next, -18, ifbDimmed, -18);
+  };
+
+  const adjustKeyGain = (targetId: string, delta: number) => {
+    if (!activePanel) return;
+    const xp = state.crosspoints[crosspointKey(activePanel.id, targetId)];
+    const current = xp ? xp.gainDb : 0;
+    const next = Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, current + delta));
+    onSetCrosspoint({
+      sourceId: activePanel.id,
+      destId: targetId,
+      gainDb: next,
+      muted: next <= MIN_GAIN_DB,
+    });
+    if (soundEnabled) audioEngine.playDetentClick(next);
+  };
+
+  const handleLatchToggle = (targetId: string) => {
+    if (!activePanel) return;
+    const next = new Set(latchedTargets);
+    if (next.has(targetId)) {
+      next.delete(targetId);
+      onSetTalk(activePanel.id, targetId, false);
+    } else {
+      next.add(targetId);
+      onSetTalk(activePanel.id, targetId, true);
+    }
+    setLatchedTargets(next);
+  };
+
+  const handleAddKeyToPanel = () => {
+    if (!activePanel || !assignTargetId) return;
+    const nextSlot = keys.length > 0 ? Math.max(...keys.map((k) => k.slot)) + 1 : 0;
+    onSetPanelKey(activePanel.id, {
+      slot: nextSlot,
+      targetId: assignTargetId,
+      mode: 'both',
+      listenActive: true,
+    });
+    setAssignTargetId('');
+  };
+
+  const handleSimulateIncomingCall = () => {
+    if (!activePanel) return;
+    const other = state.channels.find((c) => c.id !== activePanel.id && c.type !== 'program' && c.type !== 'ifb');
+    if (!other) return;
+    onSetTalk(other.id, activePanel.id, true);
+    window.setTimeout(() => onSetTalk(other.id, activePanel.id, false), 1400);
+  };
+
+  const isReplying = Boolean(
+    activePanel &&
+      replyRecord &&
+      state.crosspoints[crosspointKey(activePanel.id, replyRecord.lastCallerId)]?.active
+  );
+
+  if (!activePanel) return null;
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Control Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232a33] pb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-[#8e99a8]">Panel Station</span>
+            <select
+              value={activePanel.id}
+              onChange={(e) => setActivePanelId(e.target.value)}
+              className="bg-[#12161b] border border-[#2b333e] rounded-md px-3 py-1.5 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            >
+              {panelChannels.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label} — {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-[#12161b] border border-[#232a33] rounded-md">
+            <button
+              onClick={() => setFormFactor('desktop')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                formFactor === 'desktop' ? 'bg-[#232a33] text-[#f3f6fa]' : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              Desktop (PC/Mac/Linux)
+            </button>
+            <button
+              onClick={() => setFormFactor('mobile')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                formFactor === 'mobile' ? 'bg-[#232a33] text-[#f3f6fa]' : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              Mobile (iOS/Android)
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            onClick={() => setLevelMode((v) => !v)}
+            className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              levelMode
+                ? 'bg-[#eab308]/15 border-[#eab308] text-[#fde047]'
+                : 'bg-[#12161b] border-[#2b333e] text-[#cbd5e1] hover:border-[#4b5563]'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            {levelMode ? 'Level Mode On' : 'Level Mode'}
+          </button>
+
+          <button
+            onClick={() => setSoundEnabled(!soundEnabled)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#2b333e] bg-[#12161b] text-[#cbd5e1] hover:border-[#4b5563] transition-colors cursor-pointer"
+            title="Toggle console chime and detent audio"
+          >
+            {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-[#22c55e]" /> : <VolumeX className="w-3.5 h-3.5 text-[#64748b]" />}
+            Audio Cue
+          </button>
+        </div>
+      </div>
+
+      {/* Audio / Opus Configuration Bar */}
+      <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr_auto] gap-4 bg-[#12161b] border border-[#232a33] rounded-lg p-4 items-center">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            onClick={() => void onToggleMic(selectedInput || undefined)}
+            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              micActive
+                ? 'bg-[#ef4444]/15 border-[#ef4444] text-[#fca5a5]'
+                : 'bg-[#181d24] border-[#2b333e] text-[#e6ecf2] hover:border-[#4b5563]'
+            }`}
+          >
+            {micActive ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            {micActive ? 'Live Opus Mic On' : 'Enable Mic / Headset'}
+          </button>
+
+          <select
+            value={selectedInput}
+            onChange={(e) => setSelectedInput(e.target.value)}
+            className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-2.5 py-2 text-xs text-[#cbd5e1] max-w-[220px] truncate focus:outline-none focus:border-[#f59e0b]"
+          >
+            <option value="">Default Mic / USB Headset</option>
+            {inputs.map((dev, idx) => (
+              <option key={dev.deviceId || idx} value={dev.deviceId}>
+                {dev.label || `Audio Input ${idx + 1}`}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-2 min-w-[90px]">
+            <div className="w-20 h-2 bg-[#0b0e11] border border-[#232a33] rounded-sm overflow-hidden">
+              <div
+                className="h-full bg-[#22c55e] transition-all duration-75"
+                style={{ width: `${Math.round(micLevel * 100)}%` }}
+              />
+            </div>
+            <span className="font-mono text-[10px] text-[#8e99a8] tabular-nums">
+              {micActive ? `${connectedAudioPeers} peers` : 'Idle'}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4 text-xs">
+          <div className="flex items-center gap-2">
+            <Headphones className="w-3.5 h-3.5 text-[#38bdf8]" />
+            <span className="text-[#8e99a8]">Opus Bitrate</span>
+            <select
+              value={opusBitrateKbps}
+              onChange={(e) => setOpusBitrateKbps(Number(e.target.value))}
+              className="bg-[#0b0e11] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#e6ecf2]"
+            >
+              <option value={16}>16 kbps (Low BW)</option>
+              <option value={24}>24 kbps (Mobile)</option>
+              <option value={32}>32 kbps (Broadcast)</option>
+              <option value={64}>64 kbps (Wideband)</option>
+            </select>
+          </div>
+
+          <button
+            onClick={handleTogglePgmBed}
+            className={`px-3 py-1.5 rounded border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              pgmAudition
+                ? ifbDimmed
+                  ? 'bg-[#38bdf8]/15 border-[#38bdf8] text-[#7dd3fc]'
+                  : 'bg-[#a78bfa]/15 border-[#a78bfa] text-[#ddd6fe]'
+                : 'bg-[#0b0e11] border-[#2b333e] text-[#94a3b8] hover:text-[#e6ecf2]'
+            }`}
+          >
+            {pgmAudition ? (ifbDimmed ? 'PGM Audition (Dimmed -18 dB)' : 'PGM Audition On') : 'Audition IFB Ducking'}
+          </button>
+        </div>
+
+        <button
+          onClick={handleSimulateIncomingCall}
+          className="px-3 py-1.5 text-xs text-[#cbd5e1] border border-[#2b333e] bg-[#0b0e11] hover:border-[#f43f5e]/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+        >
+          Test Incoming Call
+        </button>
+      </div>
+
+      {/* Hardware-Inspired Panel Chassis */}
+      {formFactor === 'desktop' ? (
+        <div className="bg-[#12161b] border border-[#2b333e] rounded-lg p-5">
+          {/* Top Panel Rail */}
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232a33] pb-4 mb-5">
+            <div className="flex items-center gap-4">
+              <div>
+                <div className="font-display text-base font-semibold text-[#f3f6fa]">
+                  {activePanel.label} Keypanel
+                </div>
+                <div className="text-xs text-[#8e99a8]">
+                  {activePanel.name} · {activePanel.transport === 'aes67' ? 'AES67 L24/48kHz' : `Opus ${opusBitrateKbps} kbps / 20ms FEC`}
+                </div>
+              </div>
+            </div>
+
+            {/* Dedicated REPLY Button */}
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <div className="text-[11px] text-[#8e99a8]">Last Caller</div>
+                <div className="font-mono text-xs font-semibold text-[#fda4af]">
+                  {replyRecord ? `${replyRecord.lastCallerLabel} (${replyRecord.lastCallerName})` : 'No recent call'}
+                </div>
+              </div>
+
+              <button
+                disabled={!replyRecord}
+                onMouseDown={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, true)}
+                onMouseUp={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
+                onMouseLeave={() => replyRecord && isReplying && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
+                className={`flex items-center gap-2 px-5 py-3 rounded-md border font-display text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  isReplying
+                    ? 'bg-[#f43f5e] border-[#f43f5e] text-white'
+                    : replyRecord
+                    ? 'bg-[#3b121c] border-[#f43f5e] text-[#fecdd3] hover:bg-[#4d1725]'
+                    : 'bg-[#0b0e11] border-[#232a33] text-[#64748b]'
+                }`}
+              >
+                <CornerUpLeft className="w-4 h-4" />
+                {isReplying ? `Replying to ${replyRecord?.lastCallerLabel}` : 'Reply'}
+              </button>
+            </div>
+          </div>
+
+          {/* OLED Key Grid (Riedel RSP-1216HL style) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+            {keys.map((k) => {
+              const target = state.channels.find((c) => c.id === k.targetId);
+              if (!target) return null;
+              const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
+              const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
+              const isLatched = latchedTargets.has(target.id);
+              const gainDb = xp ? xp.gainDb : 0;
+              const pct = Math.max(0, Math.min(100, ((gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100));
+
+              return (
+                <div
+                  key={`${k.slot}-${k.targetId}`}
+                  className={`flex flex-col justify-between rounded-md border p-3.5 transition-colors ${
+                    isTalking
+                      ? 'bg-[#361113] border-[#ef4444]'
+                      : levelMode
+                      ? 'bg-[#281f07] border-[#eab308]'
+                      : 'bg-[#0b0e11] border-[#262e39]'
+                  }`}
+                >
+                  {/* OLED Readout */}
+                  <div className="flex items-start justify-between gap-2 mb-3">
+                    <div className="min-w-0">
+                      <div className="font-mono text-sm font-semibold text-[#f8fafc] truncate">
+                        {target.label}
+                      </div>
+                      <div className="text-[11px] text-[#94a3b8] truncate">
+                        {target.name}
+                      </div>
+                    </div>
+                    <div className="font-mono text-[11px] tabular-nums shrink-0 text-right">
+                      <div className={levelMode ? 'text-[#fde047] font-semibold' : 'text-[#8e99a8]'}>
+                        {formatGainDb(gainDb, xp?.muted)} dB
+                      </div>
+                      <div className="text-[10px] text-[#64748b] capitalize">{target.type}</div>
+                    </div>
+                  </div>
+
+                  {/* Gain Level Meter */}
+                  <div className="w-full h-1.5 bg-[#1a2028] rounded-sm overflow-hidden mb-3">
+                    <div
+                      className={`h-full transition-all duration-100 ${
+                        isTalking ? 'bg-[#ef4444]' : levelMode ? 'bg-[#eab308]' : 'bg-[#22c55e]'
+                      }`}
+                      style={{ width: `${xp?.muted ? 0 : pct}%` }}
+                    />
+                  </div>
+
+                  {/* Action Controls: Normal Talk/Latch vs Level Mode Rotary Step */}
+                  {levelMode ? (
+                    <div className="flex flex-col gap-2">
+                      <input
+                        type="range"
+                        min={MIN_GAIN_DB}
+                        max={MAX_GAIN_DB}
+                        step={0.5}
+                        value={gainDb}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          onSetCrosspoint({
+                            sourceId: activePanel.id,
+                            destId: target.id,
+                            gainDb: v,
+                            muted: v <= MIN_GAIN_DB,
+                          });
+                        }}
+                        className="console-slider console-slider-amber w-full"
+                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          onClick={() => adjustKeyGain(target.id, -1.5)}
+                          className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs font-mono text-[#e6ecf2] hover:border-[#eab308] cursor-pointer"
+                        >
+                          <Minus className="w-3 h-3" /> 1.5
+                        </button>
+                        <button
+                          onClick={() => adjustKeyGain(target.id, +1.5)}
+                          className="flex items-center justify-center gap-1 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs font-mono text-[#e6ecf2] hover:border-[#eab308] cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" /> 1.5
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {k.mode === 'listen-only' ? (
+                        <button
+                          onClick={() =>
+                            onSetCrosspoint({
+                              sourceId: target.id,
+                              destId: activePanel.id,
+                              muted: !(state.crosspoints[crosspointKey(target.id, activePanel.id)]?.muted ?? false),
+                            })
+                          }
+                          className="col-span-2 py-2.5 rounded border border-[#2b333e] bg-[#151a22] text-xs font-medium text-[#7dd3fc] hover:border-[#38bdf8] cursor-pointer"
+                        >
+                          Listen Monitor
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            onMouseDown={() => onSetTalk(activePanel.id, target.id, true)}
+                            onMouseUp={() => !isLatched && onSetTalk(activePanel.id, target.id, false)}
+                            onMouseLeave={() => isTalking && !isLatched && onSetTalk(activePanel.id, target.id, false)}
+                            onTouchStart={() => onSetTalk(activePanel.id, target.id, true)}
+                            onTouchEnd={() => !isLatched && onSetTalk(activePanel.id, target.id, false)}
+                            className={`py-2.5 rounded border text-xs font-semibold transition-colors cursor-pointer ${
+                              isTalking
+                                ? 'bg-[#ef4444] border-[#ef4444] text-white'
+                                : 'bg-[#181d24] border-[#334155] text-[#f3f6fa] hover:border-[#f59e0b]'
+                            }`}
+                          >
+                            Talk
+                          </button>
+                          <button
+                            onClick={() => handleLatchToggle(target.id)}
+                            className={`py-2.5 rounded border text-xs font-medium transition-colors cursor-pointer ${
+                              isLatched
+                                ? 'bg-[#f59e0b] border-[#f59e0b] text-[#0b0e11]'
+                                : 'bg-[#12161b] border-[#262e39] text-[#94a3b8] hover:text-[#e6ecf2]'
+                            }`}
+                          >
+                            {isLatched ? 'Latched' : 'Latch'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Add Key to Panel Slot */}
+            <div className="flex flex-col justify-center gap-2.5 rounded-md border border-dashed border-[#2b333e] bg-[#0e1216] p-3.5 min-h-[148px]">
+              <div className="text-xs text-[#8e99a8] font-medium">Assign Panel Key</div>
+              <select
+                value={assignTargetId}
+                onChange={(e) => setAssignTargetId(e.target.value)}
+                className="bg-[#12161b] border border-[#2b333e] rounded px-2.5 py-2 text-xs text-[#e6ecf2]"
+              >
+                <option value="">Choose channel...</option>
+                {state.channels
+                  .filter((c) => c.id !== activePanel.id)
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label} ({c.type})
+                    </option>
+                  ))}
+              </select>
+              <button
+                onClick={handleAddKeyToPanel}
+                disabled={!assignTargetId}
+                className="py-2 rounded bg-[#232a33] text-xs font-medium text-[#f3f6fa] hover:bg-[#323c49] disabled:opacity-40 cursor-pointer"
+              >
+                Add to Keypanel
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* iOS / Android Unity-style Portrait Virtual Panel */
+        <div className="flex justify-center py-2">
+          <div className="w-full max-w-[390px] bg-[#12161b] border border-[#2b333e] rounded-2xl p-4 flex flex-col gap-3.5">
+            <div className="flex items-center justify-between border-b border-[#232a33] pb-3">
+              <div>
+                <div className="font-display text-sm font-semibold text-[#f3f6fa]">
+                  {activePanel.label} Mobile
+                </div>
+                <div className="text-[11px] font-mono text-[#8e99a8]">
+                  Opus {opusBitrateKbps} kbps · 20ms · FEC
+                </div>
+              </div>
+              <button
+                onClick={() => setLevelMode((v) => !v)}
+                className={`px-3 py-1.5 rounded text-xs font-semibold border cursor-pointer ${
+                  levelMode
+                    ? 'bg-[#eab308]/20 border-[#eab308] text-[#fde047]'
+                    : 'bg-[#0b0e11] border-[#2b333e] text-[#cbd5e1]'
+                }`}
+              >
+                {levelMode ? 'Levels' : 'Talk'}
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2.5 max-h-[420px] overflow-y-auto pr-0.5">
+              {keys.map((k) => {
+                const target = state.channels.find((c) => c.id === k.targetId);
+                if (!target) return null;
+                const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
+                const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
+                const gainDb = xp ? xp.gainDb : 0;
+
+                return (
+                  <div
+                    key={k.slot}
+                    className={`rounded-lg border p-3 ${
+                      isTalking
+                        ? 'bg-[#361113] border-[#ef4444]'
+                        : levelMode
+                        ? 'bg-[#281f07] border-[#eab308]'
+                        : 'bg-[#0b0e11] border-[#232a33]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-mono text-sm font-semibold text-[#f8fafc]">{target.label}</div>
+                        <div className="text-[11px] text-[#8e99a8]">{target.name}</div>
+                      </div>
+                      {levelMode ? (
+                        <span className="font-mono text-xs tabular-nums text-[#fde047]">
+                          {formatGainDb(gainDb, xp?.muted)} dB
+                        </span>
+                      ) : (
+                        <button
+                          onMouseDown={() => onSetTalk(activePanel.id, target.id, true)}
+                          onMouseUp={() => onSetTalk(activePanel.id, target.id, false)}
+                          onTouchStart={() => onSetTalk(activePanel.id, target.id, true)}
+                          onTouchEnd={() => onSetTalk(activePanel.id, target.id, false)}
+                          className={`min-w-[88px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer ${
+                            isTalking
+                              ? 'bg-[#ef4444] border-[#ef4444] text-white'
+                              : 'bg-[#181d24] border-[#334155] text-[#f3f6fa]'
+                          }`}
+                        >
+                          {isTalking ? 'Talking' : 'Hold Talk'}
+                        </button>
+                      )}
+                    </div>
+                    {levelMode && (
+                      <input
+                        type="range"
+                        min={MIN_GAIN_DB}
+                        max={MAX_GAIN_DB}
+                        step={0.5}
+                        value={gainDb}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          onSetCrosspoint({
+                            sourceId: activePanel.id,
+                            destId: target.id,
+                            gainDb: v,
+                            muted: v <= MIN_GAIN_DB,
+                          });
+                        }}
+                        className="console-slider console-slider-amber w-full mt-3"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Bottom Thumb-Friendly Reply Button */}
+            <button
+              disabled={!replyRecord}
+              onMouseDown={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, true)}
+              onMouseUp={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
+              onTouchStart={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, true)}
+              onTouchEnd={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
+              className={`w-full min-h-[52px] rounded-lg border font-display text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 ${
+                isReplying
+                  ? 'bg-[#f43f5e] border-[#f43f5e] text-white'
+                  : 'bg-[#3b121c] border-[#f43f5e] text-[#fecdd3]'
+              }`}
+            >
+              <CornerUpLeft className="w-4 h-4" />
+              {replyRecord ? `Reply to ${replyRecord.lastCallerLabel}` : 'No Incoming Call'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

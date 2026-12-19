@@ -1,0 +1,279 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  ClientMessage,
+  ConnectedPeer,
+  CrosspointMode,
+  IntercomChannel,
+  IntercomState,
+  PanelKeyConfig,
+  ServerMessage,
+} from '../types/intercom';
+import { audioEngine } from '../utils/audioUtils';
+
+export interface IntercomClient {
+  state: IntercomState | null;
+  connected: boolean;
+  peerId: string | null;
+  activePanelId: string;
+  setActivePanelId: (id: string) => void;
+  createChannel: (channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'>) => void;
+  updateChannel: (channelId: string, patch: Partial<IntercomChannel>) => void;
+  deleteChannel: (channelId: string) => void;
+  setCrosspoint: (params: {
+    sourceId: string;
+    destId: string;
+    gainDb?: number;
+    muted?: boolean;
+    mode?: CrosspointMode;
+    dimDb?: number;
+  }) => void;
+  clearCrosspoint: (sourceId: string, destId: string) => void;
+  setTalk: (sourceId: string, destId: string, active: boolean) => void;
+  setPanelKey: (panelId: string, key: PanelKeyConfig) => void;
+  resetPreset: () => void;
+  soundEnabled: boolean;
+  setSoundEnabled: (v: boolean) => void;
+  opusBitrateKbps: number;
+  setOpusBitrateKbps: (v: number) => void;
+  micActive: boolean;
+  toggleMic: (deviceId?: string) => Promise<void>;
+  connectedAudioPeers: number;
+}
+
+function getWsUrl(): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws`;
+}
+
+export function useIntercomClient(): IntercomClient {
+  const [state, setState] = useState<IntercomState | null>(null);
+  const [connected, setConnected] = useState(false);
+  const [peerId, setPeerId] = useState<string | null>(null);
+  const [activePanelId, setActivePanelId] = useState('dir');
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [opusBitrateKbps, setOpusBitrateKbps] = useState(32);
+  const [micActive, setMicActive] = useState(false);
+  const [connectedAudioPeers, setConnectedAudioPeers] = useState(0);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const soundEnabledRef = useRef(soundEnabled);
+  const activePanelRef = useRef(activePanelId);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const rtcPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    activePanelRef.current = activePanelId;
+  }, [activePanelId]);
+
+  const send = useCallback((msg: ClientMessage) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }, []);
+
+  const ensureRtcConnection = useCallback(
+    (remotePeerId: string, isOfferer: boolean) => {
+      let pc = rtcPeersRef.current.get(remotePeerId);
+      if (pc) return pc;
+
+      pc = new RTCPeerConnection({
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      });
+
+      const localStream = audioEngine.getMicStream();
+      if (localStream) {
+        localStream.getTracks().forEach((track) => pc!.addTrack(track, localStream));
+      }
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          send({ type: 'rtc:signal', toPeerId: remotePeerId, payload: { candidate: e.candidate } });
+        }
+      };
+
+      pc.ontrack = (e) => {
+        let audio = remoteAudiosRef.current.get(remotePeerId);
+        if (!audio) {
+          audio = document.createElement('audio');
+          audio.autoplay = true;
+          remoteAudiosRef.current.set(remotePeerId, audio);
+        }
+        audio.srcObject = e.streams[0];
+        setConnectedAudioPeers(remoteAudiosRef.current.size);
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc?.connectionState === 'closed' || pc?.connectionState === 'failed') {
+          rtcPeersRef.current.delete(remotePeerId);
+          remoteAudiosRef.current.delete(remotePeerId);
+          setConnectedAudioPeers(remoteAudiosRef.current.size);
+        }
+      };
+
+      rtcPeersRef.current.set(remotePeerId, pc);
+
+      if (isOfferer) {
+        void (async () => {
+          const offer = await pc.createOffer({ offerToReceiveAudio: true });
+          // Prefer Opus with low-latency FEC
+          if (offer.sdp) {
+            offer.sdp = offer.sdp.replace(
+              /useinbandfec=1/g,
+              `useinbandfec=1;minptime=10;maxaveragebitrate=${opusBitrateKbps * 1000}`
+            );
+          }
+          await pc.setLocalDescription(offer);
+          send({ type: 'rtc:signal', toPeerId: remotePeerId, payload: { sdp: offer } });
+        })();
+      }
+
+      return pc;
+    },
+    [opusBitrateKbps, send]
+  );
+
+  useEffect(() => {
+    let unmounted = false;
+
+    const connect = () => {
+      if (unmounted) return;
+      const ws = new WebSocket(getWsUrl());
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        setConnected(true);
+        const hello: ClientMessage = {
+          type: 'peer:hello',
+          name: `Console (${activePanelRef.current.toUpperCase()})`,
+          channelId: activePanelRef.current,
+          clientType: 'desktop-panel',
+          transport: 'opus-webrtc',
+        };
+        ws.send(JSON.stringify(hello));
+      };
+
+      ws.onmessage = async (event) => {
+        try {
+          const msg = JSON.parse(event.data) as ServerMessage;
+          if (msg.type === 'state:init') {
+            setState(msg.state);
+            setPeerId(msg.yourPeerId);
+          } else if (msg.type === 'state:delta') {
+            setState(msg.state);
+          } else if (msg.type === 'tally:talk') {
+            if (soundEnabledRef.current && msg.active && msg.destId === activePanelRef.current) {
+              audioEngine.playIntercomChime(740, -20, 95);
+            }
+          } else if (msg.type === 'audio:chime') {
+            if (soundEnabledRef.current) {
+              audioEngine.playIntercomChime(msg.freqHz, -18, 130);
+            }
+          } else if (msg.type === 'rtc:signal') {
+            const payload = msg.payload as { sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit };
+            const pc = ensureRtcConnection(msg.fromPeerId, false);
+            if (payload.sdp) {
+              await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+              if (payload.sdp.type === 'offer') {
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                send({ type: 'rtc:signal', toPeerId: msg.fromPeerId, payload: { sdp: answer } });
+              }
+            } else if (payload.candidate) {
+              await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+            }
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onclose = () => {
+        setConnected(false);
+        if (!unmounted) {
+          reconnectTimerRef.current = window.setTimeout(connect, 1800);
+        }
+      };
+    };
+
+    connect();
+
+    return () => {
+      unmounted = true;
+      if (reconnectTimerRef.current !== null) clearTimeout(reconnectTimerRef.current);
+      wsRef.current?.close();
+      rtcPeersRef.current.forEach((pc) => pc.close());
+      rtcPeersRef.current.clear();
+      audioEngine.stopMic();
+    };
+  }, [ensureRtcConnection, send]);
+
+  // Announce active panel changes to server
+  useEffect(() => {
+    if (connected) {
+      send({
+        type: 'peer:hello',
+        name: `Console (${activePanelId.toUpperCase()})`,
+        channelId: activePanelId,
+        clientType: 'desktop-panel',
+        transport: 'opus-webrtc',
+      } satisfies { type: 'peer:hello'; name: string; channelId: string; clientType: ConnectedPeer['clientType']; transport: ConnectedPeer['transport'] });
+    }
+  }, [activePanelId, connected, send]);
+
+  const toggleMic = useCallback(
+    async (deviceId?: string) => {
+      if (micActive) {
+        audioEngine.stopMic();
+        setMicActive(false);
+        rtcPeersRef.current.forEach((pc) => pc.close());
+        rtcPeersRef.current.clear();
+        return;
+      }
+      const stream = await audioEngine.startMic(deviceId);
+      if (stream) {
+        setMicActive(true);
+        // Offer Opus audio to all other connected peers
+        if (state && peerId) {
+          state.peers
+            .filter((p) => p.id !== peerId && p.transport === 'opus-webrtc')
+            .forEach((p) => ensureRtcConnection(p.id, true));
+        }
+      }
+    },
+    [ensureRtcConnection, micActive, peerId, state]
+  );
+
+  return {
+    state,
+    connected,
+    peerId,
+    activePanelId,
+    setActivePanelId,
+    createChannel: (channel) => send({ type: 'channel:create', channel }),
+    updateChannel: (channelId, patch) => send({ type: 'channel:update', channelId, patch }),
+    deleteChannel: (channelId) => send({ type: 'channel:delete', channelId }),
+    setCrosspoint: (params) => send({ type: 'crosspoint:set', ...params }),
+    clearCrosspoint: (sourceId, destId) => send({ type: 'crosspoint:clear', sourceId, destId }),
+    setTalk: (sourceId, destId, active) => {
+      send({ type: 'crosspoint:talk', sourceId, destId, active });
+      if (soundEnabled && active) {
+        audioEngine.playIntercomChime(520, -24, 65);
+      }
+    },
+    setPanelKey: (panelId, key) => send({ type: 'panel:setKey', panelId, key }),
+    resetPreset: () => send({ type: 'preset:reset' }),
+    soundEnabled,
+    setSoundEnabled,
+    opusBitrateKbps,
+    setOpusBitrateKbps,
+    micActive,
+    toggleMic,
+    connectedAudioPeers,
+  };
+}
