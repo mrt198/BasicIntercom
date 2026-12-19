@@ -54,7 +54,12 @@ export function ControllersAndCodeView({
     window.setTimeout(() => setCopied(false), 1600);
   };
 
-  const panelKeys = state.panelLayouts[activePanelId] || [];
+  const deckProfileId = deckMode === 'studio-1u' ? 'streamdeck-studio-1u' : 'streamdeck-mk2';
+  const panelKeys =
+    state.panelProfileLayouts?.[activePanelId]?.[deckProfileId] ||
+    state.panelLayouts[activePanelId] ||
+    [];
+  const keyBySlot = new Map(panelKeys.map((k) => [k.slot, k]));
   const replyRec = state.replyHistory[activePanelId];
   const selectedXp = state.crosspoints[crosspointKey(activePanelId, selectedTargetId)];
 
@@ -69,7 +74,7 @@ export function ControllersAndCodeView({
     });
   };
 
-  const totalSlots = deckMode === 'studio-1u' ? 16 : 15; // clean rack 8x2 or MK.2 5x3 representation
+  const totalSlots = deckMode === 'studio-1u' ? 32 : 15; // true 16x2 Studio 1U or 5x3 MK.2
 
   return (
     <div className="flex flex-col gap-7">
@@ -135,108 +140,129 @@ export function ControllersAndCodeView({
           )}
 
           {/* LCD Key Grid */}
-          <div
-            className={`grid gap-2.5 flex-1 w-full ${
-              deckMode === 'studio-1u' ? 'grid-cols-4 sm:grid-cols-8' : 'grid-cols-3 sm:grid-cols-5'
-            }`}
-          >
-            {Array.from({ length: totalSlots }).map((_, idx) => {
-              const isLevelSlot = idx === totalSlots - 2;
-              const isReplySlot = idx === totalSlots - 1;
+          <div className="flex-1 w-full overflow-x-auto">
+            <div
+              className={`grid gap-2 ${
+                deckMode === 'studio-1u' ? 'min-w-[780px]' : 'w-full'
+              }`}
+              style={{
+                gridTemplateColumns:
+                  deckMode === 'studio-1u' ? 'repeat(16, minmax(0, 1fr))' : 'repeat(5, minmax(0, 1fr))',
+              }}
+            >
+              {Array.from({ length: totalSlots }).map((_, idx) => {
+                const keyCfg = keyBySlot.get(idx);
+                const action = keyCfg?.action ?? (keyCfg?.targetId ? 'channel' : idx === totalSlots - 2 ? 'level-mode' : idx === totalSlots - 1 ? 'reply' : 'empty');
 
-              if (isLevelSlot) {
-                return (
-                  <button
-                    key={`slot-lvl-${idx}`}
-                    onClick={() => setDeckLevelMode((v) => !v)}
-                    className={`aspect-square rounded-lg border-2 flex flex-col items-center justify-center gap-1 p-1 transition-colors cursor-pointer ${
-                      deckLevelMode
-                        ? 'bg-[#422006] border-[#eab308] text-[#fde047]'
-                        : 'bg-[#161b22] border-[#2c3440] text-[#cbd5e1] hover:border-[#4b5563]'
-                    }`}
-                  >
-                    <Sliders className="w-4 h-4" />
-                    <span className="font-mono text-[10px] font-semibold">LEVEL</span>
-                    <span className="font-mono text-[9px] opacity-80">{deckLevelMode ? 'ON' : 'OFF'}</span>
-                  </button>
-                );
-              }
+                if (action === 'level-mode') {
+                  return (
+                    <button
+                      key={`slot-lvl-${idx}`}
+                      onClick={() => setDeckLevelMode((v) => !v)}
+                      className={`aspect-square rounded-lg border-2 flex flex-col items-center justify-center gap-0.5 p-1 transition-colors cursor-pointer ${
+                        deckLevelMode
+                          ? 'bg-[#422006] border-[#eab308] text-[#fde047]'
+                          : 'bg-[#161b22] border-[#2c3440] text-[#cbd5e1] hover:border-[#4b5563]'
+                      }`}
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span className="font-mono text-[9px] font-semibold">LEVEL</span>
+                      <span className="font-mono text-[8px] opacity-80">{deckLevelMode ? 'ON' : 'OFF'}</span>
+                    </button>
+                  );
+                }
 
-              if (isReplySlot) {
-                return (
-                  <button
-                    key={`slot-rep-${idx}`}
-                    disabled={!replyRec}
-                    onMouseDown={() => replyRec && onSetTalk(activePanelId, replyRec.lastCallerId, true)}
-                    onMouseUp={() => replyRec && onSetTalk(activePanelId, replyRec.lastCallerId, false)}
-                    className={`aspect-square rounded-lg border-2 flex flex-col items-center justify-center gap-1 p-1 transition-colors cursor-pointer disabled:opacity-40 ${
-                      replyRec
-                        ? 'bg-[#4c1122] border-[#f43f5e] text-[#fecdd3] hover:bg-[#61162c]'
-                        : 'bg-[#161b22] border-[#2c3440] text-[#64748b]'
-                    }`}
-                  >
-                    <CornerUpLeft className="w-4 h-4" />
-                    <span className="font-mono text-[10px] font-semibold">REPLY</span>
-                    <span className="font-mono text-[9px] truncate max-w-full">
-                      {replyRec ? replyRec.lastCallerLabel : 'NONE'}
-                    </span>
-                  </button>
-                );
-              }
+                if (action === 'reply') {
+                  return (
+                    <button
+                      key={`slot-rep-${idx}`}
+                      disabled={!replyRec}
+                      onMouseDown={() => replyRec && onSetTalk(activePanelId, replyRec.lastCallerId, true)}
+                      onMouseUp={() => replyRec && onSetTalk(activePanelId, replyRec.lastCallerId, false)}
+                      className={`aspect-square rounded-lg border-2 flex flex-col items-center justify-center gap-0.5 p-1 transition-colors cursor-pointer disabled:opacity-40 ${
+                        replyRec
+                          ? 'bg-[#4c1122] border-[#f43f5e] text-[#fecdd3] hover:bg-[#61162c]'
+                          : 'bg-[#161b22] border-[#2c3440] text-[#64748b]'
+                      }`}
+                    >
+                      <CornerUpLeft className="w-3.5 h-3.5" />
+                      <span className="font-mono text-[9px] font-semibold">REPLY</span>
+                      <span className="font-mono text-[8px] truncate max-w-full">
+                        {replyRec ? replyRec.lastCallerLabel : 'NONE'}
+                      </span>
+                    </button>
+                  );
+                }
 
-              const keyCfg = panelKeys[idx];
-              const target = keyCfg ? state.channels.find((c) => c.id === keyCfg.targetId) : undefined;
-              if (!target) {
-                return (
-                  <div
-                    key={`slot-empty-${idx}`}
-                    className="aspect-square rounded-lg bg-[#0b0e11] border border-[#1d232b]"
-                  />
-                );
-              }
-
-              const xp = state.crosspoints[crosspointKey(activePanelId, target.id)];
-              const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
-              const isSelected = selectedTargetId === target.id;
-              const pct = xp ? Math.max(0, Math.min(100, ((xp.gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100)) : 50;
-
-              return (
-                <button
-                  key={`slot-${idx}`}
-                  onMouseDown={() => {
-                    setSelectedTargetId(target.id);
-                    if (!deckLevelMode) onSetTalk(activePanelId, target.id, true);
-                  }}
-                  onMouseUp={() => {
-                    if (!deckLevelMode) onSetTalk(activePanelId, target.id, false);
-                  }}
-                  onMouseLeave={() => {
-                    if (!deckLevelMode && isTalking) onSetTalk(activePanelId, target.id, false);
-                  }}
-                  className={`aspect-square rounded-lg border-2 flex flex-col items-center justify-between p-1.5 transition-colors cursor-pointer select-none ${
-                    isTalking
-                      ? 'bg-[#7f1d1d] border-[#ef4444] text-white'
-                      : deckLevelMode && isSelected
-                      ? 'bg-[#422006] border-[#eab308] text-[#fef08a]'
-                      : 'bg-[#151a21] border-[#2c3440] text-[#e6ecf2] hover:border-[#4b5563]'
-                  }`}
-                >
-                  <span className="font-mono text-[10px] font-semibold truncate w-full text-center">
-                    {target.label}
-                  </span>
-                  <span className="font-mono text-[10px] tabular-nums text-[#cbd5e1]">
-                    {deckLevelMode ? `${formatGainDb(xp?.gainDb ?? 0, xp?.muted)}dB` : isTalking ? 'TALK' : target.type.toUpperCase()}
-                  </span>
-                  <div className="w-full h-1 bg-[#0b0e11] rounded-sm overflow-hidden">
+                const target = action === 'channel' && keyCfg ? state.channels.find((c) => c.id === keyCfg.targetId) : undefined;
+                if (!target) {
+                  return (
                     <div
-                      className={`h-full ${isTalking ? 'bg-[#ef4444]' : deckLevelMode ? 'bg-[#eab308]' : 'bg-[#22c55e]'}`}
-                      style={{ width: `${xp?.muted ? 0 : pct}%` }}
+                      key={`slot-empty-${idx}`}
+                      className="aspect-square rounded-lg bg-[#0b0e11] border border-[#1d232b]"
                     />
-                  </div>
-                </button>
-              );
-            })}
+                  );
+                }
+
+                const xp = state.crosspoints[crosspointKey(activePanelId, target.id)];
+                const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
+                const isSelected = selectedTargetId === target.id;
+                const pct = xp ? Math.max(0, Math.min(100, ((xp.gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100)) : 50;
+
+                return (
+                  <button
+                    key={`slot-${idx}`}
+                    onMouseDown={() => {
+                      setSelectedTargetId(target.id);
+                      if (!deckLevelMode) onSetTalk(activePanelId, target.id, true);
+                    }}
+                    onMouseUp={() => {
+                      if (!deckLevelMode) onSetTalk(activePanelId, target.id, false);
+                    }}
+                    onMouseLeave={() => {
+                      if (!deckLevelMode && isTalking) onSetTalk(activePanelId, target.id, false);
+                    }}
+                    className={`aspect-square rounded-lg border-2 flex flex-col items-center justify-between p-1 transition-colors cursor-pointer select-none ${
+                      isTalking
+                        ? 'bg-[#7f1d1d] border-[#ef4444] text-white'
+                        : deckLevelMode && isSelected
+                        ? 'bg-[#422006] border-[#eab308] text-[#fef08a]'
+                        : 'bg-[#151a21] border-[#2c3440] text-[#e6ecf2] hover:border-[#4b5563]'
+                    }`}
+                  >
+                    <span className="font-mono text-[9px] font-semibold truncate w-full text-center">
+                      {keyCfg?.customLabel || target.label}
+                    </span>
+                    <span className="font-mono text-[8px] tabular-nums text-[#cbd5e1]">
+                      {deckLevelMode ? `${formatGainDb(xp?.gainDb ?? 0, xp?.muted)}` : isTalking ? 'TALK' : target.type.toUpperCase()}
+                    </span>
+                    <div className="w-full h-1 bg-[#0b0e11] rounded-sm overflow-hidden">
+                      <div
+                        className="h-full"
+                        style={{
+                          width: `${xp?.muted ? 0 : pct}%`,
+                          backgroundColor: isTalking ? '#ef4444' : deckLevelMode ? '#eab308' : keyCfg?.customColor || '#22c55e',
+                        }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          {/* Right Encoder (Studio 1U) */}
+          {deckMode === 'studio-1u' && (
+            <div className="flex flex-col items-center gap-2 shrink-0 px-2">
+              <div className="text-[10px] font-mono text-[#8e99a8]">VOL ENC</div>
+              <div className="w-16 h-16 rounded-full bg-[#1a2028] border-2 border-[#3b4654] flex items-center justify-center relative">
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-[#86efac]">
+                  0.0
+                </span>
+              </div>
+              <span className="font-mono text-[9px] text-[#64748b]">HEADSET</span>
+            </div>
+          )}
         </div>
       </section>
 

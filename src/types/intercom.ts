@@ -3,6 +3,30 @@ export type PortClass = 'panel-port' | 'four-wire' | 'bus';
 export type TransportType = 'opus-webrtc' | 'aes67' | 'usb-headset' | 'local-io' | 'internal';
 export type CrosspointMode = 'p2p' | 'group' | 'partyline' | 'ifb' | 'pgm';
 export type PanelKeyMode = 'momentary' | 'latch' | 'both' | 'listen-only';
+export type PanelProfileId =
+  | 'virtual-desktop'
+  | 'virtual-mobile'
+  | 'streamdeck-studio-1u'
+  | 'streamdeck-mk2'
+  | 'streamdeck-xl'
+  | 'launchpad-mini-mk3'
+  | 'xkeys-xk24'
+  | 'esp32-s3'
+  | 'rpi-gpio';
+export type PanelKeyAction =
+  | 'channel'
+  | 'level-mode'
+  | 'reply'
+  | 'page-next'
+  | 'page-prev'
+  | 'all-mute'
+  | 'empty';
+export type PanelDetectionSource =
+  | 'browser-ua'
+  | 'peer-report'
+  | 'usb-hid'
+  | 'usb-midi'
+  | 'manual';
 
 export interface IntercomChannel {
   id: string;
@@ -152,9 +176,11 @@ export interface ReplyRecord {
 
 export interface PanelKeyConfig {
   slot: number;
-  targetId: string;       // Channel ID to talk/listen to
+  targetId: string;       // Channel ID to talk/listen to (empty when action !== 'channel')
   mode: PanelKeyMode;
+  action?: PanelKeyAction;
   customLabel?: string;
+  customColor?: string;
   listenActive: boolean;
 }
 
@@ -172,6 +198,10 @@ export interface ConnectedPeer {
   channelId: string;
   clientType: 'desktop-panel' | 'mobile-panel' | 'streamdeck' | 'aes67-bridge';
   transport: 'opus-webrtc' | 'ws-control';
+  panelProfileId?: PanelProfileId;
+  detectedVia?: PanelDetectionSource;
+  hardwareModel?: string;
+  endpointDetail?: string;
   connectedAt: number;
 }
 
@@ -181,7 +211,10 @@ export interface IntercomState {
   channels: IntercomChannel[];
   crosspoints: Record<string, Crosspoint>; // key: `${sourceId}::${destId}`
   replyHistory: Record<string, ReplyRecord>; // key: channelId receiving the talk
-  panelLayouts: Record<string, PanelKeyConfig[]>; // key: panel channelId
+  panelLayouts: Record<string, PanelKeyConfig[]>; // key: panel channelId (active layout mirror)
+  panelProfileLayouts: Record<string, Partial<Record<PanelProfileId, PanelKeyConfig[]>>>; // station -> profile -> keys
+  panelAssignedProfile: Record<string, PanelProfileId>; // station -> default/pinned profile
+  panelEncoderConfigs: Record<string, Partial<Record<PanelProfileId, Record<string, string>>>>; // station -> profile -> encoderId -> fn
   swapLog: EngineSwapEvent[];
   peers: ConnectedPeer[];
   ptpGrandmaster: {
@@ -202,7 +235,17 @@ export type ServerMessage =
   | { type: 'error'; message: string };
 
 export type ClientMessage =
-  | { type: 'peer:hello'; name: string; channelId: string; clientType: ConnectedPeer['clientType']; transport: ConnectedPeer['transport'] }
+  | {
+      type: 'peer:hello';
+      name: string;
+      channelId: string;
+      clientType: ConnectedPeer['clientType'];
+      transport: ConnectedPeer['transport'];
+      panelProfileId?: PanelProfileId;
+      detectedVia?: PanelDetectionSource;
+      hardwareModel?: string;
+      endpointDetail?: string;
+    }
   | { type: 'channel:create'; channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'> }
   | { type: 'channel:update'; channelId: string; patch: Partial<IntercomChannel> }
   | { type: 'channel:delete'; channelId: string }
@@ -210,7 +253,10 @@ export type ClientMessage =
   | { type: 'ifb:configure'; channelId: string; defaultSourceId?: string; dimDb?: number; sourcePriorities?: Record<string, IfbPriority> }
   | { type: 'crosspoint:talk'; sourceId: string; destId: string; active: boolean }
   | { type: 'crosspoint:clear'; sourceId: string; destId: string }
-  | { type: 'panel:setKey'; panelId: string; key: PanelKeyConfig }
+  | { type: 'panel:setKey'; panelId: string; key: PanelKeyConfig; profileId?: PanelProfileId }
+  | { type: 'panel:setLayout'; panelId: string; profileId: PanelProfileId; keys: PanelKeyConfig[]; encoderConfig?: Record<string, string> }
+  | { type: 'panel:setProfile'; panelId: string; profileId: PanelProfileId }
+  | { type: 'panel:resetLayout'; panelId: string; profileId: PanelProfileId }
   | { type: 'audio:chime'; sourceId: string; destId: string; freqHz?: number }
   | { type: 'rtc:signal'; toPeerId: string; payload: unknown }
   | { type: 'preset:reset' };

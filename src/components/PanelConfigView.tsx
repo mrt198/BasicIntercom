@@ -1,0 +1,1305 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Usb,
+  Smartphone,
+  Monitor,
+  Cpu,
+  RotateCcw,
+  Trash2,
+  ArrowLeftRight,
+  Copy,
+  Check,
+  Download,
+  Sliders,
+  CornerUpLeft,
+  ChevronLeft,
+  ChevronRight,
+  VolumeX,
+  Wand2,
+  Radar,
+} from 'lucide-react';
+import {
+  type IntercomChannel,
+  type IntercomState,
+  type PanelDetectionSource,
+  type PanelKeyAction,
+  type PanelKeyConfig,
+  type PanelKeyMode,
+  type PanelProfileId,
+  isFourWire,
+  isPanelPort,
+} from '../types/intercom';
+import {
+  ENCODER_FUNCTION_LABELS,
+  KEY_ACTION_LABELS,
+  KEY_COLOR_SWATCHES,
+  PANEL_PROFILES,
+  buildDefaultLayoutForProfile,
+  getPanelProfile,
+  type EncoderFunction,
+  type PanelProfile,
+} from '../data/panelProfiles';
+import {
+  detectLocalBrowserPanel,
+  probeMidiPanel,
+  probeUsbHidPanel,
+  supportsWebHid,
+  supportsWebMidi,
+} from '../utils/panelDetect';
+
+interface PanelConfigViewProps {
+  state: IntercomState;
+  activePanelId: string;
+  setActivePanelId: (id: string) => void;
+  onSetPanelKey: (panelId: string, key: PanelKeyConfig, profileId?: PanelProfileId) => void;
+  onSetPanelLayout: (
+    panelId: string,
+    profileId: PanelProfileId,
+    keys: PanelKeyConfig[],
+    encoderConfig?: Record<string, string>
+  ) => void;
+  onSetPanelProfile: (panelId: string, profileId: PanelProfileId) => void;
+  onResetPanelLayout: (panelId: string, profileId: PanelProfileId) => void;
+  onReportEndpointDetection: (info: {
+    panelProfileId: PanelProfileId;
+    detectedVia: PanelDetectionSource;
+    hardwareModel: string;
+    endpointDetail: string;
+  }) => void;
+  detectedLocalProfile: ReturnType<typeof detectLocalBrowserPanel>;
+}
+
+const DETECTION_SOURCE_LABEL: Record<PanelDetectionSource, string> = {
+  'browser-ua': 'Browser Endpoint',
+  'peer-report': 'Hardware Bridge Report',
+  'usb-hid': 'WebHID USB Probe',
+  'usb-midi': 'WebMIDI Probe',
+  manual: 'Manual Assignment',
+};
+
+function getActionShortLabel(action: PanelKeyAction, customLabel?: string): string {
+  if (customLabel) return customLabel;
+  switch (action) {
+    case 'level-mode':
+      return 'LEVEL';
+    case 'reply':
+      return 'REPLY';
+    case 'page-next':
+      return 'PG +';
+    case 'page-prev':
+      return 'PG -';
+    case 'all-mute':
+      return 'MUTE';
+    case 'empty':
+      return '';
+    default:
+      return 'KEY';
+  }
+}
+
+function getActionColor(action: PanelKeyAction): string {
+  switch (action) {
+    case 'level-mode':
+      return '#eab308';
+    case 'reply':
+      return '#f43f5e';
+    case 'page-next':
+    case 'page-prev':
+      return '#38bdf8';
+    case 'all-mute':
+      return '#ef4444';
+    default:
+      return '#64748b';
+  }
+}
+
+function ActionGlyph({ action, className = 'w-3.5 h-3.5' }: { action: PanelKeyAction; className?: string }) {
+  switch (action) {
+    case 'level-mode':
+      return <Sliders className={className} />;
+    case 'reply':
+      return <CornerUpLeft className={className} />;
+    case 'page-next':
+      return <ChevronRight className={className} />;
+    case 'page-prev':
+      return <ChevronLeft className={className} />;
+    case 'all-mute':
+      return <VolumeX className={className} />;
+    default:
+      return null;
+  }
+}
+
+export function PanelConfigView({
+  state,
+  activePanelId,
+  setActivePanelId,
+  onSetPanelKey,
+  onSetPanelLayout,
+  onSetPanelProfile,
+  onResetPanelLayout,
+  onReportEndpointDetection,
+  detectedLocalProfile,
+}: PanelConfigViewProps) {
+  const panelStations = useMemo(
+    () => state.channels.filter((c) => isPanelPort(c)),
+    [state.channels]
+  );
+  const station = state.channels.find((c) => c.id === activePanelId) || panelStations[0];
+
+  const connectedPeersForStation = useMemo(
+    () => (station ? state.peers.filter((p) => p.channelId === station.id) : []),
+    [state.peers, station]
+  );
+
+  // Pick initial profile from live detected peer > assigned profile > local browser detection
+  const liveDetectedPeer = connectedPeersForStation.find((p) => p.panelProfileId);
+  const assignedProfileId: PanelProfileId =
+    (station && state.panelAssignedProfile?.[station.id]) ||
+    liveDetectedPeer?.panelProfileId ||
+    detectedLocalProfile.profileId ||
+    'virtual-desktop';
+
+  const [selectedProfileId, setSelectedProfileId] = useState<PanelProfileId>(assignedProfileId);
+  const [selectedSlot, setSelectedSlot] = useState<number>(0);
+  const [selectedEncoderId, setSelectedEncoderId] = useState<string | null>(null);
+  const [swapModeFromSlot, setSwapModeFromSlot] = useState<number | null>(null);
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [copiedJson, setCopiedJson] = useState(false);
+
+  // When station changes, jump to that station's live detected or assigned profile
+  useEffect(() => {
+    if (!station) return;
+    const peer = state.peers.find((p) => p.channelId === station.id && p.panelProfileId);
+    const nextProf = state.panelAssignedProfile?.[station.id] || peer?.panelProfileId || detectedLocalProfile.profileId;
+    if (nextProf) {
+      setSelectedProfileId(nextProf);
+      setSelectedSlot(0);
+      setSelectedEncoderId(null);
+      setSwapModeFromSlot(null);
+    }
+  }, [station?.id]);
+
+  const profile: PanelProfile = getPanelProfile(selectedProfileId);
+
+  const keysForProfile = useMemo<PanelKeyConfig[]>(() => {
+    if (!station) return [];
+    const saved = state.panelProfileLayouts?.[station.id]?.[selectedProfileId];
+    if (saved) return saved;
+    const fallbackTargets = state.channels.filter((c) => c.id !== station.id).map((c) => c.id);
+    return buildDefaultLayoutForProfile(selectedProfileId, fallbackTargets, state.panelLayouts[station.id]);
+  }, [state.panelProfileLayouts, state.panelLayouts, state.channels, station, selectedProfileId]);
+
+  const keyBySlot = useMemo(() => {
+    const map = new Map<number, PanelKeyConfig>();
+    for (const k of keysForProfile) map.set(k.slot, k);
+    return map;
+  }, [keysForProfile]);
+
+  const encoderConfig = useMemo<Record<string, string>>(() => {
+    if (!station) return {};
+    const saved = state.panelEncoderConfigs?.[station.id]?.[selectedProfileId];
+    if (saved) return saved;
+    const defaults: Record<string, string> = {};
+    for (const enc of profile.encoders) defaults[enc.id] = enc.defaultFunction;
+    return defaults;
+  }, [state.panelEncoderConfigs, station, selectedProfileId, profile.encoders]);
+
+  const selectedKey: PanelKeyConfig = keyBySlot.get(selectedSlot) || {
+    slot: selectedSlot,
+    targetId: '',
+    mode: 'both',
+    action: 'empty',
+    listenActive: false,
+  };
+
+  // Grouped selectable target channels
+  const groupedTargets = useMemo(() => {
+    const others = state.channels.filter((c) => c.id !== station?.id);
+    return {
+      panelPorts: others.filter((c) => isPanelPort(c)),
+      fourWirePorts: others.filter((c) => isFourWire(c) && c.type !== 'ifb' && c.type !== 'program'),
+      buses: others.filter((c) => c.type === 'partyline' || c.type === 'group'),
+      ifbs: others.filter((c) => c.type === 'ifb'),
+      programs: others.filter((c) => c.type === 'program'),
+    };
+  }, [state.channels, station?.id]);
+
+  const channelMap = useMemo(() => {
+    const map = new Map<string, IntercomChannel>();
+    for (const c of state.channels) map.set(c.id, c);
+    return map;
+  }, [state.channels]);
+
+  const handleSelectSlot = (slot: number) => {
+    setSelectedEncoderId(null);
+    if (swapModeFromSlot !== null && swapModeFromSlot !== slot && station) {
+      const fromKey = keyBySlot.get(swapModeFromSlot);
+      const toKey = keyBySlot.get(slot);
+      const nextKeys = keysForProfile.filter((k) => k.slot !== swapModeFromSlot && k.slot !== slot);
+      if (fromKey && fromKey.action !== 'empty') nextKeys.push({ ...fromKey, slot });
+      if (toKey && toKey.action !== 'empty') nextKeys.push({ ...toKey, slot: swapModeFromSlot });
+      onSetPanelLayout(station.id, selectedProfileId, nextKeys, encoderConfig);
+      setSwapModeFromSlot(null);
+      setSelectedSlot(slot);
+      return;
+    }
+    setSelectedSlot(slot);
+  };
+
+  const handleUpdateSelectedKey = (patch: Partial<PanelKeyConfig>) => {
+    if (!station) return;
+    const action = patch.action ?? selectedKey.action ?? (selectedKey.targetId ? 'channel' : 'empty');
+    let targetId = patch.targetId !== undefined ? patch.targetId : selectedKey.targetId;
+    if (action === 'channel' && !targetId) {
+      targetId = state.channels.find((c) => c.id !== station.id)?.id || '';
+    }
+    if (action !== 'channel') {
+      targetId = '';
+    }
+    const updated: PanelKeyConfig = {
+      slot: selectedSlot,
+      targetId,
+      mode: patch.mode ?? selectedKey.mode ?? 'both',
+      action,
+      customLabel: patch.customLabel !== undefined ? patch.customLabel : selectedKey.customLabel,
+      customColor: patch.customColor !== undefined ? patch.customColor : selectedKey.customColor,
+      listenActive: patch.listenActive !== undefined ? patch.listenActive : selectedKey.listenActive ?? true,
+    };
+    onSetPanelKey(station.id, updated, selectedProfileId);
+  };
+
+  const handleClearSelectedKey = () => {
+    if (!station) return;
+    onSetPanelKey(
+      station.id,
+      { slot: selectedSlot, targetId: '', mode: 'momentary', action: 'empty', listenActive: false },
+      selectedProfileId
+    );
+  };
+
+  const handleEncoderChange = (encoderId: string, fn: EncoderFunction) => {
+    if (!station) return;
+    const nextEnc = { ...encoderConfig, [encoderId]: fn };
+    onSetPanelLayout(station.id, selectedProfileId, keysForProfile, nextEnc);
+  };
+
+  const handleAutoFill = () => {
+    if (!station) return;
+    const targets = state.channels.filter((c) => c.id !== station.id).map((c) => c.id);
+    const autoKeys = buildDefaultLayoutForProfile(selectedProfileId, targets);
+    onSetPanelLayout(station.id, selectedProfileId, autoKeys, encoderConfig);
+  };
+
+  const handleClearAll = () => {
+    if (!station) return;
+    onSetPanelLayout(station.id, selectedProfileId, [], encoderConfig);
+  };
+
+  const handlePinProfile = () => {
+    if (!station) return;
+    onSetPanelProfile(station.id, selectedProfileId);
+  };
+
+  const handleScanLocalEndpoint = async () => {
+    const browserDet = detectLocalBrowserPanel();
+    setScanMessage(`Browser detected: ${browserDet.hardwareModel} (${browserDet.endpointDetail})`);
+    onReportEndpointDetection({
+      panelProfileId: browserDet.profileId,
+      detectedVia: browserDet.detectedVia,
+      hardwareModel: browserDet.hardwareModel,
+      endpointDetail: browserDet.endpointDetail,
+    });
+    setSelectedProfileId(browserDet.profileId);
+  };
+
+  const handleProbeUsbHid = async () => {
+    if (!supportsWebHid()) {
+      setScanMessage('WebHID is not available in this browser (use Chrome/Edge on HTTPS or localhost, or run the Python daemon for auto-detection).');
+      return;
+    }
+    try {
+      const det = await probeUsbHidPanel();
+      if (!det) {
+        setScanMessage('No Stream Deck or X-Keys USB device was selected.');
+        return;
+      }
+      setScanMessage(`Detected USB hardware: ${det.hardwareModel} (${det.endpointDetail})`);
+      onReportEndpointDetection({
+        panelProfileId: det.profileId,
+        detectedVia: det.detectedVia,
+        hardwareModel: det.hardwareModel,
+        endpointDetail: det.endpointDetail,
+      });
+      setSelectedProfileId(det.profileId);
+    } catch {
+      setScanMessage('USB HID permission cancelled or blocked by browser context.');
+    }
+  };
+
+  const handleProbeMidi = async () => {
+    if (!supportsWebMidi()) {
+      setScanMessage('WebMIDI is not available in this browser (run korsak_launchpad.py on Linux for automatic ALSA MIDI detection).');
+      return;
+    }
+    try {
+      const det = await probeMidiPanel();
+      if (!det) {
+        setScanMessage('No Launchpad or APC Mini MIDI controller detected on this endpoint.');
+        return;
+      }
+      setScanMessage(`Detected MIDI controller: ${det.hardwareModel} (${det.endpointDetail})`);
+      onReportEndpointDetection({
+        panelProfileId: det.profileId,
+        detectedVia: det.detectedVia,
+        hardwareModel: det.hardwareModel,
+        endpointDetail: det.endpointDetail,
+      });
+      setSelectedProfileId(det.profileId);
+    } catch {
+      setScanMessage('MIDI access denied or unavailable in this browser context.');
+    }
+  };
+
+  const exportPayload = useMemo(() => {
+    if (!station) return '';
+    return JSON.stringify(
+      {
+        panelId: station.id,
+        stationLabel: station.label,
+        profileId: selectedProfileId,
+        layoutGeometry: { rows: profile.rows, cols: profile.cols, totalKeys: profile.totalKeys },
+        encoders: encoderConfig,
+        keys: keysForProfile,
+      },
+      null,
+      2
+    );
+  }, [station, selectedProfileId, profile, encoderConfig, keysForProfile]);
+
+  const handleCopyJson = async () => {
+    await navigator.clipboard.writeText(exportPayload);
+    setCopiedJson(true);
+    window.setTimeout(() => setCopiedJson(false), 1600);
+  };
+
+  if (!station) {
+    return (
+      <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-10 text-center text-xs text-[#8e99a8]">
+        Add a Panel Port first to configure hardware or virtual keypanel layouts.
+      </div>
+    );
+  }
+
+  const virtualProfiles = PANEL_PROFILES.filter((p) => p.category === 'virtual');
+  const hardwareProfiles = PANEL_PROFILES.filter((p) => p.category === 'hardware');
+
+  // Helper to render an individual physical key cap / LCD cell
+  const renderKeySlot = (slot: number, shape: 'square' | 'circle' | 'wide' | 'mobile-row') => {
+    const cfg = keyBySlot.get(slot);
+    const action: PanelKeyAction = cfg?.action ?? (cfg?.targetId ? 'channel' : 'empty');
+    const target = action === 'channel' && cfg?.targetId ? channelMap.get(cfg.targetId) : undefined;
+    const isSelected = selectedEncoderId === null && selectedSlot === slot;
+    const isSwapSource = swapModeFromSlot === slot;
+    const accent =
+      cfg?.customColor ||
+      (action === 'channel' ? target?.color || '#f59e0b' : action === 'empty' ? '#1f2630' : getActionColor(action));
+
+    const label =
+      action === 'empty'
+        ? 'EMPTY'
+        : action === 'channel'
+        ? cfg?.customLabel || target?.label || cfg?.targetId.toUpperCase() || '—'
+        : getActionShortLabel(action, cfg?.customLabel);
+
+    const sublabel =
+      action === 'empty'
+        ? `#${slot + 1}`
+        : action === 'channel'
+        ? cfg?.mode === 'listen-only'
+          ? 'LISTEN'
+          : cfg?.mode === 'latch'
+          ? 'LATCH'
+          : cfg?.mode === 'momentary'
+          ? 'MOMENT'
+          : 'T/L'
+        : action === 'level-mode'
+        ? 'MODE'
+        : action === 'reply'
+        ? 'LAST'
+        : 'SYS';
+
+    if (shape === 'mobile-row') {
+      return (
+        <button
+          key={slot}
+          type="button"
+          onClick={() => handleSelectSlot(slot)}
+          className={`w-full min-h-[48px] px-3.5 py-2.5 rounded-lg border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+            isSwapSource
+              ? 'bg-[#3b2e07] border-[#eab308] text-[#fef08a]'
+              : isSelected
+              ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
+              : action === 'empty'
+              ? 'bg-[#0b0e11] border-dashed border-[#232a33] text-[#64748b] hover:border-[#3b4654]'
+              : 'bg-[#0e1217] border-[#262e39] text-[#e6ecf2] hover:border-[#475569]'
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="font-mono text-[10px] text-[#64748b] w-5 shrink-0 tabular-nums">
+              {slot + 1}
+            </span>
+            <div className="min-w-0">
+              <div className="font-mono text-xs font-semibold truncate">{label}</div>
+              <div className="text-[11px] text-[#8e99a8] truncate">
+                {action === 'channel' ? target?.name || 'Unlinked channel' : KEY_ACTION_LABELS[action]}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-[10px] text-[#94a3b8]">{sublabel}</span>
+            <span className="w-2 h-5 rounded-sm" style={{ backgroundColor: accent }} />
+          </div>
+        </button>
+      );
+    }
+
+    if (shape === 'circle') {
+      return (
+        <button
+          key={slot}
+          type="button"
+          onClick={() => handleSelectSlot(slot)}
+          className={`aspect-square rounded-full border-2 flex flex-col items-center justify-center p-1 transition-colors cursor-pointer min-w-[44px] ${
+            isSwapSource
+              ? 'bg-[#3b2e07] border-[#eab308]'
+              : isSelected
+              ? 'bg-[#2a210d] border-[#f59e0b]'
+              : action === 'empty'
+              ? 'bg-[#0c1015] border-[#232a33] text-[#4b5563] hover:border-[#475569]'
+              : 'bg-[#161b22] border-[#334155] text-[#f3f6fa] hover:border-[#64748b]'
+          }`}
+          title={`Slot ${slot + 1}: ${label}`}
+        >
+          <span
+            className="w-2 h-2 rounded-full mb-1"
+            style={{ backgroundColor: action === 'empty' ? '#1f2937' : accent }}
+          />
+          <span className="font-mono text-[9px] font-semibold leading-none truncate max-w-full px-0.5">
+            {action === 'empty' ? slot + 1 : label}
+          </span>
+        </button>
+      );
+    }
+
+    if (shape === 'wide') {
+      return (
+        <button
+          key={slot}
+          type="button"
+          onClick={() => handleSelectSlot(slot)}
+          className={`rounded-md border p-3 min-h-[76px] flex flex-col justify-between text-left transition-colors cursor-pointer ${
+            isSwapSource
+              ? 'bg-[#3b2e07] border-[#eab308]'
+              : isSelected
+              ? 'bg-[#2a210d] border-[#f59e0b]'
+              : action === 'empty'
+              ? 'bg-[#0b0e11] border-dashed border-[#232a33] text-[#4b5563] hover:border-[#475569]'
+              : 'bg-[#0e1217] border-[#2a3340] text-[#f3f6fa] hover:border-[#64748b]'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2 w-full">
+            <span className="font-mono text-xs font-semibold truncate">{label}</span>
+            <span className="font-mono text-[10px] text-[#64748b] tabular-nums shrink-0">#{slot + 1}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2 w-full mt-2">
+            <span className="text-[11px] text-[#8e99a8] truncate">
+              {action === 'channel' ? target?.name || 'Channel' : KEY_ACTION_LABELS[action]}
+            </span>
+            <span className="font-mono text-[10px] text-[#cbd5e1] shrink-0">{sublabel}</span>
+          </div>
+          <div className="w-full h-1 rounded-sm mt-2" style={{ backgroundColor: accent }} />
+        </button>
+      );
+    }
+
+    // Hardware square LCD / RGB / X-Keys / Cherry MX keycap
+    const isPad = profile.keyStyle === 'rgb-pad';
+    const isHid = profile.keyStyle === 'backlit-hid';
+    const isStudio = profile.id === 'streamdeck-studio-1u';
+    return (
+      <button
+        key={slot}
+        type="button"
+        onClick={() => handleSelectSlot(slot)}
+        className={`relative aspect-square rounded-md border-2 flex flex-col items-center justify-between p-1 transition-colors cursor-pointer select-none ${
+          isStudio ? 'min-w-[44px]' : 'min-w-[42px]'
+        } ${
+          isSwapSource
+            ? 'bg-[#3b2e07] border-[#eab308] text-[#fef08a]'
+            : isSelected
+            ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
+            : action === 'empty'
+            ? 'bg-[#0b0e11] border-[#1f2630] text-[#4b5563] hover:border-[#3b4654]'
+            : 'bg-[#141920] border-[#2e3846] text-[#f3f6fa] hover:border-[#64748b]'
+        }`}
+        title={`Slot ${slot + 1}: ${label}`}
+      >
+        <div className="w-full flex items-center justify-between gap-0.5">
+          <span className="font-mono text-[8px] text-[#64748b] tabular-nums leading-none">
+            {slot + 1}
+          </span>
+          {isHid && (
+            <span
+              className="w-1.5 h-1.5 rounded-full"
+              style={{ backgroundColor: action === 'empty' ? '#1e293b' : accent }}
+            />
+          )}
+        </div>
+
+        <div className="flex flex-col items-center justify-center w-full min-w-0">
+          {action !== 'channel' && action !== 'empty' && (
+            <ActionGlyph action={action} className="w-3 h-3 mb-0.5 opacity-90" />
+          )}
+          <span
+            className={`font-mono font-semibold leading-tight truncate max-w-full text-center ${
+              isPad ? 'text-[8px]' : 'text-[9px]'
+            }`}
+          >
+            {action === 'empty' ? '—' : label}
+          </span>
+        </div>
+
+        <div
+          className={`w-full rounded-sm ${isPad ? 'h-1.5' : 'h-1'}`}
+          style={{ backgroundColor: action === 'empty' ? '#161b22' : accent }}
+        />
+      </button>
+    );
+  };
+
+  const renderEncoder = (enc: PanelProfile['encoders'][number]) => {
+    const active = selectedEncoderId === enc.id;
+    const assignedFn = (encoderConfig[enc.id] || enc.defaultFunction) as EncoderFunction;
+    const shortFn =
+      assignedFn === 'selected-gain'
+        ? 'GAIN'
+        : assignedFn === 'master-volume'
+        ? 'VOL'
+        : assignedFn === 'ifb-dim'
+        ? 'DIM'
+        : 'PAGE';
+
+    return (
+      <button
+        key={enc.id}
+        type="button"
+        onClick={() => {
+          setSelectedEncoderId(enc.id);
+          setSwapModeFromSlot(null);
+        }}
+        className="flex flex-col items-center gap-1.5 shrink-0 cursor-pointer group"
+        title={`Configure ${enc.label}`}
+      >
+        <span className="font-mono text-[9px] text-[#8e99a8]">{enc.label}</span>
+        <div
+          className={`w-14 h-14 rounded-full border-2 flex items-center justify-center relative transition-colors ${
+            active
+              ? 'bg-[#2a210d] border-[#f59e0b]'
+              : 'bg-[#1a2028] border-[#3b4654] group-hover:border-[#64748b]'
+          }`}
+        >
+          <span className="w-1 h-2.5 bg-[#f59e0b] rounded-sm absolute top-1.5" />
+          <span className="font-mono text-[10px] font-semibold text-[#e6ecf2] mt-1.5">{shortFn}</span>
+        </div>
+        <span className="text-[10px] text-[#64748b] max-w-[74px] text-center truncate">
+          {shortFn}
+        </span>
+      </button>
+    );
+  };
+
+  // Render authentic physical chassis for each panel profile
+  const renderPhysicalCanvas = () => {
+    if (profile.id === 'streamdeck-studio-1u') {
+      const leftEnc = profile.encoders.find((e) => e.position === 'left');
+      const rightEnc = profile.encoders.find((e) => e.position === 'right');
+      return (
+        <div className="bg-[#0d1014] border border-[#323b47] rounded-lg p-3 overflow-x-auto">
+          <div className="min-w-[880px] flex items-center gap-3">
+            {/* Left 1U Rack Ear */}
+            <div className="w-5 self-stretch bg-[#1b2027] border border-[#2d3540] rounded-sm flex flex-col justify-between items-center py-2.5 shrink-0">
+              <span className="w-2.5 h-1.5 rounded-full bg-[#0b0e11] border border-[#3b4654]" />
+              <span className="w-2.5 h-1.5 rounded-full bg-[#0b0e11] border border-[#3b4654]" />
+            </div>
+
+            {leftEnc && renderEncoder(leftEnc)}
+
+            {/* Exact 16×2 LCD Key Bank */}
+            <div className="flex-1 bg-[#080a0d] border border-[#232a33] rounded-md p-2.5 flex flex-col gap-2">
+              <div className="grid grid-cols-16 gap-1.5" style={{ gridTemplateColumns: 'repeat(16, minmax(0, 1fr))' }}>
+                {Array.from({ length: 16 }).map((_, i) => renderKeySlot(i, 'square'))}
+              </div>
+              <div className="grid grid-cols-16 gap-1.5" style={{ gridTemplateColumns: 'repeat(16, minmax(0, 1fr))' }}>
+                {Array.from({ length: 16 }).map((_, i) => renderKeySlot(16 + i, 'square'))}
+              </div>
+            </div>
+
+            {rightEnc && renderEncoder(rightEnc)}
+
+            {/* Right 1U Rack Ear */}
+            <div className="w-5 self-stretch bg-[#1b2027] border border-[#2d3540] rounded-sm flex flex-col justify-between items-center py-2.5 shrink-0">
+              <span className="w-2.5 h-1.5 rounded-full bg-[#0b0e11] border border-[#3b4654]" />
+              <span className="w-2.5 h-1.5 rounded-full bg-[#0b0e11] border border-[#3b4654]" />
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'launchpad-mini-mk3') {
+      return (
+        <div className="flex justify-center">
+          <div className="w-full max-w-[540px] bg-[#0e1116] border border-[#2f3845] rounded-xl p-4 flex flex-col gap-2.5">
+            {/* Top 8 circular function pads */}
+            <div className="grid gap-1.5 pr-[52px]" style={{ gridTemplateColumns: 'repeat(8, minmax(0, 1fr))' }}>
+              {['UP', 'DN', 'LT', 'RT', 'SES', 'DRM', 'KEY', 'USR'].map((lbl) => (
+                <div
+                  key={lbl}
+                  className="h-7 rounded-full border border-[#262e39] bg-[#141920] flex items-center justify-center font-mono text-[8px] text-[#64748b]"
+                >
+                  {lbl}
+                </div>
+              ))}
+            </div>
+            {/* 8×8 RGB Pad Grid + Right Scene Launch Rail */}
+            <div className="flex gap-2">
+              <div className="flex-1 grid gap-1.5" style={{ gridTemplateColumns: 'repeat(8, minmax(0, 1fr))' }}>
+                {Array.from({ length: 64 }).map((_, i) => renderKeySlot(i, 'square'))}
+              </div>
+              <div className="w-[44px] flex flex-col justify-between gap-1.5 shrink-0">
+                {['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'STOP'].map((lbl) => (
+                  <div
+                    key={lbl}
+                    className="flex-1 rounded-full border border-[#262e39] bg-[#141920] flex items-center justify-center font-mono text-[8px] text-[#64748b]"
+                  >
+                    {lbl}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'xkeys-xk24') {
+      return (
+        <div className="flex justify-center">
+          <div className="w-full max-w-[330px] bg-[#0e1116] border border-[#303946] rounded-lg p-4 flex flex-col gap-3">
+            <div className="flex items-center justify-between text-[10px] font-mono text-[#8e99a8] border-b border-[#232a33] pb-2">
+              <span>X-KEYS XK-24</span>
+              <span>DUAL RED/BLUE LED</span>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {Array.from({ length: 24 }).map((_, i) => renderKeySlot(i, 'square'))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'esp32-s3') {
+      const enc = profile.encoders[0];
+      return (
+        <div className="flex justify-center">
+          <div className="w-full max-w-[460px] bg-[#0e1116] border border-[#323b47] rounded-xl p-5 flex flex-col gap-4">
+            {/* SSD1306 OLED Status Display */}
+            <div className="bg-[#05080b] border border-[#233242] rounded px-3.5 py-2.5 flex items-center justify-between font-mono text-[11px] text-[#7dd3fc]">
+              <span>KORSAK {station.label}</span>
+              <span>ESP32-S3 · 48kHz</span>
+            </div>
+            <div className="flex items-center gap-5">
+              <div className="flex-1 grid grid-cols-3 gap-2.5">
+                {Array.from({ length: 6 }).map((_, i) => renderKeySlot(i, 'square'))}
+              </div>
+              {enc && renderEncoder(enc)}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'rpi-gpio') {
+      return (
+        <div className="flex justify-center">
+          <div className="w-full max-w-[460px] bg-[#0e1116] border border-[#323b47] rounded-xl p-5 flex flex-col gap-3">
+            <div className="flex items-center justify-between text-[10px] font-mono text-[#8e99a8]">
+              <span>RPI ZERO 2 W · GPIO ARCADE PANEL</span>
+              <span>USB HEADSET</span>
+            </div>
+            <div className="grid grid-cols-4 gap-3.5 py-2">
+              {Array.from({ length: 8 }).map((_, i) => renderKeySlot(i, 'circle'))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'streamdeck-mk2') {
+      return (
+        <div className="flex justify-center">
+          <div className="w-full max-w-[520px] bg-[#0e1116] border border-[#323b47] rounded-xl p-5 flex flex-col gap-3">
+            <div className="grid grid-cols-5 gap-2.5">
+              {Array.from({ length: 15 }).map((_, i) => renderKeySlot(i, 'square'))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'streamdeck-xl') {
+      return (
+        <div className="overflow-x-auto bg-[#0e1116] border border-[#323b47] rounded-xl p-5">
+          <div className="min-w-[560px] grid grid-cols-8 gap-2">
+            {Array.from({ length: 32 }).map((_, i) => renderKeySlot(i, 'square'))}
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'virtual-mobile') {
+      return (
+        <div className="flex justify-center">
+          <div className="w-full max-w-[380px] bg-[#0d1015] border-2 border-[#2e3846] rounded-[28px] p-4 flex flex-col gap-3">
+            <div className="w-20 h-1.5 bg-[#232a33] rounded-full mx-auto" />
+            <div className="flex items-center justify-between px-1 pb-1 border-b border-[#1e252e]">
+              <span className="font-mono text-xs font-semibold text-[#f3f6fa]">{station.label} Mobile</span>
+              <span className="font-mono text-[10px] text-[#8e99a8]">iOS / Android · Opus</span>
+            </div>
+            <div className="flex flex-col gap-2">
+              {Array.from({ length: profile.totalKeys }).map((_, i) => renderKeySlot(i, 'mobile-row'))}
+            </div>
+            <div className="border-t border-[#1e252e] pt-2.5 flex items-center justify-between text-[11px] font-mono text-[#94a3b8] px-1">
+              <span>Fixed Bottom Bar</span>
+              <span>Level · Reply</span>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // Default: Virtual Desktop 4×3 Keypanel
+    const masterEnc = profile.encoders[0];
+    return (
+      <div className="bg-[#0e1116] border border-[#303946] rounded-lg p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232a33] pb-3">
+          <div>
+            <div className="font-display text-sm font-semibold text-[#f3f6fa]">
+              {station.label} Desktop Keypanel
+            </div>
+            <div className="text-[11px] text-[#8e99a8]">
+              PC / Mac / Linux · WebRTC Opus · 4×3 Horizontal Grid
+            </div>
+          </div>
+          {masterEnc && renderEncoder(masterEnc)}
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {Array.from({ length: profile.totalKeys }).map((_, i) => renderKeySlot(i, 'wide'))}
+        </div>
+      </div>
+    );
+  };
+
+  const selectedAction: PanelKeyAction =
+    selectedKey.action ?? (selectedKey.targetId ? 'channel' : 'empty');
+
+  return (
+    <div className="flex flex-col gap-6">
+      {/* Header & Station Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232a33] pb-4">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-[#f3f6fa]">
+            Panel Layout Configuration
+          </h2>
+          <p className="text-xs text-[#8e99a8] mt-0.5">
+            Customize key assignments and rotary encoders to match each connected hardware or virtual panel’s physical layout.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex items-center gap-2 text-xs text-[#8e99a8]">
+            <span>Station</span>
+            <select
+              value={station.id}
+              onChange={(e) => setActivePanelId(e.target.value)}
+              className="bg-[#12161b] border border-[#2b333e] rounded-md px-3 py-1.5 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            >
+              {panelStations.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label} — {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <button
+            type="button"
+            onClick={handlePinProfile}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+              assignedProfileId === selectedProfileId
+                ? 'bg-[#22c55e]/15 border-[#22c55e] text-[#86efac]'
+                : 'bg-[#12161b] border-[#2b333e] text-[#e6ecf2] hover:border-[#f59e0b]'
+            }`}
+          >
+            {assignedProfileId === selectedProfileId ? 'Assigned Default' : 'Set as Station Default'}
+          </button>
+        </div>
+      </div>
+
+      {/* Live Endpoint Detection Strip */}
+      <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-4 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <Radar className="w-4 h-4 text-[#f59e0b]" />
+            <span className="font-semibold text-[#f3f6fa]">Endpoint Detection</span>
+            <span aria-hidden="true" className="text-[#334155]">·</span>
+            <span className="text-[#94a3b8]">
+              This browser:{' '}
+              <span className="font-mono text-[#e6ecf2]">{detectedLocalProfile.hardwareModel}</span>
+            </span>
+            {liveDetectedPeer && (
+              <>
+                <span aria-hidden="true" className="text-[#334155]">·</span>
+                <span className="text-[#94a3b8]">
+                  Active peer on {station.label}:{' '}
+                  <span className="font-mono text-[#7dd3fc]">
+                    {liveDetectedPeer.hardwareModel || getPanelProfile(liveDetectedPeer.panelProfileId).shortName}
+                  </span>{' '}
+                  ({DETECTION_SOURCE_LABEL[liveDetectedPeer.detectedVia || 'peer-report']})
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleScanLocalEndpoint()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer whitespace-nowrap"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              Detect Browser
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleProbeUsbHid()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer whitespace-nowrap"
+            >
+              <Usb className="w-3.5 h-3.5" />
+              Probe USB HID
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleProbeMidi()}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer whitespace-nowrap"
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              Probe MIDI
+            </button>
+          </div>
+        </div>
+
+        {scanMessage && (
+          <div className="text-[11px] font-mono text-[#7dd3fc] border-t border-[#1e252e] pt-2">
+            {scanMessage}
+          </div>
+        )}
+
+        {connectedPeersForStation.length > 0 && (
+          <div className="border-t border-[#1e252e] pt-2.5 flex flex-wrap gap-4 text-[11px]">
+            {connectedPeersForStation.map((peer) => {
+              const pProf = getPanelProfile(peer.panelProfileId);
+              return (
+                <div key={peer.id} className="flex items-center gap-2 text-[#94a3b8]">
+                  <span className="font-mono text-[#e6ecf2]">{peer.name}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{peer.hardwareModel || pProf.shortName}</span>
+                  {peer.panelProfileId && peer.panelProfileId !== selectedProfileId && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProfileId(peer.panelProfileId!)}
+                      className="text-[#f59e0b] hover:underline font-medium cursor-pointer"
+                    >
+                      Edit detected layout
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Hardware & Virtual Profile Switcher */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-[#64748b] w-16 shrink-0">Virtual</span>
+          {virtualProfiles.map((p) => {
+            const active = p.id === selectedProfileId;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setSelectedProfileId(p.id);
+                  setSelectedSlot(0);
+                  setSelectedEncoderId(null);
+                  setSwapModeFromSlot(null);
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-[#232a33] border-[#f59e0b] text-[#f8fafc]'
+                    : 'bg-[#12161b] border-[#232a33] text-[#94a3b8] hover:text-[#e6ecf2]'
+                }`}
+              >
+                {p.id === 'virtual-mobile' ? <Smartphone className="w-3.5 h-3.5" /> : <Monitor className="w-3.5 h-3.5" />}
+                {p.shortName}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-[#64748b] w-16 shrink-0">Hardware</span>
+          {hardwareProfiles.map((p) => {
+            const active = p.id === selectedProfileId;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setSelectedProfileId(p.id);
+                  setSelectedSlot(0);
+                  setSelectedEncoderId(null);
+                  setSwapModeFromSlot(null);
+                }}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-[#232a33] border-[#f59e0b] text-[#f8fafc]'
+                    : 'bg-[#12161b] border-[#232a33] text-[#94a3b8] hover:text-[#e6ecf2]'
+                }`}
+              >
+                {p.shortName}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Physical Geometry Overview + Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#94a3b8]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-[#f3f6fa]">{profile.name}</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">{profile.cols}×{profile.rows} ({profile.totalKeys} keys)</span>
+          {profile.encoders.length > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{profile.encoders.length} {profile.encoders.length === 1 ? 'encoder' : 'encoders'}</span>
+            </>
+          )}
+          <span aria-hidden="true">·</span>
+          <span>{profile.dimensionsLabel}</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleAutoFill}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#12161b] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer whitespace-nowrap"
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            Auto-Fill Channels
+          </button>
+          <button
+            type="button"
+            onClick={() => onResetPanelLayout(station.id, selectedProfileId)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#12161b] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#4b5563] cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Default
+          </button>
+          <button
+            type="button"
+            onClick={handleClearAll}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#12161b] border border-[#2b333e] text-xs text-[#fca5a5] hover:border-[#ef4444]/60 cursor-pointer whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            Clear Grid
+          </button>
+        </div>
+      </div>
+
+      {/* Physical Hardware / Virtual Faceplate Canvas */}
+      <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8e99a8]">
+          <span>
+            {swapModeFromSlot !== null
+              ? `Swap mode: click another slot to swap with Key #${swapModeFromSlot + 1}.`
+              : 'Click any physical key or rotary encoder to edit its assignment. Changes sync live.'}
+          </span>
+          <span className="font-mono">{profile.detectionHint}</span>
+        </div>
+        {renderPhysicalCanvas()}
+      </div>
+
+      {/* Selected Key / Encoder Inspector + Live Export */}
+      <div className="grid grid-cols-1 xl:grid-cols-[1.35fr_1fr] gap-5 items-start">
+        <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-4">
+          {selectedEncoderId ? (
+            <>
+              <div className="flex items-center justify-between border-b border-[#232a33] pb-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+                    Rotary Encoder {profile.encoders.find((e) => e.id === selectedEncoderId)?.label}
+                  </h3>
+                  <p className="text-[11px] text-[#8e99a8] mt-0.5">
+                    Assigned physical turn action on {profile.shortName}.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEncoderId(null)}
+                  className="text-xs text-[#94a3b8] hover:text-[#f3f6fa] cursor-pointer"
+                >
+                  Back to Key #{selectedSlot + 1}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {(Object.keys(ENCODER_FUNCTION_LABELS) as EncoderFunction[]).map((fn) => {
+                  const active = (encoderConfig[selectedEncoderId] || 'selected-gain') === fn;
+                  return (
+                    <button
+                      key={fn}
+                      type="button"
+                      onClick={() => handleEncoderChange(selectedEncoderId, fn)}
+                      className={`p-3 rounded-md border text-left text-xs transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
+                          : 'bg-[#0b0e11] border-[#262e39] text-[#cbd5e1] hover:border-[#4b5563]'
+                      }`}
+                    >
+                      <div className="font-medium">{ENCODER_FUNCTION_LABELS[fn]}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232a33] pb-3">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+                    Key Slot #{selectedSlot + 1}
+                    <span className="font-mono text-xs text-[#8e99a8] ml-2">
+                      Row {Math.floor(selectedSlot / profile.cols) + 1}, Col {(selectedSlot % profile.cols) + 1}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-[#8e99a8] mt-0.5">
+                    Physical key on {profile.shortName} for station {station.label}.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSwapModeFromSlot(swapModeFromSlot === selectedSlot ? null : selectedSlot)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs cursor-pointer ${
+                      swapModeFromSlot === selectedSlot
+                        ? 'bg-[#eab308]/15 border-[#eab308] text-[#fde047]'
+                        : 'bg-[#0b0e11] border-[#2b333e] text-[#cbd5e1] hover:border-[#f59e0b]'
+                    }`}
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    {swapModeFromSlot === selectedSlot ? 'Cancel Swap' : 'Swap Slot'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearSelectedKey}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#2b333e] bg-[#0b0e11] text-xs text-[#fca5a5] hover:border-[#ef4444]/60 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear Key
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                  Key Function
+                  <select
+                    value={selectedAction}
+                    onChange={(e) => handleUpdateSelectedKey({ action: e.target.value as PanelKeyAction })}
+                    className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                  >
+                    {(Object.keys(KEY_ACTION_LABELS) as PanelKeyAction[]).map((act) => (
+                      <option key={act} value={act}>
+                        {KEY_ACTION_LABELS[act]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                  Custom OLED / Key Label
+                  <input
+                    type="text"
+                    maxLength={10}
+                    value={selectedKey.customLabel || ''}
+                    onChange={(e) => handleUpdateSelectedKey({ customLabel: e.target.value })}
+                    placeholder={selectedAction === 'channel' ? channelMap.get(selectedKey.targetId)?.label || 'Auto' : 'Auto'}
+                    className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                  />
+                </label>
+
+                {selectedAction === 'channel' && (
+                  <>
+                    <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                      Target Channel
+                      <select
+                        value={selectedKey.targetId}
+                        onChange={(e) => handleUpdateSelectedKey({ targetId: e.target.value, action: 'channel' })}
+                        className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                      >
+                        <option value="">Choose channel...</option>
+                        {groupedTargets.panelPorts.length > 0 && (
+                          <optgroup label="Panel Ports">
+                            {groupedTargets.panelPorts.map((c) => (
+                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {groupedTargets.fourWirePorts.length > 0 && (
+                          <optgroup label="4-Wire Ports">
+                            {groupedTargets.fourWirePorts.map((c) => (
+                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {groupedTargets.buses.length > 0 && (
+                          <optgroup label="Partyline & Group Buses">
+                            {groupedTargets.buses.map((c) => (
+                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {groupedTargets.ifbs.length > 0 && (
+                          <optgroup label="IFB Outputs">
+                            {groupedTargets.ifbs.map((c) => (
+                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {groupedTargets.programs.length > 0 && (
+                          <optgroup label="Program Feeds">
+                            {groupedTargets.programs.map((c) => (
+                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </label>
+
+                    <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                      Talk / Listen Mode
+                      <select
+                        value={selectedKey.mode}
+                        onChange={(e) => handleUpdateSelectedKey({ mode: e.target.value as PanelKeyMode })}
+                        className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                      >
+                        <option value="both">Both (Talk + Latch)</option>
+                        <option value="momentary">Momentary (Push-to-Talk)</option>
+                        <option value="latch">Latch Toggle</option>
+                        <option value="listen-only">Listen Only</option>
+                      </select>
+                    </label>
+                  </>
+                )}
+              </div>
+
+              {selectedAction !== 'empty' && (
+                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#1e252e] pt-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-[#94a3b8]">Key Color</span>
+                    {KEY_COLOR_SWATCHES.map((sw) => {
+                      const active = (selectedKey.customColor || '') === sw.value;
+                      return (
+                        <button
+                          key={sw.label}
+                          type="button"
+                          onClick={() => handleUpdateSelectedKey({ customColor: sw.value })}
+                          className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1.5 cursor-pointer ${
+                            active ? 'border-[#f59e0b] bg-[#2a210d] text-[#f8fafc]' : 'border-[#262e39] bg-[#0b0e11] text-[#94a3b8]'
+                          }`}
+                        >
+                          {sw.value && <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: sw.value }} />}
+                          {sw.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {selectedAction === 'channel' && (
+                    <label className="flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedKey.listenActive}
+                        onChange={(e) => handleUpdateSelectedKey({ listenActive: e.target.checked })}
+                        className="accent-[#f59e0b]"
+                      />
+                      Listen active by default
+                    </label>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Hardware Bridge Layout JSON API Preview */}
+        <div className="bg-[#12161b] border border-[#232a33] rounded-lg overflow-hidden flex flex-col">
+          <div className="p-4 border-b border-[#232a33] flex items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">Hardware Bridge JSON</h3>
+              <p className="font-mono text-[10px] text-[#8e99a8] mt-0.5">
+                GET /api/panel-config/{station.id}/{selectedProfileId}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleCopyJson()}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer"
+              >
+                {copiedJson ? <Check className="w-3.5 h-3.5 text-[#22c55e]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedJson ? 'Copied' : 'Copy'}
+              </button>
+              <a
+                href={`/api/panel-config/${station.id}/${selectedProfileId}`}
+                download={`korsak-${station.id}-${selectedProfileId}.json`}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                JSON
+              </a>
+            </div>
+          </div>
+          <pre className="p-4 text-[11px] font-mono leading-relaxed text-[#cbd5e1] bg-[#0b0e11] overflow-auto max-h-[280px]">
+            {exportPayload}
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
+}

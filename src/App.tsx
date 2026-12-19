@@ -9,6 +9,7 @@ import {
   BookOpen,
   GitBranch,
   ShieldCheck,
+  SlidersHorizontal,
   Plus,
   Menu,
   X,
@@ -16,6 +17,7 @@ import {
 import { useIntercomClient } from './hooks/useIntercomClient';
 import { CrosspointMatrix } from './components/CrosspointMatrix';
 import { VirtualPanel } from './components/VirtualPanel';
+import { PanelConfigView } from './components/PanelConfigView';
 import { ChannelsView } from './components/ChannelsView';
 import { IfbConfigView } from './components/IfbConfigView';
 import { Aes67View } from './components/Aes67View';
@@ -25,11 +27,12 @@ import { DocsView } from './components/DocsView';
 import { RemoteAccessView } from './components/RemoteAccessView';
 import { AddChannelModal } from './components/AddChannelModal';
 
-type TabId = 'matrix' | 'panel' | 'channels' | 'ifb' | 'aes67' | 'remote' | 'controllers' | 'benchmark' | 'docs';
+type TabId = 'matrix' | 'panel' | 'panel-config' | 'channels' | 'ifb' | 'aes67' | 'remote' | 'controllers' | 'benchmark' | 'docs';
 
 const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
   { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3 },
   { id: 'panel', label: 'Virtual Panel', icon: Headphones },
+  { id: 'panel-config', label: 'Panel Config', icon: SlidersHorizontal },
   { id: 'channels', label: 'Channels & 4-Wire', icon: Layers },
   { id: 'ifb', label: 'IFB Config', icon: GitBranch },
   { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio },
@@ -244,6 +247,22 @@ export default function App() {
                   micActive={client.micActive}
                   onToggleMic={client.toggleMic}
                   connectedAudioPeers={client.connectedAudioPeers}
+                  detectedLocalProfile={client.detectedLocalProfile}
+                  onOpenPanelConfig={() => setActiveTab('panel-config')}
+                />
+              )}
+
+              {activeTab === 'panel-config' && (
+                <PanelConfigView
+                  state={client.state}
+                  activePanelId={client.activePanelId}
+                  setActivePanelId={client.setActivePanelId}
+                  onSetPanelKey={client.setPanelKey}
+                  onSetPanelLayout={client.setPanelLayout}
+                  onSetPanelProfile={client.setPanelProfile}
+                  onResetPanelLayout={client.resetPanelLayout}
+                  onReportEndpointDetection={client.reportEndpointDetection}
+                  detectedLocalProfile={client.detectedLocalProfile}
                 />
               )}
 

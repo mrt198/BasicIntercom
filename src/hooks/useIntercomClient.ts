@@ -6,10 +6,13 @@ import type {
   IfbPriority,
   IntercomChannel,
   IntercomState,
+  PanelDetectionSource,
   PanelKeyConfig,
+  PanelProfileId,
   ServerMessage,
 } from '../types/intercom';
 import { audioEngine } from '../utils/audioUtils';
+import { detectLocalBrowserPanel } from '../utils/panelDetect';
 
 export interface IntercomClient {
   state: IntercomState | null;
@@ -37,7 +40,17 @@ export interface IntercomClient {
   }) => void;
   clearCrosspoint: (sourceId: string, destId: string) => void;
   setTalk: (sourceId: string, destId: string, active: boolean) => void;
-  setPanelKey: (panelId: string, key: PanelKeyConfig) => void;
+  setPanelKey: (panelId: string, key: PanelKeyConfig, profileId?: PanelProfileId) => void;
+  setPanelLayout: (panelId: string, profileId: PanelProfileId, keys: PanelKeyConfig[], encoderConfig?: Record<string, string>) => void;
+  setPanelProfile: (panelId: string, profileId: PanelProfileId) => void;
+  resetPanelLayout: (panelId: string, profileId: PanelProfileId) => void;
+  reportEndpointDetection: (info: {
+    panelProfileId: PanelProfileId;
+    detectedVia: PanelDetectionSource;
+    hardwareModel: string;
+    endpointDetail: string;
+  }) => void;
+  detectedLocalProfile: ReturnType<typeof detectLocalBrowserPanel>;
   resetPreset: () => void;
   soundEnabled: boolean;
   setSoundEnabled: (v: boolean) => void;
@@ -62,13 +75,19 @@ export function useIntercomClient(): IntercomClient {
   const [opusBitrateKbps, setOpusBitrateKbps] = useState(32);
   const [micActive, setMicActive] = useState(false);
   const [connectedAudioPeers, setConnectedAudioPeers] = useState(0);
+  const [detectedLocalProfile, setDetectedLocalProfile] = useState(() => detectLocalBrowserPanel());
 
   const wsRef = useRef<WebSocket | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
   const activePanelRef = useRef(activePanelId);
+  const detectedRef = useRef(detectedLocalProfile);
   const reconnectTimerRef = useRef<number | null>(null);
   const rtcPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+
+  useEffect(() => {
+    detectedRef.current = detectedLocalProfile;
+  }, [detectedLocalProfile]);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -156,12 +175,17 @@ export function useIntercomClient(): IntercomClient {
 
       ws.onopen = () => {
         setConnected(true);
+        const det = detectedRef.current;
         const hello: ClientMessage = {
           type: 'peer:hello',
           name: `Console (${activePanelRef.current.toUpperCase()})`,
           channelId: activePanelRef.current,
-          clientType: 'desktop-panel',
+          clientType: det.profileId === 'virtual-mobile' ? 'mobile-panel' : 'desktop-panel',
           transport: 'opus-webrtc',
+          panelProfileId: det.profileId,
+          detectedVia: det.detectedVia,
+          hardwareModel: det.hardwareModel,
+          endpointDetail: det.endpointDetail,
         };
         ws.send(JSON.stringify(hello));
       };
@@ -221,18 +245,23 @@ export function useIntercomClient(): IntercomClient {
     };
   }, [ensureRtcConnection, send]);
 
-  // Announce active panel changes to server
+  // Announce active panel changes or newly detected hardware to server
   useEffect(() => {
     if (connected) {
+      const det = detectedLocalProfile;
       send({
         type: 'peer:hello',
         name: `Console (${activePanelId.toUpperCase()})`,
         channelId: activePanelId,
-        clientType: 'desktop-panel',
+        clientType: det.profileId === 'virtual-mobile' ? 'mobile-panel' : det.detectedVia === 'usb-hid' || det.detectedVia === 'usb-midi' ? 'streamdeck' : 'desktop-panel',
         transport: 'opus-webrtc',
-      } satisfies { type: 'peer:hello'; name: string; channelId: string; clientType: ConnectedPeer['clientType']; transport: ConnectedPeer['transport'] });
+        panelProfileId: det.profileId,
+        detectedVia: det.detectedVia,
+        hardwareModel: det.hardwareModel,
+        endpointDetail: det.endpointDetail,
+      } satisfies ClientMessage);
     }
-  }, [activePanelId, connected, send]);
+  }, [activePanelId, connected, detectedLocalProfile, send]);
 
   const toggleMic = useCallback(
     async (deviceId?: string) => {
@@ -275,7 +304,36 @@ export function useIntercomClient(): IntercomClient {
         audioEngine.playIntercomChime(520, -24, 65);
       }
     },
-    setPanelKey: (panelId, key) => send({ type: 'panel:setKey', panelId, key }),
+    setPanelKey: (panelId, key, profileId) => send({ type: 'panel:setKey', panelId, key, profileId }),
+    setPanelLayout: (panelId, profileId, keys, encoderConfig) =>
+      send({ type: 'panel:setLayout', panelId, profileId, keys, encoderConfig }),
+    setPanelProfile: (panelId, profileId) => send({ type: 'panel:setProfile', panelId, profileId }),
+    resetPanelLayout: (panelId, profileId) => send({ type: 'panel:resetLayout', panelId, profileId }),
+    reportEndpointDetection: (info) => {
+      setDetectedLocalProfile({
+        profileId: info.panelProfileId,
+        detectedVia: info.detectedVia === 'peer-report' || info.detectedVia === 'manual' ? 'browser-ua' : info.detectedVia,
+        hardwareModel: info.hardwareModel,
+        endpointDetail: info.endpointDetail,
+      });
+      send({
+        type: 'peer:hello',
+        name: `Console (${activePanelRef.current.toUpperCase()})`,
+        channelId: activePanelRef.current,
+        clientType:
+          info.panelProfileId === 'virtual-mobile'
+            ? 'mobile-panel'
+            : info.panelProfileId === 'virtual-desktop'
+            ? 'desktop-panel'
+            : 'streamdeck',
+        transport: 'opus-webrtc',
+        panelProfileId: info.panelProfileId,
+        detectedVia: info.detectedVia,
+        hardwareModel: info.hardwareModel,
+        endpointDetail: info.endpointDetail,
+      });
+    },
+    detectedLocalProfile,
     resetPreset: () => send({ type: 'preset:reset' }),
     soundEnabled,
     setSoundEnabled,

@@ -20,6 +20,7 @@ import {
   type CrosspointMode,
   type IntercomState,
   type PanelKeyConfig,
+  type PanelProfileId,
   type SecuritySettings,
   crosspointKey,
   formatGainDb,
@@ -28,6 +29,7 @@ import {
   MAX_GAIN_DB,
 } from '../types/intercom';
 import { audioEngine } from '../utils/audioUtils';
+import type { EndpointDetectionResult } from '../utils/panelDetect';
 
 interface VirtualPanelProps {
   state: IntercomState;
@@ -41,7 +43,7 @@ interface VirtualPanelProps {
     muted?: boolean;
     mode?: CrosspointMode;
   }) => void;
-  onSetPanelKey: (panelId: string, key: PanelKeyConfig) => void;
+  onSetPanelKey: (panelId: string, key: PanelKeyConfig, profileId?: PanelProfileId) => void;
   soundEnabled: boolean;
   setSoundEnabled: (v: boolean) => void;
   opusBitrateKbps: number;
@@ -49,6 +51,8 @@ interface VirtualPanelProps {
   micActive: boolean;
   onToggleMic: (deviceId?: string) => Promise<void>;
   connectedAudioPeers: number;
+  detectedLocalProfile?: EndpointDetectionResult;
+  onOpenPanelConfig?: () => void;
 }
 
 export function VirtualPanel({
@@ -65,8 +69,12 @@ export function VirtualPanel({
   micActive,
   onToggleMic,
   connectedAudioPeers,
+  detectedLocalProfile,
+  onOpenPanelConfig,
 }: VirtualPanelProps) {
-  const [formFactor, setFormFactor] = useState<'desktop' | 'mobile'>('desktop');
+  const [formFactor, setFormFactor] = useState<'desktop' | 'mobile'>(
+    detectedLocalProfile?.profileId === 'virtual-mobile' ? 'mobile' : 'desktop'
+  );
   const [levelMode, setLevelMode] = useState(false);
   const [latchedTargets, setLatchedTargets] = useState<Set<string>>(new Set());
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
@@ -160,8 +168,12 @@ export function VirtualPanel({
     [state.channels]
   );
 
+  const activeProfileId: PanelProfileId = formFactor === 'mobile' ? 'virtual-mobile' : 'virtual-desktop';
   const activePanel = state.channels.find((c) => c.id === activePanelId) || panelChannels[0];
-  const keys = (activePanel && state.panelLayouts[activePanel.id]) || [];
+  const keys =
+    (activePanel && state.panelProfileLayouts?.[activePanel.id]?.[activeProfileId]) ||
+    (activePanel && state.panelLayouts[activePanel.id]) ||
+    [];
   const replyRecord = activePanel ? state.replyHistory[activePanel.id] : undefined;
 
   // Detect whether any IFB crosspoint is actively dimming PGM-1
@@ -228,12 +240,17 @@ export function VirtualPanel({
   const handleAddKeyToPanel = () => {
     if (!activePanel || !assignTargetId) return;
     const nextSlot = keys.length > 0 ? Math.max(...keys.map((k) => k.slot)) + 1 : 0;
-    onSetPanelKey(activePanel.id, {
-      slot: nextSlot,
-      targetId: assignTargetId,
-      mode: 'both',
-      listenActive: true,
-    });
+    onSetPanelKey(
+      activePanel.id,
+      {
+        slot: nextSlot,
+        targetId: assignTargetId,
+        mode: 'both',
+        action: 'channel',
+        listenActive: true,
+      },
+      activeProfileId
+    );
     setAssignTargetId('');
   };
 
@@ -316,6 +333,15 @@ export function VirtualPanel({
             {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-[#22c55e]" /> : <VolumeX className="w-3.5 h-3.5 text-[#64748b]" />}
             Audio Cue
           </button>
+
+          {onOpenPanelConfig && (
+            <button
+              onClick={onOpenPanelConfig}
+              className="px-3 py-2 text-xs font-medium rounded-md border border-[#2b333e] bg-[#12161b] text-[#cbd5e1] hover:border-[#f59e0b] hover:text-[#f8fafc] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Configure Layout
+            </button>
+          )}
         </div>
       </div>
 
@@ -535,6 +561,10 @@ export function VirtualPanel({
           {/* OLED Key Grid (Riedel RSP-1216HL style) */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
             {keys.map((k) => {
+              const action = k.action ?? (k.targetId ? 'channel' : 'empty');
+              if (action === 'empty' || action === 'level-mode' || action === 'reply' || action === 'page-next' || action === 'page-prev') {
+                return null;
+              }
               const target = state.channels.find((c) => c.id === k.targetId);
               if (!target) return null;
               const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
@@ -557,8 +587,11 @@ export function VirtualPanel({
                   {/* OLED Readout */}
                   <div className="flex items-start justify-between gap-2 mb-3">
                     <div className="min-w-0">
-                      <div className="font-mono text-sm font-semibold text-[#f8fafc] truncate">
-                        {target.label}
+                      <div className="font-mono text-sm font-semibold text-[#f8fafc] truncate flex items-center gap-1.5">
+                        {k.customColor && (
+                          <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: k.customColor }} />
+                        )}
+                        {k.customLabel || target.label}
                       </div>
                       <div className="text-[11px] text-[#94a3b8] truncate">
                         {target.name}
@@ -720,6 +753,8 @@ export function VirtualPanel({
 
             <div className="flex flex-col gap-2.5 max-h-[420px] overflow-y-auto pr-0.5">
               {keys.map((k) => {
+                const action = k.action ?? (k.targetId ? 'channel' : 'empty');
+                if (action !== 'channel') return null;
                 const target = state.channels.find((c) => c.id === k.targetId);
                 if (!target) return null;
                 const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
@@ -739,7 +774,12 @@ export function VirtualPanel({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <div className="font-mono text-sm font-semibold text-[#f8fafc]">{target.label}</div>
+                        <div className="font-mono text-sm font-semibold text-[#f8fafc] flex items-center gap-1.5">
+                          {k.customColor && (
+                            <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: k.customColor }} />
+                          )}
+                          {k.customLabel || target.label}
+                        </div>
                         <div className="text-[11px] text-[#8e99a8]">{target.name}</div>
                       </div>
                       {levelMode ? (

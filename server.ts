@@ -13,6 +13,7 @@ import {
   type Crosspoint,
   type IntercomChannel,
   type IntercomState,
+  type PanelProfileId,
   type ServerMessage,
   crosspointKey,
   generateRavennaAnnouncement,
@@ -21,6 +22,11 @@ import {
   MIN_GAIN_DB,
   MAX_GAIN_DB,
 } from './src/types/intercom';
+import {
+  PANEL_PROFILE_MAP,
+  buildDefaultLayoutForProfile,
+  getPanelProfile,
+} from './src/data/panelProfiles';
 import { CODEBASE_BUNDLES } from './src/data/codebases';
 import {
   authenticatePanelUser,
@@ -340,31 +346,91 @@ function createInitialState(): IntercomState {
     },
     panelLayouts: {
       dir: [
-        { slot: 0, targetId: 'prod', mode: 'both', listenActive: true },
-        { slot: 1, targetId: 'stage', mode: 'both', listenActive: true },
-        { slot: 2, targetId: 'cam1', mode: 'both', listenActive: true },
-        { slot: 3, targetId: 'cam2', mode: 'both', listenActive: true },
-        { slot: 4, targetId: 'pl-a', mode: 'latch', listenActive: true },
-        { slot: 5, targetId: 'grp-crew', mode: 'momentary', listenActive: false },
-        { slot: 6, targetId: 'ifb-1', mode: 'momentary', listenActive: false },
-        { slot: 7, targetId: 'pgm-1', mode: 'listen-only', listenActive: true },
+        { slot: 0, targetId: 'prod', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 1, targetId: 'stage', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 2, targetId: 'cam1', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 3, targetId: 'cam2', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 4, targetId: 'pl-a', mode: 'latch', action: 'channel', listenActive: true },
+        { slot: 5, targetId: 'grp-crew', mode: 'momentary', action: 'channel', listenActive: false },
+        { slot: 6, targetId: 'ifb-1', mode: 'momentary', action: 'channel', listenActive: false },
+        { slot: 7, targetId: 'pgm-1', mode: 'listen-only', action: 'channel', listenActive: true },
+        { slot: 8, targetId: 'ob-4w', mode: 'both', action: 'channel', listenActive: false },
       ],
       prod: [
-        { slot: 0, targetId: 'dir', mode: 'both', listenActive: true },
-        { slot: 1, targetId: 'stage', mode: 'both', listenActive: true },
-        { slot: 2, targetId: 'pl-a', mode: 'latch', listenActive: true },
-        { slot: 3, targetId: 'grp-crew', mode: 'momentary', listenActive: false },
-        { slot: 4, targetId: 'ifb-1', mode: 'momentary', listenActive: false },
-        { slot: 5, targetId: 'pgm-1', mode: 'listen-only', listenActive: true },
+        { slot: 0, targetId: 'dir', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 1, targetId: 'stage', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 2, targetId: 'pl-a', mode: 'latch', action: 'channel', listenActive: true },
+        { slot: 3, targetId: 'grp-crew', mode: 'momentary', action: 'channel', listenActive: false },
+        { slot: 4, targetId: 'ifb-1', mode: 'momentary', action: 'channel', listenActive: false },
+        { slot: 5, targetId: 'pgm-1', mode: 'listen-only', action: 'channel', listenActive: true },
       ],
       stage: [
-        { slot: 0, targetId: 'dir', mode: 'both', listenActive: true },
-        { slot: 1, targetId: 'prod', mode: 'both', listenActive: true },
-        { slot: 2, targetId: 'cam1', mode: 'momentary', listenActive: false },
-        { slot: 3, targetId: 'cam2', mode: 'momentary', listenActive: false },
-        { slot: 4, targetId: 'pl-a', mode: 'latch', listenActive: true },
-        { slot: 5, targetId: 'ifb-1', mode: 'listen-only', listenActive: true },
+        { slot: 0, targetId: 'dir', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 1, targetId: 'prod', mode: 'both', action: 'channel', listenActive: true },
+        { slot: 2, targetId: 'cam1', mode: 'momentary', action: 'channel', listenActive: false },
+        { slot: 3, targetId: 'cam2', mode: 'momentary', action: 'channel', listenActive: false },
+        { slot: 4, targetId: 'pl-a', mode: 'latch', action: 'channel', listenActive: true },
+        { slot: 5, targetId: 'ifb-1', mode: 'listen-only', action: 'channel', listenActive: true },
       ],
+    },
+    panelAssignedProfile: {
+      dir: 'streamdeck-studio-1u',
+      prod: 'virtual-desktop',
+      stage: 'virtual-mobile',
+    },
+    panelProfileLayouts: {
+      dir: {
+        'streamdeck-studio-1u': buildDefaultLayoutForProfile('streamdeck-studio-1u', [
+          'prod', 'stage', 'cam1', 'cam2', 'ob-4w', 'pl-a', 'grp-crew', 'ifb-1', 'pgm-1',
+        ]),
+        'virtual-desktop': buildDefaultLayoutForProfile('virtual-desktop', [
+          'prod', 'stage', 'cam1', 'cam2', 'pl-a', 'grp-crew', 'ifb-1', 'pgm-1', 'ob-4w',
+        ]),
+        'virtual-mobile': buildDefaultLayoutForProfile('virtual-mobile', [
+          'prod', 'stage', 'pl-a', 'grp-crew', 'ifb-1', 'cam1',
+        ]),
+        'streamdeck-mk2': buildDefaultLayoutForProfile('streamdeck-mk2', [
+          'prod', 'stage', 'cam1', 'cam2', 'ob-4w', 'pl-a', 'grp-crew', 'ifb-1', 'pgm-1',
+        ]),
+      },
+      prod: {
+        'virtual-desktop': buildDefaultLayoutForProfile('virtual-desktop', [
+          'dir', 'stage', 'pl-a', 'grp-crew', 'ifb-1', 'pgm-1', 'cam1', 'cam2',
+        ]),
+        'virtual-mobile': buildDefaultLayoutForProfile('virtual-mobile', [
+          'dir', 'stage', 'pl-a', 'grp-crew', 'ifb-1', 'pgm-1',
+        ]),
+        'streamdeck-mk2': buildDefaultLayoutForProfile('streamdeck-mk2', [
+          'dir', 'stage', 'pl-a', 'grp-crew', 'ifb-1', 'pgm-1', 'cam1', 'cam2',
+        ]),
+      },
+      stage: {
+        'virtual-mobile': buildDefaultLayoutForProfile('virtual-mobile', [
+          'dir', 'prod', 'cam1', 'cam2', 'pl-a', 'ifb-1',
+        ]),
+        'virtual-desktop': buildDefaultLayoutForProfile('virtual-desktop', [
+          'dir', 'prod', 'cam1', 'cam2', 'pl-a', 'ifb-1', 'grp-crew',
+        ]),
+        'rpi-gpio': buildDefaultLayoutForProfile('rpi-gpio', [
+          'dir', 'prod', 'cam1', 'cam2', 'pl-a', 'ifb-1',
+        ]),
+      },
+    },
+    panelEncoderConfigs: {
+      dir: {
+        'streamdeck-studio-1u': {
+          'enc-left': 'selected-gain',
+          'enc-right': 'master-volume',
+        },
+        'virtual-desktop': {
+          master: 'master-volume',
+        },
+      },
+      prod: {
+        'virtual-desktop': {
+          master: 'master-volume',
+        },
+      },
     },
     swapLog: [
       {
@@ -484,12 +550,24 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     case 'peer:hello': {
       const entry = clients.get(peerId);
       if (entry) {
+        const inferredProfile: PanelProfileId =
+          msg.panelProfileId && msg.panelProfileId in PANEL_PROFILE_MAP
+            ? msg.panelProfileId
+            : msg.clientType === 'mobile-panel'
+            ? 'virtual-mobile'
+            : msg.clientType === 'streamdeck'
+            ? 'streamdeck-studio-1u'
+            : 'virtual-desktop';
         entry.peer = {
           id: peerId,
           name: msg.name,
           channelId: msg.channelId,
           clientType: msg.clientType,
           transport: msg.transport,
+          panelProfileId: inferredProfile,
+          detectedVia: msg.detectedVia ?? 'peer-report',
+          hardwareModel: msg.hardwareModel || getPanelProfile(inferredProfile).shortName,
+          endpointDetail: msg.endpointDetail,
           connectedAt: Date.now(),
         };
         syncPeersList();
@@ -618,11 +696,14 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           };
         }
         if (ch.type === 'panel') {
-          state.panelLayouts[ch.id] = [
-            { slot: 0, targetId: 'dir', mode: 'both', listenActive: true },
-            { slot: 1, targetId: 'prod', mode: 'both', listenActive: true },
-            { slot: 2, targetId: 'pl-a', mode: 'latch', listenActive: true },
-          ];
+          const seedTargets = ['dir', 'prod', 'pl-a'].filter((id) => id !== ch.id && state.channels.some((c) => c.id === id));
+          const defDesktop = buildDefaultLayoutForProfile('virtual-desktop', seedTargets);
+          state.panelLayouts[ch.id] = defDesktop;
+          state.panelAssignedProfile[ch.id] = 'virtual-desktop';
+          state.panelProfileLayouts[ch.id] = {
+            'virtual-desktop': defDesktop,
+            'virtual-mobile': buildDefaultLayoutForProfile('virtual-mobile', seedTargets),
+          };
         }
       }
 
@@ -653,10 +734,22 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         }
       }
       delete state.panelLayouts[msg.channelId];
+      delete state.panelProfileLayouts[msg.channelId];
+      delete state.panelAssignedProfile[msg.channelId];
+      delete state.panelEncoderConfigs[msg.channelId];
       for (const panelId of Object.keys(state.panelLayouts)) {
         state.panelLayouts[panelId] = state.panelLayouts[panelId].filter(
           (k) => k.targetId !== msg.channelId
         );
+      }
+      for (const panelId of Object.keys(state.panelProfileLayouts)) {
+        const profiles = state.panelProfileLayouts[panelId];
+        for (const profKey of Object.keys(profiles) as PanelProfileId[]) {
+          const arr = profiles[profKey];
+          if (arr) {
+            profiles[profKey] = arr.filter((k) => k.targetId !== msg.channelId);
+          }
+        }
       }
       recomputeDerivedState();
       recordSwap('channel_remove', `Removed channel ${ch.label} with zero-dropout RCU swap`);
@@ -855,17 +948,104 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
     }
 
     case 'panel:setKey': {
-      if (!state.panelLayouts[msg.panelId]) {
-        state.panelLayouts[msg.panelId] = [];
+      const targetProfile: PanelProfileId =
+        msg.profileId && msg.profileId in PANEL_PROFILE_MAP
+          ? msg.profileId
+          : state.panelAssignedProfile[msg.panelId] || 'virtual-desktop';
+      if (!state.panelProfileLayouts[msg.panelId]) {
+        state.panelProfileLayouts[msg.panelId] = {};
       }
-      const list = state.panelLayouts[msg.panelId];
+      if (!state.panelProfileLayouts[msg.panelId][targetProfile]) {
+        const fallbackTargets = state.channels
+          .filter((c) => c.id !== msg.panelId)
+          .slice(0, 8)
+          .map((c) => c.id);
+        state.panelProfileLayouts[msg.panelId][targetProfile] = buildDefaultLayoutForProfile(
+          targetProfile,
+          fallbackTargets,
+          state.panelLayouts[msg.panelId]
+        );
+      }
+      const list = state.panelProfileLayouts[msg.panelId][targetProfile]!;
       const idx = list.findIndex((k) => k.slot === msg.key.slot);
-      if (idx >= 0) {
+      if (msg.key.action === 'empty') {
+        if (idx >= 0) list.splice(idx, 1);
+      } else if (idx >= 0) {
         list[idx] = msg.key;
       } else {
         list.push(msg.key);
         list.sort((a, b) => a.slot - b.slot);
       }
+      // Keep flat panelLayouts mirror in sync for legacy consumers
+      if (
+        !state.panelAssignedProfile[msg.panelId] ||
+        state.panelAssignedProfile[msg.panelId] === targetProfile ||
+        targetProfile === 'virtual-desktop'
+      ) {
+        state.panelLayouts[msg.panelId] = list;
+      }
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'panel:setLayout': {
+      if (!(msg.profileId in PANEL_PROFILE_MAP)) return;
+      if (!state.panelProfileLayouts[msg.panelId]) {
+        state.panelProfileLayouts[msg.panelId] = {};
+      }
+      const cleaned = [...msg.keys]
+        .filter((k) => k.action !== 'empty')
+        .sort((a, b) => a.slot - b.slot);
+      state.panelProfileLayouts[msg.panelId][msg.profileId] = cleaned;
+      if (msg.encoderConfig) {
+        if (!state.panelEncoderConfigs[msg.panelId]) {
+          state.panelEncoderConfigs[msg.panelId] = {};
+        }
+        state.panelEncoderConfigs[msg.panelId][msg.profileId] = msg.encoderConfig;
+      }
+      if (state.panelAssignedProfile[msg.panelId] === msg.profileId || !state.panelLayouts[msg.panelId]) {
+        state.panelLayouts[msg.panelId] = cleaned;
+      }
+      const ch = state.channels.find((c) => c.id === msg.panelId);
+      const prof = getPanelProfile(msg.profileId);
+      recordSwap('channel_update', `Updated ${prof.shortName} layout for ${ch?.label || msg.panelId}`);
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'panel:setProfile': {
+      if (!(msg.profileId in PANEL_PROFILE_MAP)) return;
+      state.panelAssignedProfile[msg.panelId] = msg.profileId;
+      if (!state.panelProfileLayouts[msg.panelId]) {
+        state.panelProfileLayouts[msg.panelId] = {};
+      }
+      if (!state.panelProfileLayouts[msg.panelId][msg.profileId]) {
+        const available = state.channels.filter((c) => c.id !== msg.panelId).map((c) => c.id);
+        state.panelProfileLayouts[msg.panelId][msg.profileId] = buildDefaultLayoutForProfile(
+          msg.profileId,
+          available,
+          state.panelLayouts[msg.panelId]
+        );
+      }
+      state.panelLayouts[msg.panelId] = state.panelProfileLayouts[msg.panelId][msg.profileId]!;
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'panel:resetLayout': {
+      if (!(msg.profileId in PANEL_PROFILE_MAP)) return;
+      const available = state.channels.filter((c) => c.id !== msg.panelId).map((c) => c.id);
+      const defaults = buildDefaultLayoutForProfile(msg.profileId, available);
+      if (!state.panelProfileLayouts[msg.panelId]) {
+        state.panelProfileLayouts[msg.panelId] = {};
+      }
+      state.panelProfileLayouts[msg.panelId][msg.profileId] = defaults;
+      if (state.panelAssignedProfile[msg.panelId] === msg.profileId) {
+        state.panelLayouts[msg.panelId] = defaults;
+      }
+      const ch = state.channels.find((c) => c.id === msg.panelId);
+      const prof = getPanelProfile(msg.profileId);
+      recordSwap('channel_update', `Reset ${prof.shortName} layout on ${ch?.label || msg.panelId}`);
       broadcast({ type: 'state:delta', state });
       break;
     }
@@ -1103,6 +1283,59 @@ async function startServer() {
 
   app.get('/api/state', (_req, res) => {
     res.json(state);
+  });
+
+  // Hardware & virtual panel layout configuration API (consumed by Stream Deck, Launchpad, X-Keys, ESP32-S3, RPi GPIO)
+  app.get('/api/panel-config/:panelId', (req, res) => {
+    const panelId = req.params.panelId;
+    const ch = state.channels.find((c) => c.id === panelId);
+    if (!ch) {
+      res.status(404).json({ error: 'Panel station not found' });
+      return;
+    }
+    const activeProfileId: PanelProfileId = state.panelAssignedProfile[panelId] || 'virtual-desktop';
+    const profile = getPanelProfile(activeProfileId);
+    const connectedPeers = state.peers.filter((p) => p.channelId === panelId);
+    res.json({
+      panelId,
+      label: ch.label,
+      name: ch.name,
+      assignedProfileId: activeProfileId,
+      profile,
+      connectedPeers,
+      keys: state.panelProfileLayouts[panelId]?.[activeProfileId] || state.panelLayouts[panelId] || [],
+      encoders: state.panelEncoderConfigs[panelId]?.[activeProfileId] || {},
+      availableProfiles: Object.keys(state.panelProfileLayouts[panelId] || {}),
+    });
+  });
+
+  app.get('/api/panel-config/:panelId/:profileId', (req, res) => {
+    const { panelId, profileId } = req.params;
+    const ch = state.channels.find((c) => c.id === panelId);
+    if (!ch) {
+      res.status(404).json({ error: 'Panel station not found' });
+      return;
+    }
+    if (!(profileId in PANEL_PROFILE_MAP)) {
+      res.status(400).json({ error: 'Unknown panel profileId' });
+      return;
+    }
+    const profId = profileId as PanelProfileId;
+    const profile = getPanelProfile(profId);
+    const availableTargets = state.channels.filter((c) => c.id !== panelId).map((c) => c.id);
+    const keys =
+      state.panelProfileLayouts[panelId]?.[profId] ||
+      buildDefaultLayoutForProfile(profId, availableTargets, state.panelLayouts[panelId]);
+    res.json({
+      panelId,
+      label: ch.label,
+      name: ch.name,
+      profileId: profId,
+      profile,
+      keys,
+      encoders: state.panelEncoderConfigs[panelId]?.[profId] || {},
+      channels: state.channels.map((c) => ({ id: c.id, label: c.label, name: c.name, type: c.type, color: c.color })),
+    });
   });
 
   app.get('/api/sdp/:channelId', (req, res) => {
