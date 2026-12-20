@@ -112,6 +112,7 @@ export function VirtualPanel({
   const smartTapTimerRef = useRef<Record<string, number>>({});
   const smartLatchedBeforeDownRef = useRef<Record<string, boolean>>({});
   const smartIgnoreNextUpRef = useRef<Record<string, boolean>>({});
+  const observedActiveLatchesRef = useRef<Set<string>>(new Set());
 
   // Panel Authentication & Encryption state (Bearer token kept strictly in React memory)
   const [security, setSecurity] = useState<SecuritySettings | null>(null);
@@ -282,15 +283,42 @@ export function VirtualPanel({
     if (soundEnabled) audioEngine.playDetentClick(next);
   };
 
+  // Clear local latch state when switching stations
+  useEffect(() => {
+    setLatchedTargets(new Set());
+    observedActiveLatchesRef.current.clear();
+  }, [activePanelId]);
+
+  // Drop stale local latches once a previously active crosspoint is deactivated/cleared remotely
+  useEffect(() => {
+    if (!activePanelId || latchedTargets.size === 0) return;
+    let changed = false;
+    const next = new Set(latchedTargets);
+    for (const targetId of latchedTargets) {
+      const xp = state.crosspoints[crosspointKey(activePanelId, targetId)];
+      if (xp?.active) {
+        observedActiveLatchesRef.current.add(targetId);
+      } else if (observedActiveLatchesRef.current.has(targetId)) {
+        next.delete(targetId);
+        observedActiveLatchesRef.current.delete(targetId);
+        changed = true;
+      }
+    }
+    if (changed) setLatchedTargets(next);
+  }, [activePanelId, latchedTargets, state.crosspoints]);
+
   const handleLatchToggle = (targetId: string) => {
     if (!activePanel) return;
     const next = new Set(latchedTargets);
+    const xp = state.crosspoints[crosspointKey(activePanel.id, targetId)];
     if (next.has(targetId)) {
       next.delete(targetId);
+      observedActiveLatchesRef.current.delete(targetId);
       onSetTalk(activePanel.id, targetId, false);
     } else {
       next.add(targetId);
       onSetTalk(activePanel.id, targetId, true);
+      if (xp?.muted) flashSmartStatus(targetId, 'TX muted in Matrix');
     }
     setLatchedTargets(next);
   };
@@ -869,11 +897,31 @@ export function VirtualPanel({
               </div>
 
               <button
+                type="button"
                 disabled={!replyRecord}
-                onMouseDown={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, true)}
-                onMouseUp={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
-                onMouseLeave={() => replyRecord && isReplying && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
-                className={`flex items-center gap-2 px-5 py-3 rounded-md border font-display text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                aria-pressed={isReplying}
+                onPointerDown={(e) => {
+                  if (!replyRecord || (e.pointerType === 'mouse' && e.button !== 0)) return;
+                  e.preventDefault();
+                  try {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  } catch {
+                    // ignore capture failure
+                  }
+                  onSetTalk(activePanel.id, replyRecord.lastCallerId, true);
+                }}
+                onPointerUp={(e) => {
+                  try {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  } catch {
+                    // ignore capture failure
+                  }
+                  if (replyRecord) onSetTalk(activePanel.id, replyRecord.lastCallerId, false);
+                }}
+                onPointerCancel={() => {
+                  if (replyRecord) onSetTalk(activePanel.id, replyRecord.lastCallerId, false);
+                }}
+                className={`flex items-center gap-2 px-5 py-3 rounded-md border font-display text-xs font-semibold transition-colors whitespace-nowrap select-none touch-none cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   isReplying
                     ? 'bg-[#f43f5e] border-[#f43f5e] text-white'
                     : replyRecord
@@ -900,23 +948,34 @@ export function VirtualPanel({
               const revXp = state.crosspoints[crosspointKey(target.id, activePanel.id)];
               const incoming = getIncomingTally(target.id);
               const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
-              const isLatched = latchedTargets.has(target.id);
+              const isMutedTx = Boolean(xp?.muted);
+              const isLatched = Boolean(latchedTargets.has(target.id) && (isTalking || !observedActiveLatchesRef.current.has(target.id)));
               const isSmartHolding = smartHoldingId === target.id;
               const isSmartMomentary = smartMomentaryIds.has(target.id);
               const smartToast = smartStatusToast[target.id];
               const isListening = revXp ? !revXp.muted : k.listenActive;
               const gainDb = xp ? xp.gainDb : 0;
               const pct = Math.max(0, Math.min(100, ((gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100));
-              const signalPct = xp?.muted ? 0 : isTalking || incoming.active ? Math.max(pct, 68) : pct;
+              const signalPct = isMutedTx
+                ? isTalking
+                  ? 28
+                  : 0
+                : isTalking || incoming.active
+                ? Math.max(pct, 68)
+                : pct;
 
               return (
                 <div
                   key={`${k.slot}-${k.targetId}`}
                   className={`flex flex-col justify-between rounded-md border p-3.5 transition-colors relative overflow-hidden ${
                     isTalking && incoming.active
-                      ? 'bg-[#361113] border-[#ef4444] ring-1 ring-[#22c55e]'
+                      ? isMutedTx
+                        ? 'bg-[#2a1f0b] border-[#f59e0b] ring-1 ring-[#22c55e]'
+                        : 'bg-[#361113] border-[#ef4444] ring-1 ring-[#22c55e]'
                       : isTalking
-                      ? 'bg-[#361113] border-[#ef4444]'
+                      ? isMutedTx
+                        ? 'bg-[#2a1f0b] border-[#f59e0b]'
+                        : 'bg-[#361113] border-[#ef4444]'
                       : incoming.active
                       ? 'bg-[#0c2317] border-[#22c55e]'
                       : levelMode
@@ -928,37 +987,51 @@ export function VirtualPanel({
                   <div className="flex items-start justify-between gap-2 mb-2.5">
                     <div className="min-w-0">
                       <div className="font-mono text-sm font-semibold text-[#f8fafc] truncate flex items-center gap-1.5">
-                        <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            incoming.active
-                              ? 'bg-[#22c55e] animate-pulse'
-                              : isTalking
-                              ? 'bg-[#ef4444]'
-                              : isListening
-                              ? 'bg-[#38bdf8]'
-                              : 'bg-[#334155]'
-                          }`}
-                          title={
-                            incoming.active
-                              ? `Incoming talk from ${incoming.callers.join(', ')}`
-                              : isTalking
-                              ? 'Transmitting'
-                              : isListening
-                              ? 'Listen active'
-                              : 'Idle'
-                          }
-                        />
+                        {isTalking && (
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isMutedTx ? 'bg-[#f59e0b]' : 'bg-[#ef4444]'
+                            }`}
+                            title={isMutedTx ? 'Transmitting (muted in Crosspoint Matrix)' : 'Transmitting'}
+                          />
+                        )}
+                        {incoming.active && (
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0 bg-[#22c55e] animate-pulse"
+                            title={`Incoming talk from ${incoming.callers.join(', ')}`}
+                          />
+                        )}
+                        {!isTalking && !incoming.active && (
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              isListening ? 'bg-[#38bdf8]' : 'bg-[#334155]'
+                            }`}
+                            title={isListening ? 'Listen active' : 'Idle'}
+                          />
+                        )}
                         {k.customColor && (
                           <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: k.customColor }} />
                         )}
-                        {k.customLabel || target.label}
+                        <span className="truncate">{k.customLabel || target.label}</span>
                       </div>
-                      <div className="text-[11px] truncate flex items-center gap-1.5 mt-0.5">
-                        {incoming.active ? (
-                          <span className="font-mono text-[10px] font-semibold text-[#86efac] truncate">
+                      <div className="text-[11px] truncate flex items-center flex-wrap gap-1 mt-0.5">
+                        {isTalking && (
+                          <span
+                            className={`font-mono text-[9px] font-bold px-1.5 py-0.5 rounded uppercase leading-none ${
+                              isMutedTx
+                                ? 'bg-[#f59e0b]/25 text-[#fde047] border border-[#f59e0b]/60'
+                                : 'bg-[#ef4444] text-white'
+                            }`}
+                          >
+                            {isMutedTx ? 'TX MUTED' : 'TX'}
+                          </span>
+                        )}
+                        {incoming.active && (
+                          <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded uppercase leading-none bg-[#22c55e]/20 text-[#86efac] border border-[#22c55e]/60 animate-pulse">
                             RX {incoming.callers.join(', ')}
                           </span>
-                        ) : (
+                        )}
+                        {!isTalking && !incoming.active && (
                           <span className="text-[#94a3b8] truncate">{target.name}</span>
                         )}
                       </div>
@@ -978,7 +1051,9 @@ export function VirtualPanel({
                     <div
                       className={`h-full transition-all duration-100 ${
                         isTalking
-                          ? 'bg-[#ef4444]'
+                          ? isMutedTx
+                            ? 'bg-[#f59e0b]/70'
+                            : 'bg-[#ef4444]'
                           : incoming.active
                           ? 'bg-[#22c55e] animate-pulse'
                           : levelMode
@@ -1040,12 +1115,28 @@ export function VirtualPanel({
                       ) : k.mode === 'smart' ? (
                         <button
                           type="button"
-                          onPointerDown={() => handleSmartDown(target.id)}
-                          onPointerUp={() => handleSmartUp(k, target.id)}
-                          onPointerLeave={() => {
+                          aria-pressed={isTalking}
+                          onPointerDown={(e) => {
+                            if (e.pointerType === 'mouse' && e.button !== 0) return;
+                            try {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            } catch {
+                              // ignore capture failure
+                            }
+                            handleSmartDown(target.id);
+                          }}
+                          onPointerUp={(e) => {
+                            try {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            } catch {
+                              // ignore capture failure
+                            }
+                            handleSmartUp(k, target.id);
+                          }}
+                          onPointerCancel={() => {
                             if (smartDownAtRef.current[target.id]) handleSmartUp(k, target.id);
                           }}
-                          className={`col-span-2 relative py-2.5 px-2 rounded border text-xs font-semibold transition-colors cursor-pointer select-none overflow-hidden ${
+                          className={`col-span-2 relative py-2.5 px-2 rounded border text-xs font-semibold transition-colors cursor-pointer select-none touch-none overflow-hidden ${
                             isTalking
                               ? isSmartMomentary
                                 ? 'bg-[#ef4444] border-[#ef4444] text-white'
@@ -1071,20 +1162,43 @@ export function VirtualPanel({
                       ) : (
                         <>
                           <button
-                            onMouseDown={() => onSetTalk(activePanel.id, target.id, true)}
-                            onMouseUp={() => !isLatched && onSetTalk(activePanel.id, target.id, false)}
-                            onMouseLeave={() => isTalking && !isLatched && onSetTalk(activePanel.id, target.id, false)}
-                            onTouchStart={() => onSetTalk(activePanel.id, target.id, true)}
-                            onTouchEnd={() => !isLatched && onSetTalk(activePanel.id, target.id, false)}
-                            className={`py-2.5 rounded border text-xs font-semibold transition-colors cursor-pointer ${
+                            type="button"
+                            aria-pressed={isTalking}
+                            onPointerDown={(e) => {
+                              if (e.pointerType === 'mouse' && e.button !== 0) return;
+                              e.preventDefault();
+                              try {
+                                e.currentTarget.setPointerCapture(e.pointerId);
+                              } catch {
+                                // ignore capture failure
+                              }
+                              onSetTalk(activePanel.id, target.id, true);
+                              if (isMutedTx) flashSmartStatus(target.id, 'TX muted in Matrix');
+                            }}
+                            onPointerUp={(e) => {
+                              try {
+                                e.currentTarget.releasePointerCapture(e.pointerId);
+                              } catch {
+                                // ignore capture failure
+                              }
+                              if (!isLatched) onSetTalk(activePanel.id, target.id, false);
+                            }}
+                            onPointerCancel={() => {
+                              if (!isLatched) onSetTalk(activePanel.id, target.id, false);
+                            }}
+                            className={`py-2.5 rounded border text-xs font-semibold transition-colors select-none touch-none cursor-pointer ${
                               isTalking
-                                ? 'bg-[#ef4444] border-[#ef4444] text-white'
+                                ? isMutedTx
+                                  ? 'bg-[#f59e0b] border-[#f59e0b] text-[#0b0e11]'
+                                  : 'bg-[#ef4444] border-[#ef4444] text-white'
                                 : 'bg-[#181d24] border-[#334155] text-[#f3f6fa] hover:border-[#f59e0b]'
                             }`}
                           >
-                            Talk
+                            {isTalking ? (isMutedTx ? 'Muted TX' : 'Talking') : 'Talk'}
                           </button>
                           <button
+                            type="button"
+                            aria-pressed={isLatched}
                             onClick={() => handleLatchToggle(target.id)}
                             className={`py-2.5 rounded border text-xs font-medium transition-colors cursor-pointer ${
                               isLatched
@@ -1164,11 +1278,18 @@ export function VirtualPanel({
                 const revXp = state.crosspoints[crosspointKey(target.id, activePanel.id)];
                 const incoming = getIncomingTally(target.id);
                 const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
-                const isLatched = latchedTargets.has(target.id);
+                const isMutedTx = Boolean(xp?.muted);
+                const isLatched = Boolean(latchedTargets.has(target.id) && (isTalking || !observedActiveLatchesRef.current.has(target.id)));
                 const isListening = revXp ? !revXp.muted : k.listenActive;
                 const gainDb = xp ? xp.gainDb : 0;
                 const pct = Math.max(0, Math.min(100, ((gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100));
-                const signalPct = xp?.muted ? 0 : isTalking || incoming.active ? Math.max(pct, 68) : pct;
+                const signalPct = isMutedTx
+                  ? isTalking
+                    ? 28
+                    : 0
+                  : isTalking || incoming.active
+                  ? Math.max(pct, 68)
+                  : pct;
                 const smartToast = smartStatusToast[target.id];
 
                 return (
@@ -1176,9 +1297,13 @@ export function VirtualPanel({
                     key={k.slot}
                     className={`rounded-lg border p-3 transition-colors ${
                       isTalking && incoming.active
-                        ? 'bg-[#361113] border-[#ef4444] ring-1 ring-[#22c55e]'
+                        ? isMutedTx
+                          ? 'bg-[#2a1f0b] border-[#f59e0b] ring-1 ring-[#22c55e]'
+                          : 'bg-[#361113] border-[#ef4444] ring-1 ring-[#22c55e]'
                         : isTalking
-                        ? 'bg-[#361113] border-[#ef4444]'
+                        ? isMutedTx
+                          ? 'bg-[#2a1f0b] border-[#f59e0b]'
+                          : 'bg-[#361113] border-[#ef4444]'
                         : incoming.active
                         ? 'bg-[#0c2317] border-[#22c55e]'
                         : levelMode
@@ -1189,28 +1314,46 @@ export function VirtualPanel({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-mono text-sm font-semibold text-[#f8fafc] flex items-center gap-1.5">
-                          <span
-                            className={`w-2 h-2 rounded-full shrink-0 ${
-                              incoming.active
-                                ? 'bg-[#22c55e] animate-pulse'
-                                : isTalking
-                                ? 'bg-[#ef4444]'
-                                : isListening
-                                ? 'bg-[#38bdf8]'
-                                : 'bg-[#334155]'
-                            }`}
-                          />
+                          {isTalking && (
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isMutedTx ? 'bg-[#f59e0b]' : 'bg-[#ef4444]'
+                              }`}
+                            />
+                          )}
+                          {incoming.active && (
+                            <span className="w-2 h-2 rounded-full shrink-0 bg-[#22c55e] animate-pulse" />
+                          )}
+                          {!isTalking && !incoming.active && (
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isListening ? 'bg-[#38bdf8]' : 'bg-[#334155]'
+                              }`}
+                            />
+                          )}
                           {k.customColor && (
                             <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: k.customColor }} />
                           )}
                           <span className="truncate">{k.customLabel || target.label}</span>
                         </div>
-                        <div className="text-[11px] truncate">
-                          {incoming.active ? (
-                            <span className="font-mono text-[10px] font-semibold text-[#86efac]">
+                        <div className="text-[11px] truncate flex items-center flex-wrap gap-1 mt-0.5">
+                          {isTalking && (
+                            <span
+                              className={`font-mono text-[9px] font-bold px-1.5 py-0.5 rounded uppercase leading-none ${
+                                isMutedTx
+                                  ? 'bg-[#f59e0b]/25 text-[#fde047] border border-[#f59e0b]/60'
+                                  : 'bg-[#ef4444] text-white'
+                              }`}
+                            >
+                              {isMutedTx ? 'TX MUTED' : 'TX'}
+                            </span>
+                          )}
+                          {incoming.active && (
+                            <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded uppercase leading-none bg-[#22c55e]/20 text-[#86efac] border border-[#22c55e]/60 animate-pulse">
                               RX {incoming.callers.join(', ')}
                             </span>
-                          ) : (
+                          )}
+                          {!isTalking && !incoming.active && (
                             <span className="text-[#8e99a8]">{smartToast || target.name}</span>
                           )}
                         </div>
@@ -1222,12 +1365,28 @@ export function VirtualPanel({
                       ) : k.mode === 'smart' ? (
                         <button
                           type="button"
-                          onPointerDown={() => handleSmartDown(target.id)}
-                          onPointerUp={() => handleSmartUp(k, target.id)}
-                          onPointerLeave={() => {
+                          aria-pressed={isTalking}
+                          onPointerDown={(e) => {
+                            if (e.pointerType === 'mouse' && e.button !== 0) return;
+                            try {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            } catch {
+                              // ignore capture failure
+                            }
+                            handleSmartDown(target.id);
+                          }}
+                          onPointerUp={(e) => {
+                            try {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            } catch {
+                              // ignore capture failure
+                            }
+                            handleSmartUp(k, target.id);
+                          }}
+                          onPointerCancel={() => {
                             if (smartDownAtRef.current[target.id]) handleSmartUp(k, target.id);
                           }}
-                          className={`min-w-[104px] min-h-[44px] px-2.5 rounded-md font-semibold text-[11px] border cursor-pointer select-none shrink-0 ${
+                          className={`min-w-[104px] min-h-[44px] px-2.5 rounded-md font-semibold text-[11px] border cursor-pointer select-none touch-none shrink-0 ${
                             isTalking
                               ? smartMomentaryIds.has(target.id)
                                 ? 'bg-[#ef4444] border-[#ef4444] text-white'
@@ -1241,6 +1400,8 @@ export function VirtualPanel({
                         </button>
                       ) : k.mode === 'latch' ? (
                         <button
+                          type="button"
+                          aria-pressed={isLatched}
                           onClick={() => handleLatchToggle(target.id)}
                           className={`min-w-[92px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer shrink-0 ${
                             isLatched
@@ -1252,6 +1413,7 @@ export function VirtualPanel({
                         </button>
                       ) : k.mode === 'listen-only' ? (
                         <button
+                          type="button"
                           onClick={() => toggleListenOnKey(k, target.id)}
                           className={`min-w-[92px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer shrink-0 ${
                             isListening
@@ -1263,17 +1425,37 @@ export function VirtualPanel({
                         </button>
                       ) : (
                         <button
-                          onMouseDown={() => onSetTalk(activePanel.id, target.id, true)}
-                          onMouseUp={() => onSetTalk(activePanel.id, target.id, false)}
-                          onTouchStart={() => onSetTalk(activePanel.id, target.id, true)}
-                          onTouchEnd={() => onSetTalk(activePanel.id, target.id, false)}
-                          className={`min-w-[88px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer shrink-0 ${
+                          type="button"
+                          aria-pressed={isTalking}
+                          onPointerDown={(e) => {
+                            if (e.pointerType === 'mouse' && e.button !== 0) return;
+                            e.preventDefault();
+                            try {
+                              e.currentTarget.setPointerCapture(e.pointerId);
+                            } catch {
+                              // ignore capture failure
+                            }
+                            onSetTalk(activePanel.id, target.id, true);
+                            if (isMutedTx) flashSmartStatus(target.id, 'TX muted in Matrix');
+                          }}
+                          onPointerUp={(e) => {
+                            try {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            } catch {
+                              // ignore capture failure
+                            }
+                            onSetTalk(activePanel.id, target.id, false);
+                          }}
+                          onPointerCancel={() => onSetTalk(activePanel.id, target.id, false)}
+                          className={`min-w-[88px] min-h-[44px] rounded-md font-semibold text-xs border select-none touch-none cursor-pointer shrink-0 ${
                             isTalking
-                              ? 'bg-[#ef4444] border-[#ef4444] text-white'
+                              ? isMutedTx
+                                ? 'bg-[#f59e0b] border-[#f59e0b] text-[#0b0e11]'
+                                : 'bg-[#ef4444] border-[#ef4444] text-white'
                               : 'bg-[#181d24] border-[#334155] text-[#f3f6fa]'
                           }`}
                         >
-                          {isTalking ? 'Talking' : 'Hold Talk'}
+                          {isTalking ? (isMutedTx ? 'Muted TX' : 'Talking') : 'Hold Talk'}
                         </button>
                       )}
                     </div>
@@ -1283,7 +1465,9 @@ export function VirtualPanel({
                       <div
                         className={`h-full transition-all duration-100 ${
                           isTalking
-                            ? 'bg-[#ef4444]'
+                            ? isMutedTx
+                              ? 'bg-[#f59e0b]/70'
+                              : 'bg-[#ef4444]'
                             : incoming.active
                             ? 'bg-[#22c55e] animate-pulse'
                             : levelMode
@@ -1320,12 +1504,31 @@ export function VirtualPanel({
 
             {/* Bottom Thumb-Friendly Reply Button */}
             <button
+              type="button"
               disabled={!replyRecord}
-              onMouseDown={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, true)}
-              onMouseUp={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
-              onTouchStart={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, true)}
-              onTouchEnd={() => replyRecord && onSetTalk(activePanel.id, replyRecord.lastCallerId, false)}
-              className={`w-full min-h-[52px] rounded-lg border font-display text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 ${
+              aria-pressed={isReplying}
+              onPointerDown={(e) => {
+                if (!replyRecord || (e.pointerType === 'mouse' && e.button !== 0)) return;
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore capture failure
+                }
+                onSetTalk(activePanel.id, replyRecord.lastCallerId, true);
+              }}
+              onPointerUp={(e) => {
+                try {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                } catch {
+                  // ignore capture failure
+                }
+                if (replyRecord) onSetTalk(activePanel.id, replyRecord.lastCallerId, false);
+              }}
+              onPointerCancel={() => {
+                if (replyRecord) onSetTalk(activePanel.id, replyRecord.lastCallerId, false);
+              }}
+              className={`w-full min-h-[52px] rounded-lg border font-display text-sm font-semibold flex items-center justify-center gap-2 select-none touch-none cursor-pointer disabled:opacity-40 ${
                 isReplying
                   ? 'bg-[#f43f5e] border-[#f43f5e] text-white'
                   : 'bg-[#3b121c] border-[#f43f5e] text-[#fecdd3]'
