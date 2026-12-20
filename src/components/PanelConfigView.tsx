@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   Usb,
   Smartphone,
@@ -17,8 +17,16 @@ import {
   VolumeX,
   Wand2,
   Radar,
+  Mic,
+  Radio,
+  Sparkles,
+  GripVertical,
+  Plus,
+  Minus,
 } from 'lucide-react';
 import {
+  type HardwareAudioConfig,
+  type HardwareAudioDevicePreset,
   type IntercomChannel,
   type IntercomState,
   type MdnsDiscoveryConfig,
@@ -28,6 +36,8 @@ import {
   type PanelKeyConfig,
   type PanelKeyMode,
   type PanelProfileId,
+  HARDWARE_AUDIO_PRESETS,
+  createDefaultHardwareAudioConfig,
   crosspointKey,
   isFourWire,
   isPanelPort,
@@ -65,6 +75,7 @@ interface PanelConfigViewProps {
   ) => void;
   onSetPanelProfile: (panelId: string, profileId: PanelProfileId) => void;
   onResetPanelLayout: (panelId: string, profileId: PanelProfileId) => void;
+  onSetHardwareAudio: (panelId: string, hardwareAudio: HardwareAudioConfig, autoConfigureServer?: boolean) => void;
   onReportEndpointDetection: (info: {
     panelProfileId: PanelProfileId;
     detectedVia: PanelDetectionSource;
@@ -72,6 +83,7 @@ interface PanelConfigViewProps {
     endpointDetail: string;
   }) => void;
   detectedLocalProfile: ReturnType<typeof detectLocalBrowserPanel>;
+  authToken?: string | null;
 }
 
 const DETECTION_SOURCE_LABEL: Record<PanelDetectionSource, string> = {
@@ -87,6 +99,10 @@ function getActionShortLabel(action: PanelKeyAction, customLabel?: string): stri
   switch (action) {
     case 'level-mode':
       return 'LEVEL';
+    case 'level-up':
+      return 'LVL +';
+    case 'level-down':
+      return 'LVL -';
     case 'reply':
       return 'REPLY';
     case 'page-next':
@@ -105,6 +121,8 @@ function getActionShortLabel(action: PanelKeyAction, customLabel?: string): stri
 function getActionColor(action: PanelKeyAction): string {
   switch (action) {
     case 'level-mode':
+    case 'level-up':
+    case 'level-down':
       return '#eab308';
     case 'reply':
       return '#f43f5e';
@@ -122,6 +140,10 @@ function ActionGlyph({ action, className = 'w-3.5 h-3.5' }: { action: PanelKeyAc
   switch (action) {
     case 'level-mode':
       return <Sliders className={className} />;
+    case 'level-up':
+      return <Plus className={className} />;
+    case 'level-down':
+      return <Minus className={className} />;
     case 'reply':
       return <CornerUpLeft className={className} />;
     case 'page-next':
@@ -135,6 +157,27 @@ function ActionGlyph({ action, className = 'w-3.5 h-3.5' }: { action: PanelKeyAc
   }
 }
 
+type PanelDragPayload =
+  | { kind: 'slot'; fromSlot: number }
+  | { kind: 'channel'; targetId: string }
+  | { kind: 'action'; action: Exclude<PanelKeyAction, 'channel' | 'empty'>; defaultLabel: string };
+
+const PANEL_CONTROL_PALETTE: Array<{
+  action: Exclude<PanelKeyAction, 'channel' | 'empty'>;
+  shortLabel: string;
+  name: string;
+  hint: string;
+  color: string;
+}> = [
+  { action: 'level-mode', shortLabel: 'LEVEL', name: 'Level Mode', hint: 'Toggle per-key dB edit', color: '#eab308' },
+  { action: 'level-up', shortLabel: 'LVL +', name: 'Level +', hint: '+1.5 dB (no rotary)', color: '#eab308' },
+  { action: 'level-down', shortLabel: 'LVL -', name: 'Level -', hint: '-1.5 dB (no rotary)', color: '#eab308' },
+  { action: 'reply', shortLabel: 'REPLY', name: 'Reply', hint: 'Talk back to last caller', color: '#f43f5e' },
+  { action: 'page-prev', shortLabel: 'PG -', name: 'Page Prev', hint: 'Previous bank', color: '#38bdf8' },
+  { action: 'page-next', shortLabel: 'PG +', name: 'Page Next', hint: 'Next bank', color: '#38bdf8' },
+  { action: 'all-mute', shortLabel: 'MUTE', name: 'All Mute', hint: 'Mute / dim all keys', color: '#ef4444' },
+];
+
 export function PanelConfigView({
   state,
   activePanelId,
@@ -143,8 +186,10 @@ export function PanelConfigView({
   onSetPanelLayout,
   onSetPanelProfile,
   onResetPanelLayout,
+  onSetHardwareAudio,
   onReportEndpointDetection,
   detectedLocalProfile,
+  authToken,
 }: PanelConfigViewProps) {
   const panelStations = useMemo(
     () => state.channels.filter((c) => isPanelPort(c)),
@@ -174,10 +219,33 @@ export function PanelConfigView({
   const [mdnsStatus, setMdnsStatus] = useState<MdnsStatus | null>(null);
   const [mdnsBusy, setMdnsBusy] = useState(false);
   const [mdnsNotice, setMdnsNotice] = useState<string | null>(null);
+  const [hwAudioDraft, setHwAudioDraft] = useState<HardwareAudioConfig>(() =>
+    station?.hardwareAudio ?? createDefaultHardwareAudioConfig(station?.id || 'hw')
+  );
+  const [hwBusy, setHwBusy] = useState(false);
+  const [hwNotice, setHwNotice] = useState<string | null>(null);
+  const [draggingSlot, setDraggingSlot] = useState<number | null>(null);
+  const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
+  const [paletteDropActive, setPaletteDropActive] = useState(false);
+  const activeDragRef = useRef<PanelDragPayload | null>(null);
+
+  const authHeaders = useMemo<Record<string, string>>(() => {
+    const h: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) h.Authorization = `Bearer ${authToken}`;
+    return h;
+  }, [authToken]);
+
+  useEffect(() => {
+    if (!station) return;
+    setHwAudioDraft(station.hardwareAudio ?? createDefaultHardwareAudioConfig(station.id));
+    setHwNotice(null);
+  }, [station?.id, station?.hardwareAudio]);
 
   const loadMdnsStatus = async () => {
     try {
-      const res = await fetch('/api/mdns/config');
+      const res = await fetch('/api/mdns/config', {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
       if (res.ok) {
         setMdnsStatus((await res.json()) as MdnsStatus);
       }
@@ -192,7 +260,7 @@ export function PanelConfigView({
       void loadMdnsStatus();
     }, 8000);
     return () => clearInterval(t);
-  }, []);
+  }, [authToken]);
 
   const updateMdnsConfig = async (patch: Partial<MdnsDiscoveryConfig>) => {
     if (!mdnsStatus) return;
@@ -201,7 +269,7 @@ export function PanelConfigView({
     try {
       const res = await fetch('/api/mdns/config', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({ ...mdnsStatus.config, ...patch }),
       });
       const data = await res.json();
@@ -222,7 +290,10 @@ export function PanelConfigView({
     setMdnsBusy(true);
     setMdnsNotice(null);
     try {
-      const res = await fetch('/api/mdns/scan', { method: 'POST' });
+      const res = await fetch('/api/mdns/scan', {
+        method: 'POST',
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
       if (res.ok) {
         const data = (await res.json()) as MdnsStatus;
         setMdnsStatus(data);
@@ -243,7 +314,7 @@ export function PanelConfigView({
     try {
       const res = await fetch('/api/mdns/add-panel', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({ id: panelId }),
       });
       const data = await res.json();
@@ -255,6 +326,66 @@ export function PanelConfigView({
       }
     } finally {
       setMdnsBusy(false);
+    }
+  };
+
+  const updateHwAudio = (patch: Partial<HardwareAudioConfig>, syncLive = true) => {
+    if (!station) return;
+    const next: HardwareAudioConfig = { ...hwAudioDraft, ...patch };
+    setHwAudioDraft(next);
+    if (syncLive) {
+      onSetHardwareAudio(station.id, next, false);
+    }
+  };
+
+  const applyHwPreset = (preset: HardwareAudioDevicePreset) => {
+    const p = HARDWARE_AUDIO_PRESETS[preset];
+    updateHwAudio(
+      {
+        devicePreset: preset,
+        inputDevice: p.inputDevice,
+        outputDevice: p.outputDevice,
+        bitDepth: p.bitDepth,
+        channels: p.channels,
+      },
+      true
+    );
+    setHwNotice(`Switched ${station?.label || 'panel'} audio profile to ${p.label}.`);
+  };
+
+  const handleAutoConfigureAes67Server = async () => {
+    if (!station) return;
+    setHwBusy(true);
+    setHwNotice(null);
+    try {
+      const reportedDevices = connectedPeersForStation.flatMap((p) => p.availableAudioDevices || []);
+      const res = await fetch('/api/hardware/auto-configure', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          panelId: station.id,
+          label: station.label,
+          name: station.name,
+          profileId: selectedProfileId,
+          hardwareAudio: { ...hwAudioDraft, autoConfigureServer: true },
+          availableAudioDevices: reportedDevices.length > 0 ? reportedDevices : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setHwNotice(data.error || 'Server AES67 auto-configuration failed.');
+      } else {
+        if (data.hardwareAudio) {
+          setHwAudioDraft(data.hardwareAudio as HardwareAudioConfig);
+        }
+        setHwNotice(
+          `AES67 TX (${data.hardwareAudio?.aes67TxMulticast}:${data.hardwareAudio?.aes67TxPort}) & RX (${data.hardwareAudio?.aes67RxMulticast}:${data.hardwareAudio?.aes67RxPort}) auto-configured on server.`
+        );
+      }
+    } catch {
+      setHwNotice('Network error while auto-configuring AES67 transceiver.');
+    } finally {
+      setHwBusy(false);
     }
   };
 
@@ -322,6 +453,31 @@ export function PanelConfigView({
     return map;
   }, [state.channels]);
 
+  const assignedSlotsByChannel = useMemo(() => {
+    const map = new Map<string, number[]>();
+    for (const k of keysForProfile) {
+      if ((k.action === 'channel' || (!k.action && k.targetId)) && k.targetId) {
+        const list = map.get(k.targetId) || [];
+        list.push(k.slot + 1);
+        map.set(k.targetId, list);
+      }
+    }
+    return map;
+  }, [keysForProfile]);
+
+  const assignedSlotsByAction = useMemo(() => {
+    const map = new Map<PanelKeyAction, number[]>();
+    for (const k of keysForProfile) {
+      const act: PanelKeyAction = k.action ?? (k.targetId ? 'channel' : 'empty');
+      if (act !== 'channel' && act !== 'empty') {
+        const list = map.get(act) || [];
+        list.push(k.slot + 1);
+        map.set(act, list);
+      }
+    }
+    return map;
+  }, [keysForProfile]);
+
   const handleSelectSlot = (slot: number) => {
     setSelectedEncoderId(null);
     if (swapModeFromSlot !== null && swapModeFromSlot !== slot && station) {
@@ -336,6 +492,116 @@ export function PanelConfigView({
       return;
     }
     setSelectedSlot(slot);
+  };
+
+  const clearDragState = () => {
+    activeDragRef.current = null;
+    setDraggingSlot(null);
+    setDragOverSlot(null);
+    setPaletteDropActive(false);
+  };
+
+  const readDragPayload = (e: DragEvent): PanelDragPayload | null => {
+    try {
+      const raw = e.dataTransfer.getData('application/x-korsak-dnd') || e.dataTransfer.getData('text/plain');
+      if (raw && raw.startsWith('{')) {
+        return JSON.parse(raw) as PanelDragPayload;
+      }
+    } catch {
+      // fall through to ref fallback
+    }
+    return activeDragRef.current;
+  };
+
+  const startDrag = (e: DragEvent, payload: PanelDragPayload) => {
+    activeDragRef.current = payload;
+    const serialized = JSON.stringify(payload);
+    e.dataTransfer.setData('application/x-korsak-dnd', serialized);
+    e.dataTransfer.setData('text/plain', serialized);
+    e.dataTransfer.effectAllowed = payload.kind === 'slot' ? 'move' : 'copy';
+    if (payload.kind === 'slot') {
+      setDraggingSlot(payload.fromSlot);
+    } else {
+      setDraggingSlot(null);
+    }
+  };
+
+  const assignPayloadToSlot = (targetSlot: number, payload: PanelDragPayload) => {
+    if (!station) return;
+    setSelectedEncoderId(null);
+    setSwapModeFromSlot(null);
+    if (payload.kind === 'slot') {
+      if (payload.fromSlot === targetSlot) return;
+      const fromKey = keyBySlot.get(payload.fromSlot);
+      if (!fromKey || fromKey.action === 'empty') return;
+      const toKey = keyBySlot.get(targetSlot);
+      const nextKeys = keysForProfile.filter((k) => k.slot !== payload.fromSlot && k.slot !== targetSlot);
+      nextKeys.push({ ...fromKey, slot: targetSlot });
+      if (toKey && toKey.action !== 'empty') {
+        nextKeys.push({ ...toKey, slot: payload.fromSlot });
+      }
+      onSetPanelLayout(station.id, selectedProfileId, nextKeys, encoderConfig);
+      setSelectedSlot(targetSlot);
+      return;
+    }
+    if (payload.kind === 'channel') {
+      onSetPanelKey(
+        station.id,
+        {
+          slot: targetSlot,
+          targetId: payload.targetId,
+          mode: 'both',
+          action: 'channel',
+          listenActive: true,
+        },
+        selectedProfileId
+      );
+      setSelectedSlot(targetSlot);
+      return;
+    }
+    if (payload.kind === 'action') {
+      onSetPanelKey(
+        station.id,
+        {
+          slot: targetSlot,
+          targetId: '',
+          mode: 'momentary',
+          action: payload.action,
+          customLabel: payload.defaultLabel,
+          listenActive: false,
+        },
+        selectedProfileId
+      );
+      setSelectedSlot(targetSlot);
+    }
+  };
+
+  const handleSlotDragOver = (e: DragEvent, slot: number) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = activeDragRef.current?.kind === 'slot' ? 'move' : 'copy';
+    if (dragOverSlot !== slot) setDragOverSlot(slot);
+  };
+
+  const handleSlotDrop = (e: DragEvent, slot: number) => {
+    e.preventDefault();
+    const payload = readDragPayload(e);
+    clearDragState();
+    if (payload) {
+      assignPayloadToSlot(slot, payload);
+    }
+  };
+
+  const handlePaletteDrop = (e: DragEvent) => {
+    e.preventDefault();
+    const payload = readDragPayload(e);
+    clearDragState();
+    if (payload && payload.kind === 'slot' && station) {
+      onSetPanelKey(
+        station.id,
+        { slot: payload.fromSlot, targetId: '', mode: 'momentary', action: 'empty', listenActive: false },
+        selectedProfileId
+      );
+    }
   };
 
   const handleUpdateSelectedKey = (patch: Partial<PanelKeyConfig>) => {
@@ -459,6 +725,8 @@ export function PanelConfigView({
         panelId: station.id,
         stationLabel: station.label,
         profileId: selectedProfileId,
+        transport: station.transport,
+        hardwareAudio: profile.category === 'hardware' || station.hardwareAudio ? hwAudioDraft : undefined,
         layoutGeometry: { rows: profile.rows, cols: profile.cols, totalKeys: profile.totalKeys },
         encoders: encoderConfig,
         keys: keysForProfile,
@@ -466,7 +734,7 @@ export function PanelConfigView({
       null,
       2
     );
-  }, [station, selectedProfileId, profile, encoderConfig, keysForProfile]);
+  }, [station, selectedProfileId, profile, encoderConfig, keysForProfile, hwAudioDraft]);
 
   const handleCopyJson = async () => {
     await navigator.clipboard.writeText(exportPayload);
@@ -520,6 +788,23 @@ export function PanelConfigView({
         ? cfg?.customLabel || target?.label || cfg?.targetId.toUpperCase() || '—'
         : getActionShortLabel(action, cfg?.customLabel);
 
+    const isDragOver = dragOverSlot === slot && draggingSlot !== slot;
+    const isBeingDragged = draggingSlot === slot;
+    const slotDragProps = {
+      draggable: action !== 'empty',
+      onDragStart: (e: DragEvent<HTMLButtonElement>) => {
+        if (action === 'empty') {
+          e.preventDefault();
+          return;
+        }
+        startDrag(e, { kind: 'slot', fromSlot: slot });
+      },
+      onDragOver: (e: DragEvent<HTMLButtonElement>) => handleSlotDragOver(e, slot),
+      onDragLeave: () => setDragOverSlot((prev) => (prev === slot ? null : prev)),
+      onDrop: (e: DragEvent<HTMLButtonElement>) => handleSlotDrop(e, slot),
+      onDragEnd: clearDragState,
+    };
+
     const sublabel =
       action === 'empty'
         ? `#${slot + 1}`
@@ -535,6 +820,10 @@ export function PanelConfigView({
           : 'T/L'
         : action === 'level-mode'
         ? 'MODE'
+        : action === 'level-up'
+        ? '+1.5dB'
+        : action === 'level-down'
+        ? '-1.5dB'
         : action === 'reply'
         ? 'LAST'
         : 'SYS';
@@ -544,9 +833,14 @@ export function PanelConfigView({
         <button
           key={slot}
           type="button"
+          {...slotDragProps}
           onClick={() => handleSelectSlot(slot)}
-          className={`w-full min-h-[52px] px-3.5 py-2 rounded-lg border flex flex-col gap-1.5 text-left transition-colors cursor-pointer ${
-            isSwapSource
+          className={`w-full min-h-[52px] px-3.5 py-2 rounded-lg border flex flex-col gap-1.5 text-left transition-all cursor-pointer ${
+            isBeingDragged ? 'opacity-45' : ''
+          } ${
+            isDragOver
+              ? 'bg-[#0f2536] border-[#38bdf8] ring-2 ring-[#38bdf8]/70 text-[#f8fafc]'
+              : isSwapSource
               ? 'bg-[#3b2e07] border-[#eab308] text-[#fef08a]'
               : isSelected
               ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
@@ -601,9 +895,14 @@ export function PanelConfigView({
         <button
           key={slot}
           type="button"
+          {...slotDragProps}
           onClick={() => handleSelectSlot(slot)}
-          className={`aspect-square rounded-full border-2 flex flex-col items-center justify-center p-1 transition-colors cursor-pointer min-w-[44px] ${
-            isSwapSource
+          className={`aspect-square rounded-full border-2 flex flex-col items-center justify-center p-1 transition-all cursor-pointer min-w-[44px] ${
+            isBeingDragged ? 'opacity-45' : ''
+          } ${
+            isDragOver
+              ? 'bg-[#0f2536] border-[#38bdf8] ring-2 ring-[#38bdf8]/70 scale-105'
+              : isSwapSource
               ? 'bg-[#3b2e07] border-[#eab308]'
               : isSelected
               ? 'bg-[#2a210d] border-[#f59e0b]'
@@ -635,9 +934,14 @@ export function PanelConfigView({
         <button
           key={slot}
           type="button"
+          {...slotDragProps}
           onClick={() => handleSelectSlot(slot)}
-          className={`rounded-md border p-3 min-h-[76px] flex flex-col justify-between text-left transition-colors cursor-pointer ${
-            isSwapSource
+          className={`rounded-md border p-3 min-h-[76px] flex flex-col justify-between text-left transition-all cursor-pointer ${
+            isBeingDragged ? 'opacity-45' : ''
+          } ${
+            isDragOver
+              ? 'bg-[#0f2536] border-[#38bdf8] ring-2 ring-[#38bdf8]/70'
+              : isSwapSource
               ? 'bg-[#3b2e07] border-[#eab308]'
               : isSelected
               ? 'bg-[#2a210d] border-[#f59e0b]'
@@ -690,11 +994,14 @@ export function PanelConfigView({
       <button
         key={slot}
         type="button"
+        {...slotDragProps}
         onClick={() => handleSelectSlot(slot)}
-        className={`relative aspect-square rounded-md border-2 flex flex-col items-center justify-between p-1 transition-colors cursor-pointer select-none ${
+        className={`relative aspect-square rounded-md border-2 flex flex-col items-center justify-between p-1 transition-all cursor-pointer select-none ${
           isStudio ? 'min-w-[44px]' : 'min-w-[42px]'
-        } ${
-          isSwapSource
+        } ${isBeingDragged ? 'opacity-45' : ''} ${
+          isDragOver
+            ? 'bg-[#0f2536] border-[#38bdf8] ring-2 ring-[#38bdf8]/70 scale-105 text-[#f8fafc]'
+            : isSwapSource
             ? 'bg-[#3b2e07] border-[#eab308] text-[#fef08a]'
             : isSelected
             ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
@@ -1300,6 +1607,341 @@ export function PanelConfigView({
         </div>
       </div>
 
+      {/* SBC / Hardware Audio Device & AES67 Transceiver Configuration */}
+      {(profile.category === 'hardware' || Boolean(station.hardwareAudio)) && (
+        <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232a33] pb-3">
+            <div className="flex items-start gap-2.5">
+              <Radio className="w-4 h-4 text-[#38bdf8] mt-0.5 shrink-0" />
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+                    SBC &amp; Stream Deck Audio Device + AES67 Transceiver
+                  </h3>
+                  <span className="font-mono text-[11px] text-[#7dd3fc]">
+                    {station.transport === 'aes67' ? 'AES67 TX/RX Active' : station.transport}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#8e99a8] mt-0.5">
+                  Configure the SBC audio hardware (USB headset, I2S mic &amp; amp, USB audio interface, or internal codec) and auto-provision the AES67 transmitter &amp; receiver on the server.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onSetHardwareAudio(station.id, hwAudioDraft, false);
+                  setHwNotice(`Applied audio device config to ${station.label}.`);
+                }}
+                className="px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#38bdf8] cursor-pointer whitespace-nowrap"
+              >
+                Push to Device
+              </button>
+              <button
+                type="button"
+                disabled={hwBusy}
+                onClick={() => void handleAutoConfigureAes67Server()}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#38bdf8] text-[#0b0e11] text-xs font-semibold hover:bg-[#7dd3fc] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {hwBusy ? 'Configuring…' : 'Auto-Configure AES67 on Server'}
+              </button>
+            </div>
+          </div>
+
+          {/* Device Preset Selector */}
+          <div className="flex flex-col gap-2">
+            <div className="text-[11px] text-[#94a3b8] font-medium">Audio Device Hardware Type</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              {(Object.keys(HARDWARE_AUDIO_PRESETS) as HardwareAudioDevicePreset[]).map((presetKey) => {
+                const preset = HARDWARE_AUDIO_PRESETS[presetKey];
+                const active = hwAudioDraft.devicePreset === presetKey;
+                return (
+                  <button
+                    key={presetKey}
+                    type="button"
+                    onClick={() => applyHwPreset(presetKey)}
+                    className={`p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#0f2536] border-[#38bdf8] text-[#f8fafc]'
+                        : 'bg-[#0b0e11] border-[#262e39] text-[#cbd5e1] hover:border-[#475569]'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">{preset.shortLabel}</div>
+                    <div className="text-[10px] text-[#8e99a8] mt-0.5 line-clamp-2">{preset.description}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Live SBC Reported ALSA / PortAudio Devices */}
+          {connectedPeersForStation.some((p) => p.availableAudioDevices && p.availableAudioDevices.length > 0) && (
+            <div className="bg-[#0b0e11] border border-[#232a33] rounded-md p-3 flex flex-col gap-2">
+              <div className="flex items-center gap-2 text-[11px] text-[#7dd3fc] font-medium">
+                <Mic className="w-3.5 h-3.5" />
+                Live Audio Devices Reported by {station.label} SBC
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {connectedPeersForStation
+                  .flatMap((p) => p.availableAudioDevices || [])
+                  .map((dev) => (
+                    <div
+                      key={`${dev.id}-${dev.kind}`}
+                      className="flex items-center justify-between gap-2 bg-[#12161b] border border-[#232a33] rounded px-2.5 py-1.5 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono text-[#e6ecf2] truncate">{dev.name}</div>
+                        <div className="font-mono text-[10px] text-[#64748b] truncate">
+                          {dev.id} · {dev.driver} · {dev.kind}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {(dev.kind === 'input' || dev.kind === 'duplex') && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateHwAudio({
+                                inputDevice: dev.id,
+                                devicePreset: dev.suggestedPreset ?? hwAudioDraft.devicePreset,
+                              })
+                            }
+                            className="px-2 py-0.5 rounded bg-[#181d24] border border-[#2b333e] text-[10px] text-[#cbd5e1] hover:border-[#38bdf8] cursor-pointer"
+                          >
+                            Use Mic
+                          </button>
+                        )}
+                        {(dev.kind === 'output' || dev.kind === 'duplex') && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateHwAudio({
+                                outputDevice: dev.id,
+                                devicePreset: dev.suggestedPreset ?? hwAudioDraft.devicePreset,
+                              })
+                            }
+                            className="px-2 py-0.5 rounded bg-[#181d24] border border-[#2b333e] text-[10px] text-[#cbd5e1] hover:border-[#22c55e] cursor-pointer"
+                          >
+                            Use Out
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </div>
+          )}
+
+          {/* Device Paths & Audio Parameters */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              Capture / Mic Device
+              <input
+                type="text"
+                value={hwAudioDraft.inputDevice}
+                onChange={(e) => updateHwAudio({ inputDevice: e.target.value })}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-2.5 py-1.5 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#38bdf8]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              Playback / Speaker Device
+              <input
+                type="text"
+                value={hwAudioDraft.outputDevice}
+                onChange={(e) => updateHwAudio({ outputDevice: e.target.value })}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-2.5 py-1.5 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#38bdf8]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              Input Gain ({hwAudioDraft.inputGainDb > 0 ? '+' : ''}{hwAudioDraft.inputGainDb} dB)
+              <input
+                type="range"
+                min={-24}
+                max={24}
+                step={1}
+                value={hwAudioDraft.inputGainDb}
+                onChange={(e) => updateHwAudio({ inputGainDb: Number(e.target.value) })}
+                className="accent-[#38bdf8] mt-1.5"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              Output Gain ({hwAudioDraft.outputGainDb > 0 ? '+' : ''}{hwAudioDraft.outputGainDb} dB)
+              <input
+                type="range"
+                min={-36}
+                max={12}
+                step={1}
+                value={hwAudioDraft.outputGainDb}
+                onChange={(e) => updateHwAudio({ outputGainDb: Number(e.target.value) })}
+                className="accent-[#22c55e] mt-1.5"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              Channels / Bit Depth
+              <select
+                value={`${hwAudioDraft.channels}-${hwAudioDraft.bitDepth}`}
+                onChange={(e) => {
+                  const [ch, bd] = e.target.value.split('-').map(Number);
+                  updateHwAudio({ channels: (ch === 2 ? 2 : 1), bitDepth: (bd === 16 ? 16 : 24) });
+                }}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-2.5 py-1.5 text-xs font-mono text-[#f3f6fa]"
+              >
+                <option value="1-24">Mono · L24 / 48 kHz</option>
+                <option value="2-24">Stereo · L24 / 48 kHz</option>
+                <option value="1-16">Mono · L16 / 48 kHz</option>
+                <option value="2-16">Stereo · L16 / 48 kHz</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              AES67 Packet Time
+              <select
+                value={hwAudioDraft.aes67TxPtimeMs}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  updateHwAudio({ aes67TxPtimeMs: v === 0.125 ? 0.125 : v === 0.25 ? 0.25 : 1 });
+                }}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-2.5 py-1.5 text-xs font-mono text-[#f3f6fa]"
+              >
+                <option value="1">1.0 ms (48 samples)</option>
+                <option value="0.25">0.25 ms (12 samples)</option>
+                <option value="0.125">0.125 ms (6 samples)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              PTP Domain
+              <input
+                type="number"
+                min={0}
+                max={127}
+                value={hwAudioDraft.ptpDomain}
+                onChange={(e) => updateHwAudio({ ptpDomain: Math.max(0, Math.min(127, Number(e.target.value) || 0)) })}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-2.5 py-1.5 text-xs font-mono text-[#f3f6fa]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] text-[#94a3b8]">
+              SBC Network Interface
+              <input
+                type="text"
+                value={hwAudioDraft.networkInterface}
+                onChange={(e) => updateHwAudio({ networkInterface: e.target.value })}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-2.5 py-1.5 text-xs font-mono text-[#f3f6fa]"
+              />
+            </label>
+          </div>
+
+          {/* AES67 TX (Device -> Server) & RX (Server -> Device) */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="bg-[#0b0e11] border border-[#232a33] rounded-md p-3.5 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#f3f6fa] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hwAudioDraft.aes67TxEnabled}
+                    onChange={(e) => updateHwAudio({ aes67TxEnabled: e.target.checked })}
+                    className="accent-[#ef4444]"
+                  />
+                  AES67 Transmitter (Device → Server Mic)
+                </label>
+                <a
+                  href={`/api/sdp/${station.id}/tx`}
+                  download={`${station.id}-tx.sdp`}
+                  className="font-mono text-[10px] text-[#7dd3fc] hover:underline"
+                >
+                  TX SDP
+                </a>
+              </div>
+              <div className="grid grid-cols-[1fr_92px] gap-2">
+                <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                  TX Multicast IP
+                  <input
+                    type="text"
+                    value={hwAudioDraft.aes67TxMulticast}
+                    onChange={(e) => updateHwAudio({ aes67TxMulticast: e.target.value })}
+                    className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                  UDP Port
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={hwAudioDraft.aes67TxPort}
+                    onChange={(e) => updateHwAudio({ aes67TxPort: Number(e.target.value) || 5004 })}
+                    className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="bg-[#0b0e11] border border-[#232a33] rounded-md p-3.5 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#f3f6fa] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hwAudioDraft.aes67RxEnabled}
+                    onChange={(e) => updateHwAudio({ aes67RxEnabled: e.target.checked })}
+                    className="accent-[#22c55e]"
+                  />
+                  AES67 Receiver (Server Mix → Device Out)
+                </label>
+                <a
+                  href={`/api/sdp/${station.id}`}
+                  download={`${station.id}-rx.sdp`}
+                  className="font-mono text-[10px] text-[#7dd3fc] hover:underline"
+                >
+                  RX SDP
+                </a>
+              </div>
+              <div className="grid grid-cols-[1fr_92px_92px] gap-2">
+                <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                  RX Multicast IP
+                  <input
+                    type="text"
+                    value={hwAudioDraft.aes67RxMulticast}
+                    onChange={(e) => updateHwAudio({ aes67RxMulticast: e.target.value })}
+                    className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                  UDP Port
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    value={hwAudioDraft.aes67RxPort}
+                    onChange={(e) => updateHwAudio({ aes67RxPort: Number(e.target.value) || 5004 })}
+                    className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                  Jitter (ms)
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={hwAudioDraft.aes67RxJitterMs}
+                    onChange={(e) => updateHwAudio({ aes67RxJitterMs: Math.max(1, Math.min(50, Number(e.target.value) || 6)) })}
+                    className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          {hwNotice && (
+            <div className="text-[11px] font-mono text-[#86efac] border-t border-[#1e252e] pt-2">
+              {hwNotice}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Physical Geometry Overview + Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#94a3b8]">
         <div className="flex flex-wrap items-center gap-2">
@@ -1354,11 +1996,157 @@ export function PanelConfigView({
           <span>
             {swapModeFromSlot !== null
               ? `Swap mode: click another slot to swap with Key #${swapModeFromSlot + 1}.`
-              : 'Click any physical key or rotary encoder to edit its assignment. Changes sync live.'}
+              : 'Drag buttons between slots to move/swap, or drag any channel or level control from the palette below onto a key.'}
           </span>
           <span className="font-mono">{profile.detectionHint}</span>
         </div>
         {renderPhysicalCanvas()}
+      </div>
+
+      {/* Drag & Drop Palette: Available Channels + Level / System Control Buttons */}
+      <div
+        onDragOver={(e) => {
+          if (activeDragRef.current?.kind === 'slot') {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            setPaletteDropActive(true);
+          }
+        }}
+        onDragLeave={() => setPaletteDropActive(false)}
+        onDrop={handlePaletteDrop}
+        className={`bg-[#12161b] border rounded-lg p-4 flex flex-col gap-4 transition-colors ${
+          paletteDropActive ? 'border-[#ef4444] bg-[#2a1215]/40' : 'border-[#232a33]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232a33] pb-2.5">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+              Available Buttons Palette
+            </h3>
+            <p className="text-[11px] text-[#8e99a8] mt-0.5">
+              {draggingSlot !== null
+                ? `Drop Key #${draggingSlot + 1} onto another slot to move/swap, or drop here to unassign.`
+                : `Drag any channel or level button onto a panel key above, or click a tile to assign it to Key #${selectedSlot + 1}.`}
+            </p>
+          </div>
+          {draggingSlot !== null && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-dashed border-[#ef4444] text-xs text-[#fca5a5]">
+              <Trash2 className="w-3.5 h-3.5" />
+              Drop here to clear Key #{draggingSlot + 1}
+            </div>
+          )}
+        </div>
+
+        {/* Level & Panel Control Buttons (essential for panels without rotary encoders) */}
+        <div className="flex flex-col gap-2">
+          <div className="text-[11px] font-medium text-[#eab308]">
+            Level &amp; Panel Control Keys
+            {profile.encoders.length === 0 && (
+              <span className="text-[#8e99a8] font-normal ml-2">
+                (Recommended for {profile.shortName} — no physical rotary encoders)
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {PANEL_CONTROL_PALETTE.map((item) => {
+              const slots = assignedSlotsByAction.get(item.action);
+              return (
+                <button
+                  key={item.action}
+                  type="button"
+                  draggable
+                  onDragStart={(e) =>
+                    startDrag(e, { kind: 'action', action: item.action, defaultLabel: item.shortLabel })
+                  }
+                  onDragEnd={clearDragState}
+                  onClick={() =>
+                    assignPayloadToSlot(selectedSlot, {
+                      kind: 'action',
+                      action: item.action,
+                      defaultLabel: item.shortLabel,
+                    })
+                  }
+                  className="flex items-center gap-2 px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] hover:border-[#eab308] text-left cursor-grab active:cursor-grabbing transition-colors"
+                  title={`${item.name}: ${item.hint}`}
+                >
+                  <GripVertical className="w-3.5 h-3.5 text-[#475569] shrink-0" />
+                  <span
+                    className="w-6 h-6 rounded flex items-center justify-center shrink-0 border border-[#2b333e]"
+                    style={{ backgroundColor: `${item.color}18`, color: item.color }}
+                  >
+                    <ActionGlyph action={item.action} className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-xs font-semibold text-[#f3f6fa]">{item.shortLabel}</span>
+                      {slots && slots.length > 0 && (
+                        <span className="font-mono text-[10px] text-[#86efac]">
+                          #{slots.join(', #')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-[#8e99a8] whitespace-nowrap">{item.hint}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Available Channel Buttons grouped by Port Class */}
+        <div className="flex flex-col gap-3">
+          {[
+            { title: 'Panel Stations', items: groupedTargets.panelPorts },
+            { title: 'Partyline & Group Buses', items: groupedTargets.buses },
+            { title: '4-Wire & AES67 Ports', items: groupedTargets.fourWirePorts },
+            { title: 'IFB Outputs', items: groupedTargets.ifbs },
+            { title: 'Program Feeds', items: groupedTargets.programs },
+          ]
+            .filter((g) => g.items.length > 0)
+            .map((group) => (
+              <div key={group.title} className="flex flex-col gap-1.5">
+                <div className="text-[11px] font-medium text-[#94a3b8]">{group.title}</div>
+                <div className="flex flex-wrap gap-2">
+                  {group.items.map((ch) => {
+                    const slots = assignedSlotsByChannel.get(ch.id);
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        draggable
+                        onDragStart={(e) => startDrag(e, { kind: 'channel', targetId: ch.id })}
+                        onDragEnd={clearDragState}
+                        onClick={() => assignPayloadToSlot(selectedSlot, { kind: 'channel', targetId: ch.id })}
+                        className={`flex items-center gap-2 px-3 py-1.5 rounded-md border text-left cursor-grab active:cursor-grabbing transition-colors ${
+                          slots && slots.length > 0
+                            ? 'bg-[#101820] border-[#2f4156] hover:border-[#f59e0b]'
+                            : 'bg-[#0b0e11] border-[#262e39] hover:border-[#f59e0b]'
+                        }`}
+                        title={`Drag ${ch.label} (${ch.name}) onto any slot`}
+                      >
+                        <GripVertical className="w-3.5 h-3.5 text-[#475569] shrink-0" />
+                        <span
+                          className="w-2 h-5 rounded-sm shrink-0"
+                          style={{ backgroundColor: ch.color || '#f59e0b' }}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-xs font-semibold text-[#f3f6fa]">{ch.label}</span>
+                            {slots && slots.length > 0 && (
+                              <span className="font-mono text-[10px] text-[#7dd3fc]">
+                                #{slots.join(', #')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#8e99a8] truncate max-w-[140px]">{ch.name}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+        </div>
       </div>
 
       {/* Selected Key / Encoder Inspector + Live Export */}

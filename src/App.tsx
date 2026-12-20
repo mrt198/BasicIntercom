@@ -23,6 +23,7 @@ import {
   AlertTriangle,
   ExternalLink,
   KeyRound,
+  BarChart3,
 } from 'lucide-react';
 import type { AuthSession, UiThemeId, UserPermissions } from './types/intercom';
 import { useIntercomClient } from './hooks/useIntercomClient';
@@ -30,6 +31,7 @@ import { CrosspointMatrix } from './components/CrosspointMatrix';
 import { VirtualPanel } from './components/VirtualPanel';
 import { PanelConfigView } from './components/PanelConfigView';
 import { SourceDspView } from './components/SourceDspView';
+import { MeterbridgeView } from './components/MeterbridgeView';
 import { EngineHealthView } from './components/EngineHealthView';
 import { ChannelsView } from './components/ChannelsView';
 import { IfbConfigView } from './components/IfbConfigView';
@@ -50,6 +52,7 @@ type TabId =
   | 'panel'
   | 'panel-config'
   | 'dsp'
+  | 'meterbridge'
   | 'engine-health'
   | 'channels'
   | 'ifb'
@@ -75,6 +78,7 @@ const NAV_ITEMS: Array<{
   { id: 'panel', label: 'Virtual Panel', icon: Headphones, perm: 'panelOperate' },
   { id: 'panel-config', label: 'Panel Config', icon: SlidersHorizontal, perm: 'panelLayouts' },
   { id: 'dsp', label: 'Source DSP', icon: AudioWaveform, perm: 'dsp' },
+  { id: 'meterbridge', label: 'Meterbridge', icon: BarChart3, perm: 'channels' },
   { id: 'engine-health', label: 'Engine Health', icon: Activity, perm: 'systemOptions' },
   { id: 'channels', label: 'Channels & 4-Wire', icon: Layers, perm: 'channels' },
   { id: 'ifb', label: 'IFB Config', icon: GitBranch, perm: 'ifb' },
@@ -639,8 +643,10 @@ export default function App() {
                   onSetPanelLayout={client.setPanelLayout}
                   onSetPanelProfile={canEditPanelTypes ? client.setPanelProfile : () => {}}
                   onResetPanelLayout={client.resetPanelLayout}
+                  onSetHardwareAudio={canEditPanelTypes ? client.setHardwareAudio : () => {}}
                   onReportEndpointDetection={client.reportEndpointDetection}
                   detectedLocalProfile={client.detectedLocalProfile}
+                  authToken={authSession?.token ?? null}
                 />
               )}
 
@@ -651,6 +657,21 @@ export default function App() {
                   onSetSourceDsp={client.setSourceDsp}
                   onResetSourceDsp={client.resetSourceDsp}
                   onOpenEngineHealth={() => setActiveTab('engine-health')}
+                />
+              )}
+
+              {activeTab === 'meterbridge' && (
+                <MeterbridgeView
+                  state={client.state}
+                  activePanelId={client.activePanelId}
+                  isAdmin={authSession.user.role === 'admin'}
+                  canAdjustGain={canAddChannel}
+                  micActive={client.micActive}
+                  soloChannelId={client.soloChannelId}
+                  onSetSoloChannel={client.setSoloChannelId}
+                  liveInputDbfs={client.liveInputDbfs}
+                  setMeteringEnabled={client.setMeteringEnabled}
+                  onUpdateChannel={client.updateChannel}
                 />
               )}
 

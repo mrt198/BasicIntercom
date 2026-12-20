@@ -5,6 +5,8 @@ import {
   type CrosspointMode,
   type EngineHealthSnapshot,
   type EngineLogEntry,
+  type HardwareAudioConfig,
+  type HardwareAudioDeviceInfo,
   type IfbPriority,
   type IntercomChannel,
   type IntercomState,
@@ -47,8 +49,8 @@ function computeIncomingAudioGain(
     const effDb =
       direct.gainDb +
       (direct.isDimmed ? direct.dimDb : 0) +
-      (srcCh.outputGainDb || 0) +
-      (destCh.inputGainDb || 0);
+      (srcCh.inputGainDb || 0) +
+      (destCh.outputGainDb || 0);
     bestLinear = Math.max(bestLinear, dbToLinear(effDb));
   }
 
@@ -72,8 +74,8 @@ function computeIncomingAudioGain(
         toBus.gainDb +
         fromBus.gainDb +
         (fromBus.isDimmed ? fromBus.dimDb : 0) +
-        (srcCh.outputGainDb || 0) +
-        (destCh.inputGainDb || 0);
+        (srcCh.inputGainDb || 0) +
+        (destCh.outputGainDb || 0);
       bestLinear = Math.max(bestLinear, dbToLinear(effDb));
     }
   }
@@ -113,6 +115,7 @@ export interface IntercomClient {
   setPanelKey: (panelId: string, key: PanelKeyConfig, profileId?: PanelProfileId) => void;
   setPanelLayout: (panelId: string, profileId: PanelProfileId, keys: PanelKeyConfig[], encoderConfig?: Record<string, string>) => void;
   setPanelProfile: (panelId: string, profileId: PanelProfileId) => void;
+  setHardwareAudio: (panelId: string, hardwareAudio: HardwareAudioConfig, autoConfigureServer?: boolean) => void;
   resetPanelLayout: (panelId: string, profileId: PanelProfileId) => void;
   reportEndpointDetection: (info: {
     panelProfileId: PanelProfileId;
@@ -142,6 +145,10 @@ export interface IntercomClient {
   sendAuthToken: (token: string | null) => void;
   lastError: string | null;
   connectedAudioPeers: number;
+  soloChannelId: string | null;
+  setSoloChannelId: (channelId: string | null) => void;
+  liveInputDbfs: Record<string, number>;
+  setMeteringEnabled: (enabled: boolean) => void;
 }
 
 function getWsUrl(): string {
@@ -166,6 +173,9 @@ export function useIntercomClient(): IntercomClient {
   const [engineHealth, setEngineHealth] = useState<EngineHealthSnapshot | null>(null);
   const [overloadLog, setOverloadLog] = useState<EngineLogEntry[]>([]);
   const [debugLog, setDebugLog] = useState<EngineLogEntry[]>([]);
+  const [soloChannelId, setSoloChannelId] = useState<string | null>(null);
+  const [meteringEnabled, setMeteringEnabled] = useState(false);
+  const [liveInputDbfs, setLiveInputDbfs] = useState<Record<string, number>>({});
 
   const wsRef = useRef<WebSocket | null>(null);
   const authTokenRef = useRef<string | null>(null);
@@ -174,14 +184,26 @@ export function useIntercomClient(): IntercomClient {
   const micActiveRef = useRef(false);
   const soundEnabledRef = useRef(soundEnabled);
   const activePanelRef = useRef(activePanelId);
+  const soloChannelRef = useRef<string | null>(soloChannelId);
+  const soloProgramBedActiveRef = useRef(false);
   const detectedRef = useRef(detectedLocalProfile);
   const reconnectTimerRef = useRef<number | null>(null);
   const rtcPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const remoteAnalysersRef = useRef<
+    Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array<ArrayBuffer> }>
+  >(new Map());
   const remotePeerChannelsRef = useRef<Map<string, string>>(new Map());
+  const pendingIceCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const pendingRenegotiateRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     stateRef.current = state;
+    if (state) {
+      for (const p of state.peers) {
+        remotePeerChannelsRef.current.set(p.id, p.channelId);
+      }
+    }
   }, [state]);
 
   useEffect(() => {
@@ -204,6 +226,10 @@ export function useIntercomClient(): IntercomClient {
     activePanelRef.current = activePanelId;
   }, [activePanelId]);
 
+  useEffect(() => {
+    soloChannelRef.current = soloChannelId;
+  }, [soloChannelId]);
+
   const send = useCallback((msg: ClientMessage) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -214,6 +240,48 @@ export function useIntercomClient(): IntercomClient {
   const applyCrosspointAudioGating = useCallback(() => {
     const currentState = stateRef.current;
     const myPanelId = activePanelRef.current;
+    const soloId = soloChannelRef.current;
+    const soloCh = soloId ? currentState?.channels.find((c) => c.id === soloId) : undefined;
+
+    if (soloId && soloCh) {
+      // Admin Solo (PFL): listen only to the soloed incoming source, muting all others
+      for (const [remotePeerId, audio] of remoteAudiosRef.current.entries()) {
+        const peerEntry = currentState?.peers.find((p) => p.id === remotePeerId);
+        const srcChannelId = peerEntry?.channelId || remotePeerChannelsRef.current.get(remotePeerId);
+        if (srcChannelId === soloId && !soloCh.isMuted) {
+          audio.volume = Math.min(1, Math.max(0.01, dbToLinear(soloCh.inputGainDb || 0)));
+          if (audio.muted) audio.muted = false;
+          if (audio.paused && audio.srcObject) {
+            void audio.play().catch(() => {});
+          }
+        } else {
+          audio.muted = true;
+          audio.volume = 0;
+        }
+      }
+
+      if (soloCh.type === 'program' && !soloCh.isMuted) {
+        soloProgramBedActiveRef.current = true;
+        audioEngine.toggleProgramBed(true, -20 + (soloCh.inputGainDb || 0), false, 0);
+      } else if (soloProgramBedActiveRef.current) {
+        soloProgramBedActiveRef.current = false;
+        audioEngine.toggleProgramBed(false);
+      }
+
+      if (soloId === myPanelId && micActiveRef.current && !soloCh.isMuted) {
+        audioEngine.setSoloLocalMonitor(true, soloCh.inputGainDb || 0);
+      } else {
+        audioEngine.setSoloLocalMonitor(false);
+      }
+      return;
+    }
+
+    if (soloProgramBedActiveRef.current) {
+      soloProgramBedActiveRef.current = false;
+      audioEngine.toggleProgramBed(false);
+    }
+    audioEngine.setSoloLocalMonitor(false);
+
     for (const [remotePeerId, audio] of remoteAudiosRef.current.entries()) {
       const peerEntry = currentState?.peers.find((p) => p.id === remotePeerId);
       const srcChannelId = peerEntry?.channelId || remotePeerChannelsRef.current.get(remotePeerId);
@@ -233,10 +301,54 @@ export function useIntercomClient(): IntercomClient {
     }
   }, []);
 
-  // Re-evaluate incoming audio gating on every crosspoint/state/panel change
+  // Re-evaluate incoming audio gating on every crosspoint/state/panel/solo change
   useEffect(() => {
     applyCrosspointAudioGating();
-  }, [state, activePanelId, applyCrosspointAudioGating]);
+  }, [state, activePanelId, soloChannelId, micActive, applyCrosspointAudioGating]);
+
+  // Sample real-time Web Audio RMS dBFS for remote WebRTC peers and local mic while Meterbridge is visible
+  useEffect(() => {
+    if (!meteringEnabled) return;
+    const sampleLevels = () => {
+      const currentState = stateRef.current;
+      const next: Record<string, number> = {};
+      if (micActiveRef.current) {
+        next[activePanelRef.current] = audioEngine.getMicRmsDb();
+      }
+      for (const [remotePeerId, entry] of remoteAnalysersRef.current.entries()) {
+        const peerObj = currentState?.peers.find((p) => p.id === remotePeerId);
+        const chId = peerObj?.channelId || remotePeerChannelsRef.current.get(remotePeerId);
+        if (!chId) continue;
+        entry.analyser.getByteTimeDomainData(entry.data);
+        let sum = 0;
+        for (let i = 0; i < entry.data.length; i++) {
+          const v = (entry.data[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / entry.data.length);
+        const db = rms > 0.001 ? Math.max(-60, Math.min(0, 20 * Math.log10(rms))) : -60;
+        next[chId] = next[chId] !== undefined ? Math.max(next[chId], db) : db;
+      }
+      setLiveInputDbfs(next);
+    };
+
+    sampleLevels();
+    const timer = window.setInterval(sampleLevels, 65);
+    return () => window.clearInterval(timer);
+  }, [meteringEnabled]);
+
+  // Retry any autoplay-blocked unmuted remote audio elements on first/subsequent user interaction
+  useEffect(() => {
+    const unlockPlayback = () => {
+      applyCrosspointAudioGating();
+    };
+    window.addEventListener('pointerdown', unlockPlayback, { passive: true });
+    window.addEventListener('keydown', unlockPlayback, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockPlayback);
+      window.removeEventListener('keydown', unlockPlayback);
+    };
+  }, [applyCrosspointAudioGating]);
 
   const cleanupRemotePeer = useCallback((remotePeerId: string) => {
     const pc = rtcPeersRef.current.get(remotePeerId);
@@ -258,13 +370,29 @@ export function useIntercomClient(): IntercomClient {
       }
       remoteAudiosRef.current.delete(remotePeerId);
     }
+    const analyserEntry = remoteAnalysersRef.current.get(remotePeerId);
+    if (analyserEntry) {
+      try {
+        analyserEntry.source.disconnect();
+        analyserEntry.analyser.disconnect();
+      } catch {
+        // ignore cleanup error
+      }
+      remoteAnalysersRef.current.delete(remotePeerId);
+    }
     remotePeerChannelsRef.current.delete(remotePeerId);
+    pendingIceCandidatesRef.current.delete(remotePeerId);
+    pendingRenegotiateRef.current.delete(remotePeerId);
     setConnectedAudioPeers(remoteAudiosRef.current.size);
   }, []);
 
   const sendSdpOffer = useCallback(
     async (remotePeerId: string, pc: RTCPeerConnection) => {
-      if (pc.signalingState !== 'stable') return;
+      if (pc.signalingState !== 'stable') {
+        pendingRenegotiateRef.current.add(remotePeerId);
+        return;
+      }
+      pendingRenegotiateRef.current.delete(remotePeerId);
       const offer = await pc.createOffer({ offerToReceiveAudio: true });
       if (offer.sdp) {
         offer.sdp = offer.sdp.replace(
@@ -279,22 +407,50 @@ export function useIntercomClient(): IntercomClient {
   );
 
   const attachOrUpdateLocalAudioTrack = useCallback(
-    async (remotePeerId: string, pc: RTCPeerConnection, localStream: MediaStream | null): Promise<boolean> => {
+    async (_remotePeerId: string, pc: RTCPeerConnection, localStream: MediaStream | null): Promise<boolean> => {
       const audioTrack = localStream?.getAudioTracks()[0] || null;
-      const existingSender = pc.getSenders().find((s) => s.track?.kind === 'audio' || (!s.track && pc.getTransceivers().some((t) => t.sender === s && t.receiver.track.kind === 'audio')));
-      if (existingSender) {
-        if (existingSender.track === audioTrack) return false;
-        await existingSender.replaceTrack(audioTrack);
-        return false; // replaceTrack requires no renegotiation
+      const audioTransceiver = pc
+        .getTransceivers()
+        .find((t) => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio');
+
+      if (audioTransceiver) {
+        const currentDir = audioTransceiver.currentDirection ?? audioTransceiver.direction;
+        if (audioTransceiver.sender.track !== audioTrack) {
+          await audioTransceiver.sender.replaceTrack(audioTrack);
+        }
+        if (audioTrack) {
+          const needsDirectionRenegotiation =
+            audioTransceiver.direction !== 'sendrecv' ||
+            (currentDir !== 'sendrecv' && currentDir !== 'sendonly');
+          if (audioTransceiver.direction !== 'sendrecv') {
+            audioTransceiver.direction = 'sendrecv';
+          }
+          return needsDirectionRenegotiation;
+        }
+        return false;
       }
+
       if (audioTrack && localStream) {
         pc.addTrack(audioTrack, localStream);
-        return true; // newly added track needs SDP renegotiation
+        return true;
       }
       return false;
     },
     []
   );
+
+  const flushPendingIceCandidates = useCallback(async (remotePeerId: string, pc: RTCPeerConnection) => {
+    const queued = pendingIceCandidatesRef.current.get(remotePeerId);
+    if (!queued || queued.length === 0 || !pc.remoteDescription) return;
+    pendingIceCandidatesRef.current.delete(remotePeerId);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch {
+        // ignore stale ICE candidate
+      }
+    }
+  }, []);
 
   const ensureRtcConnection = useCallback(
     (remotePeerId: string, isOfferer: boolean) => {
@@ -327,17 +483,56 @@ export function useIntercomClient(): IntercomClient {
         }
       };
 
+      pc.onsignalingstatechange = () => {
+        if (pc?.signalingState === 'stable' && pendingRenegotiateRef.current.has(remotePeerId) && micActiveRef.current) {
+          const stream = audioEngine.getMicStream();
+          if (stream) {
+            void (async () => {
+              const needsOffer = await attachOrUpdateLocalAudioTrack(remotePeerId, pc!, stream);
+              if (needsOffer) {
+                await sendSdpOffer(remotePeerId, pc!);
+              } else {
+                pendingRenegotiateRef.current.delete(remotePeerId);
+              }
+            })();
+          }
+        }
+      };
+
       pc.ontrack = (e) => {
         let audio = remoteAudiosRef.current.get(remotePeerId);
         if (!audio) {
           audio = document.createElement('audio');
           audio.autoplay = true;
+          audio.setAttribute('playsinline', 'true');
           // Start strictly muted until live crosspoint matrix state allows this source through
           audio.muted = true;
           audio.volume = 0;
           remoteAudiosRef.current.set(remotePeerId, audio);
         }
-        audio.srcObject = e.streams[0] || new MediaStream([e.track]);
+        const stream = e.streams[0] || new MediaStream([e.track]);
+        audio.srcObject = stream;
+        if (!remoteAnalysersRef.current.has(remotePeerId)) {
+          const ctx = audioEngine.ensureContext();
+          if (ctx) {
+            try {
+              const source = ctx.createMediaStreamSource(stream);
+              const analyser = ctx.createAnalyser();
+              analyser.fftSize = 256;
+              source.connect(analyser);
+              remoteAnalysersRef.current.set(remotePeerId, {
+                analyser,
+                source,
+                data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
+              });
+            } catch {
+              // ignore analyser attach failure on unsupported stream
+            }
+          }
+        }
+        e.track.onunmute = () => {
+          applyCrosspointAudioGating();
+        };
         void audioEngine.applyOutputToElement(audio);
         applyCrosspointAudioGating();
         setConnectedAudioPeers(remoteAudiosRef.current.size);
@@ -433,6 +628,7 @@ export function useIntercomClient(): IntercomClient {
                   await pc.setLocalDescription({ type: 'rollback' });
                 }
                 await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+                await flushPendingIceCandidates(msg.fromPeerId, pc);
                 const localStream = audioEngine.getMicStream();
                 if (localStream) {
                   await attachOrUpdateLocalAudioTrack(msg.fromPeerId, pc, localStream);
@@ -443,11 +639,18 @@ export function useIntercomClient(): IntercomClient {
               } else {
                 if (pc.signalingState === 'have-local-offer') {
                   await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+                  await flushPendingIceCandidates(msg.fromPeerId, pc);
                 }
               }
               applyCrosspointAudioGating();
             } else if (payload.candidate) {
-              await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+              if (pc.remoteDescription) {
+                await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
+              } else {
+                const list = pendingIceCandidatesRef.current.get(msg.fromPeerId) || [];
+                list.push(payload.candidate);
+                pendingIceCandidatesRef.current.set(msg.fromPeerId, list);
+              }
             }
           } else if (msg.type === 'error') {
             setLastError(msg.message);
@@ -477,7 +680,7 @@ export function useIntercomClient(): IntercomClient {
       }
       audioEngine.stopMic();
     };
-  }, [applyCrosspointAudioGating, attachOrUpdateLocalAudioTrack, cleanupRemotePeer, ensureRtcConnection, send]);
+  }, [applyCrosspointAudioGating, attachOrUpdateLocalAudioTrack, cleanupRemotePeer, ensureRtcConnection, flushPendingIceCandidates, send]);
 
   // Clean up disconnected peers & connect newly joined peers while local mic is active
   useEffect(() => {
@@ -585,6 +788,7 @@ export function useIntercomClient(): IntercomClient {
       for (const remotePeerId of Array.from(rtcPeersRef.current.keys())) {
         cleanupRemotePeer(remotePeerId);
       }
+      setSoloChannelId(null);
       setState(null);
       setEngineHealth(null);
       setOverloadLog([]);
@@ -617,6 +821,8 @@ export function useIntercomClient(): IntercomClient {
     setPanelLayout: (panelId, profileId, keys, encoderConfig) =>
       send({ type: 'panel:setLayout', panelId, profileId, keys, encoderConfig }),
     setPanelProfile: (panelId, profileId) => send({ type: 'panel:setProfile', panelId, profileId }),
+    setHardwareAudio: (panelId, hardwareAudio, autoConfigureServer) =>
+      send({ type: 'panel:setHardwareAudio', panelId, hardwareAudio, autoConfigureServer }),
     resetPanelLayout: (panelId, profileId) => send({ type: 'panel:resetLayout', panelId, profileId }),
     reportEndpointDetection: (info) => {
       setDetectedLocalProfile({
@@ -664,5 +870,9 @@ export function useIntercomClient(): IntercomClient {
     sendAuthToken,
     lastError,
     connectedAudioPeers,
+    soloChannelId,
+    setSoloChannelId,
+    liveInputDbfs,
+    setMeteringEnabled,
   };
 }

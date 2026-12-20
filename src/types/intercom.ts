@@ -172,6 +172,8 @@ export type PanelProfileId =
 export type PanelKeyAction =
   | 'channel'
   | 'level-mode'
+  | 'level-up'
+  | 'level-down'
   | 'reply'
   | 'page-next'
   | 'page-prev'
@@ -183,6 +185,136 @@ export type PanelDetectionSource =
   | 'usb-hid'
   | 'usb-midi'
   | 'manual';
+
+export type HardwareAudioDevicePreset =
+  | 'usb-headset'
+  | 'i2s-mic-amp'
+  | 'usb-audio-interface'
+  | 'internal-codec'
+  | 'alsa-custom';
+
+export interface HardwareAudioDeviceInfo {
+  id: string;
+  name: string;
+  kind: 'input' | 'output' | 'duplex';
+  driver: string;
+  suggestedPreset?: HardwareAudioDevicePreset;
+}
+
+export interface HardwareAudioConfig {
+  devicePreset: HardwareAudioDevicePreset;
+  inputDevice: string;
+  outputDevice: string;
+  sampleRate: 48000;
+  bitDepth: 16 | 24;
+  channels: 1 | 2;
+  inputGainDb: number;
+  outputGainDb: number;
+  autoConfigureServer: boolean;
+  aes67TxEnabled: boolean;
+  aes67TxMulticast: string;
+  aes67TxPort: number;
+  aes67TxPtimeMs: 0.125 | 0.25 | 1;
+  aes67TxPayloadType: number;
+  aes67RxEnabled: boolean;
+  aes67RxMulticast: string;
+  aes67RxPort: number;
+  aes67RxJitterMs: number;
+  ptpDomain: number;
+  networkInterface: string;
+  lastAutoConfiguredAt?: number;
+}
+
+export const HARDWARE_AUDIO_PRESETS: Record<
+  HardwareAudioDevicePreset,
+  {
+    label: string;
+    shortLabel: string;
+    inputDevice: string;
+    outputDevice: string;
+    bitDepth: 16 | 24;
+    channels: 1 | 2;
+    description: string;
+  }
+> = {
+  'usb-headset': {
+    label: 'USB Headset (Mic + Earpiece)',
+    shortLabel: 'USB Headset',
+    inputDevice: 'plughw:CARD=Headset,DEV=0',
+    outputDevice: 'plughw:CARD=Headset,DEV=0',
+    bitDepth: 16,
+    channels: 1,
+    description: 'Class-compliant USB headset microphone and dual earpieces',
+  },
+  'i2s-mic-amp': {
+    label: 'I2S Mic & Amplifier (SBC HAT)',
+    shortLabel: 'I2S Mic & Amp',
+    inputDevice: 'plughw:CARD=sndrpigooglevoi,DEV=0',
+    outputDevice: 'plughw:CARD=MAX98357A,DEV=0',
+    bitDepth: 24,
+    channels: 1,
+    description: 'Direct I2S MEMS microphone (INMP441/SPH0645) and I2S amplifier (MAX98357A / PCM5102A)',
+  },
+  'usb-audio-interface': {
+    label: 'USB Audio Device / Interface',
+    shortLabel: 'USB Audio Device',
+    inputDevice: 'plughw:CARD=USB,DEV=0',
+    outputDevice: 'plughw:CARD=USB,DEV=0',
+    bitDepth: 24,
+    channels: 2,
+    description: 'External USB sound card, broadcast interface, or USB DAC/ADC',
+  },
+  'internal-codec': {
+    label: 'Internal Codec (Onboard SoC / 3.5mm)',
+    shortLabel: 'Internal Codec',
+    inputDevice: 'hw:0,0',
+    outputDevice: 'hw:0,0',
+    bitDepth: 24,
+    channels: 2,
+    description: 'Built-in SBC/motherboard analog audio codec or headphone/line jack',
+  },
+  'alsa-custom': {
+    label: 'Custom ALSA / PipeWire Device',
+    shortLabel: 'Custom ALSA',
+    inputDevice: 'default',
+    outputDevice: 'default',
+    bitDepth: 24,
+    channels: 1,
+    description: 'Explicit ALSA hardware string (hw:x,y / plughw:) or PipeWire node',
+  },
+};
+
+export function createDefaultHardwareAudioConfig(
+  channelId = 'hw',
+  preset: HardwareAudioDevicePreset = 'usb-headset'
+): HardwareAudioConfig {
+  const p = HARDWARE_AUDIO_PRESETS[preset];
+  const hash =
+    Math.abs(channelId.split('').reduce((acc, c) => ((acc << 5) - acc + c.charCodeAt(0)) | 0, 0)) % 220;
+  const hostOctet = 10 + hash;
+  return {
+    devicePreset: preset,
+    inputDevice: p.inputDevice,
+    outputDevice: p.outputDevice,
+    sampleRate: 48000,
+    bitDepth: p.bitDepth,
+    channels: p.channels,
+    inputGainDb: 0,
+    outputGainDb: 0,
+    autoConfigureServer: true,
+    aes67TxEnabled: true,
+    aes67TxMulticast: `239.69.10.${hostOctet}`,
+    aes67TxPort: 5004,
+    aes67TxPtimeMs: 1,
+    aes67TxPayloadType: 97,
+    aes67RxEnabled: true,
+    aes67RxMulticast: `239.69.20.${hostOctet}`,
+    aes67RxPort: 5004,
+    aes67RxJitterMs: 6,
+    ptpDomain: 0,
+    networkInterface: 'eth0',
+  };
+}
 
 export interface IntercomChannel {
   id: string;
@@ -217,6 +349,8 @@ export interface IntercomChannel {
   patchedInputPort?: number;
   aes67DaemonSourceId?: number;
   aes67DaemonSinkId?: number;
+  // Hardware SBC / Stream Deck local audio device & AES67 transceiver settings
+  hardwareAudio?: HardwareAudioConfig;
   // Opus specifics (virtual panels)
   opusBitrateKbps?: number;
   opusFrameMs?: 10 | 20 | 40;
@@ -521,11 +655,12 @@ export interface ConnectedPeer {
   name: string;
   channelId: string;
   clientType: 'desktop-panel' | 'mobile-panel' | 'streamdeck' | 'aes67-bridge';
-  transport: 'opus-webrtc' | 'ws-control';
+  transport: 'opus-webrtc' | 'ws-control' | 'aes67';
   panelProfileId?: PanelProfileId;
   detectedVia?: PanelDetectionSource;
   hardwareModel?: string;
   endpointDetail?: string;
+  availableAudioDevices?: HardwareAudioDeviceInfo[];
   connectedAt: number;
 }
 
@@ -575,6 +710,7 @@ export type ClientMessage =
       detectedVia?: PanelDetectionSource;
       hardwareModel?: string;
       endpointDetail?: string;
+      availableAudioDevices?: HardwareAudioDeviceInfo[];
     }
   | { type: 'channel:create'; channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'> }
   | { type: 'channel:update'; channelId: string; patch: Partial<IntercomChannel> }
@@ -590,6 +726,7 @@ export type ClientMessage =
   | { type: 'panel:setKey'; panelId: string; key: PanelKeyConfig; profileId?: PanelProfileId }
   | { type: 'panel:setLayout'; panelId: string; profileId: PanelProfileId; keys: PanelKeyConfig[]; encoderConfig?: Record<string, string> }
   | { type: 'panel:setProfile'; panelId: string; profileId: PanelProfileId }
+  | { type: 'panel:setHardwareAudio'; panelId: string; hardwareAudio: HardwareAudioConfig; autoConfigureServer?: boolean }
   | { type: 'panel:resetLayout'; panelId: string; profileId: PanelProfileId }
   | { type: 'auth:token'; token: string | null }
   | { type: 'audio:chime'; sourceId: string; destId: string; freqHz?: number }

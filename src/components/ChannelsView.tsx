@@ -231,7 +231,11 @@ export function ChannelsView({
                   <td className="py-2.5 px-4 font-mono font-semibold text-[#f8fafc] whitespace-nowrap">{ch.label}</td>
                   <td className="py-2.5 px-4 text-[#e6ecf2]">{ch.name}</td>
                   <td className="py-2.5 px-4 font-mono text-[11px] text-[#fde047] whitespace-nowrap">
-                    {ch.transport === 'opus-webrtc' ? `Opus ${ch.opusBitrateKbps || 32} kbps` : ch.transport}
+                    {ch.hardwareAudio
+                      ? `AES67 TX ${ch.hardwareAudio.aes67TxMulticast} / RX ${ch.hardwareAudio.aes67RxMulticast} (${ch.hardwareAudio.devicePreset})`
+                      : ch.transport === 'opus-webrtc'
+                      ? `Opus ${ch.opusBitrateKbps || 32} kbps`
+                      : ch.transport}
                   </td>
                   <td className="py-2.5 px-4 font-mono text-[11px] text-[#94a3b8] tabular-nums">
                     {(state.panelLayouts[ch.id] || []).length} assigned keys

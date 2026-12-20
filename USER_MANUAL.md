@@ -1,33 +1,36 @@
-# Korsak Intercom — Operator User Manual
+# Korsak Intercom — Operator & Commissioning Manual
 
-Welcome to **Korsak Intercom**. This manual explains how to operate every screen of the live broadcast intercom console, from daily talk/listen workflows and IFB ducking to DSP tuning, remote panel setup, and maintenance.
+Welcome to **Korsak Intercom**. This manual covers day-to-day console operation, panel commissioning, audio level balancing, role permissions, SBC audio/AES67 setup, and troubleshooting.
 
 ---
 
 ## Table of Contents
 
-1. [Getting Started & Navigation](#1-getting-started--navigation)
+1. [First Sign-In, Access Levels & Panel-Only Port](#1-first-sign-in-access-levels--panel-only-port)
 2. [Crosspoint Matrix & Level Mode](#2-crosspoint-matrix--level-mode)
-3. [Virtual Panel & Reply Button](#3-virtual-panel--reply-button)
-4. [Panel Configuration (Hardware & Virtual)](#4-panel-configuration-hardware--virtual)
-5. [Channels, Partyline, Groups & 4-Wire Ports](#5-channels-partyline-groups--4-wire-ports)
-6. [IFB Configuration & 4-Level Priority Ducking](#6-ifb-configuration--4-level-priority-ducking)
-7. [Source DSP & Automatic Echo Cancellation](#7-source-dsp--automatic-echo-cancellation)
-8. [Engine Health, Overload Log & Debug Logging](#8-engine-health-overload-log--debug-logging)
-9. [AES67, SAP & Ravenna Streams](#9-aes67-sap--ravenna-streams)
-10. [Remote Access, Passwords & QR / Email Invites](#10-remote-access-passwords--qr--email-invites)
-11. [Hardware Controllers & Codebases](#11-hardware-controllers--codebases)
-12. [System Capacity Test](#12-system-capacity-test)
-13. [General Options (Ports, Themes & Restart)](#13-general-options-ports-themes--restart)
-14. [Quick Troubleshooting](#14-quick-troubleshooting)
+3. [Virtual Panel, Smart Keys & System Audio](#3-virtual-panel-smart-keys--system-audio)
+4. [Drag-and-Drop Panel Configuration & SBC Audio / AES67](#4-drag-and-drop-panel-configuration--sbc-audio--aes67)
+5. [Audio Meterbridge & Admin Solo Balancing](#5-audio-meterbridge--admin-solo-balancing)
+6. [Source DSP & Automatic Echo Cancellation](#6-source-dsp--automatic-echo-cancellation)
+7. [Channels, 4-Wire Ports & mDNS Discovery](#7-channels-4-wire-ports--mdns-discovery)
+8. [IFB Configuration & 4-Level Priority Ducking](#8-ifb-configuration--4-level-priority-ducking)
+9. [AES67, SAP, Ravenna & Network Routing](#9-aes67-sap-ravenna--network-routing)
+10. [Saved Configurations & Blank Start](#10-saved-configurations--blank-start)
+11. [Access Control, Permission Tick Boxes & LDAP](#11-access-control-permission-tick-boxes--ldap)
+12. [Engine Health, Remote Access & System Test](#12-engine-health-remote-access--system-test)
+13. [General Options (Ports, HTTPS Certificates & Themes)](#13-general-options-ports-https-certificates--themes)
+14. [SBC Commissioning (Pi 2/3/4/5 & NanoPi NEO2) & Troubleshooting](#14-sbc-commissioning-pi-2345--nanopi-neo2--troubleshooting)
 
 ---
 
-## 1. Getting Started & Navigation
+## 1. First Sign-In, Access Levels & Panel-Only Port
 
-- The **left sidebar** gives one-click access to every console tool. At the bottom, you can monitor live **Matrix Sync**, **Graph Revision**, **Sample Clock (48 kHz)**, **Connected Panels**, and compact **Host CPU** / **1 ms Block** meters. Click the CPU/block meter at any time to jump straight to **Engine Health**.
-- The **top bar** shows your current location and a persistent **Add Channel** button so you can add stations, 4-wire ports, partylines, groups, or IFBs live without dropping audio.
-- On smaller screens, tap the menu icon in the top-left corner to open or close the navigation drawer.
+- **Mandatory Login**: On first access, every operator signs in with a username and password. Default seeded credentials (`admin` / `admin`, `config` / `config`, `user` / `user`) require choosing a new password on first login.
+- **Role Scope**:
+  - **Admin (`admin`)**: Full access across routing, channels, DSP, IFB, Meterbridge (including **Solo** auditioning), Access Control/LDAP, Configurations, and General Options.
+  - **Config (`config`)**: Can manage Panel Types & Layouts, Source DSP, IFB Config, Channels & 4-Wire, and Meterbridge gain trims, without access to Crosspoint Routing, Access Control, or System Options.
+  - **User (`user`)**: Accesses Virtual Panel operation and Panel Layout customization only.
+- **Dedicated Virtual Panel HTTPS Port (`3080`)**: End-user panels run on `https://<server-ip>:3080` (or `/?mode=panel`) separated from the configuration UI. Serving Virtual Panels over **HTTPS** ensures **Windows Chrome and Edge** allow `navigator.mediaDevices` microphone/headset capture across the LAN.
 
 ---
 
@@ -35,199 +38,133 @@ Welcome to **Korsak Intercom**. This manual explains how to operate every screen
 
 The **Crosspoint Matrix** displays every **Source (rows)** routed to every **Destination (columns)**.
 
-- **Open or adjust a route**: Click any intersection cell to toggle its mute state or adjust its gain in dB (`-60 dB` off to `+12 dB`).
-- **Level Mode**: Switch to **Level Mode** when you want to trim individual crosspoint levels smoothly with sliders instead of toggling talk/mute.
-- **Active Talks**: Live talk paths highlight in red so you can spot open mics immediately.
-- **Dim / Duck indicator**: When an IFB priority talker interrupts a program or lower-priority feed, the dimmed route clearly shows its attenuated status.
-- **Top Metrics**: Watch **Active Channels**, **Open Crosspoints**, **Active Talks**, and **Audio Dropout Samples** (always `0` during live channel adds/removes thanks to lock-free matrix swapping).
+- **Open or Adjust a Route**: Click a cell to toggle its mute state or adjust crosspoint gain (`-60 dB` off to `+12 dB`). Active crosspoint talk paths route live WebRTC Opus audio only when unmuted and open in the matrix.
+- **Level Mode**: Switch to **Level Mode** to adjust crosspoint gains directly with sliders.
+- **Active Talks & IFB Dim**: Open talk paths highlight in red; routes currently ducked by an IFB priority talker show their attenuation badge.
 
 ---
 
-## 3. Virtual Panel & Reply Button
+## 3. Virtual Panel, Smart Keys & System Audio
 
-Use **Virtual Panel** from any PC, Mac, Linux, iOS, or Android browser to join the intercom using WebRTC Opus audio.
+Use **Virtual Panel** from any PC, Mac, Linux, iOS, or Android browser over HTTPS.
 
-1. **Choose your station**: Select your assigned **Panel Port** (for example, `DIR`, `PROD`, or `SM`) at the top of the panel.
-2. **Enable microphone & audio**: Toggle the microphone button to start live browser audio, and adjust your **Opus bitrate** if working on a constrained mobile or remote network.
-3. **Talk & Listen keys**:
+1. **Select Station & Profile**: Pick your assigned **Panel Port** (e.g., `DIR`, `PROD`, `STAGE`) and switch between **Desktop** and **Mobile** layouts.
+2. **Choose PC / Mac / Linux Audio Input & Output**:
+   - **USB Headset / Mic**: Low-latency mono voice capture with optional AEC/noise suppression.
+   - **System Audio Input Device**: Capture any OS loopback source (PipeWire/PulseAudio Monitor, BlackHole, Windows Stereo Mix).
+   - **OS System Audio Capture**: Share system or application audio directly via browser screen/audio capture (`getDisplayMedia`).
+   - **Output Device (`setSinkId`)**: Send intercom return audio to a dedicated headset or speaker independently of the OS default output.
+3. **Talk Key Modes**:
    - **Momentary**: Hold to talk; release to close.
    - **Latch**: Tap once to stay talking; tap again to close.
    - **Both**: Short tap latches; press-and-hold acts as momentary.
-   - **Listen-Only**: Monitor a feed without opening a talk path.
-4. **Level Mode**: Toggle **Level Mode** on the panel to adjust incoming/outgoing crosspoint levels directly on your keys or rotary encoders.
-5. **Reply Button**: Press **Reply** to talk back immediately to the last person (or partyline/group talker) who called your station.
-6. **Customize Keys**: Click **Configure Layout** to jump straight to **Panel Config** for the current station.
+   - **Smart**: Single tap toggles **Latch**; quick double tap toggles **Listen**; hold **> 1 second** acts as **Momentary** talk (closes on release).
+   - **Listen-Only**: Mutes/unmutes incoming listen without opening talk.
+4. **Incoming Tally & On-Button Meter**: Keys illuminate with an **emerald incoming tally** showing who is currently talking to you, plus a live level bar inside the button when layout space permits.
+5. **Reply & Level Mode**: Press **Reply** to answer the last station that called you. Toggle **Level Mode** (or press **Level + / Level -**) to trim individual key levels directly from the panel.
 
 ---
 
-## 4. Panel Configuration (Hardware & Virtual)
+## 4. Drag-and-Drop Panel Configuration & SBC Audio / AES67
 
-Open **Panel Config** to customize physical and virtual button layouts.
+Open **Panel Config** to build layouts per station and hardware profile (Stream Deck Studio 1U, MK.2, XL, Launchpad Mini MK3, X-Keys XK-24, ESP32-S3, RPi GPIO, Virtual Desktop/Mobile):
 
-1. **Select a Station** (e.g., Director, Producer) and a **Hardware / Virtual Profile**:
-   - Virtual Desktop / Virtual Mobile
-   - Stream Deck Studio 1U (16×2 keys + 2 rotary encoders)
-   - Stream Deck MK.2 (5×3) / Stream Deck XL (8×4)
-   - Novation Launchpad Mini MK3 (8×8 RGB + side rails)
-   - X-Keys XK-24 (4×6)
-   - ESP32-S3 Custom Desktop / Beltpack (3×2 + OLED + EC11)
-   - Raspberry Pi Zero 2 W GPIO (4×2 arcade buttons)
-2. **Auto-Detect Endpoint**: Use the detect action to inspect your browser platform or attached WebHID/WebMIDI hardware and jump to the matching profile.
-3. **Edit Slots**: Click any key slot on the physical preview grid to assign a target channel, action (`channel`, `level-mode`, `reply`, `page-next`, `page-prev`, `all-mute`, or `empty`), key mode, custom label, or color.
-4. **Rotary Encoders**: On profiles with physical encoders (such as Stream Deck Studio 1U or ESP32-S3), assign each dial to level trim, master volume, or page cycling.
-5. **Reset**: Restore any profile back to factory defaults with one click without affecting other profiles on the same station.
+- **Drag-and-Drop Palette**: Below the key grid, drag any available **Channel** button or function button (**Level Mode**, **Level +**, **Level -**, **Reply**, **Page Prev**, **Page Next**, **All Mute**) directly onto any key slot.
+- **Move, Swap & Clear**: Drag placed buttons between slots on the panel to rearrange/swap them, or drag a button outside the panel grid to clear that slot.
+- **SBC & Stream Deck Hardware Audio & AES67 Config**: When configuring a hardware panel station, select the SBC's audio interface preset directly from the web UI (**USB Headset**, **I2S Mic & Amplifier**, **USB Audio Device**, **Internal Codec**, or **Custom ALSA**), enter or pick detected ALSA/PortAudio devices, adjust input/output gains, and configure **AES67 TX/RX multicast addresses, ports, and `ptime`** with automatic server synchronization (`/api/hardware/auto-configure`).
 
 ---
 
-## 5. Channels, Partyline, Groups & 4-Wire Ports
+## 5. Audio Meterbridge & Admin Solo Balancing
 
-Open **Channels & 4-Wire** to add, inspect, or remove ports without interrupting live audio.
+Open **Meterbridge** to inspect all audio entering and leaving the intercom engine at a glance:
 
-Korsak separates ports into three clear classes:
-
-- **Panel Ports**: Operator stations with a virtual or hardware control panel (talk/listen keys, Reply, Level Mode).
-- **4-Wire Ports**: Audio-only endpoints with no control panel (camera CCUs, RF base stations, studio speakers, telephone hybrids, program feeds, or external AES67 devices).
-- **Internal Buses**:
-  - **Partyline (Many-to-Many)**: Everyone in the bus can hear and talk to everyone else.
-  - **Group (Point-to-Many)**: One talker calls all members simultaneously.
-  - **IFB (Interruptible Foldback)**: Program/default feed interrupted by priority talkers.
-
-To add a 4-wire or panel quickly, use the quick-add controls on the **Channels & 4-Wire** page or click **Add Channel** in the top bar.
+- **Incoming Audio to Engine**: Calibrated 24-segment `-60` to `0 dBFS` meters with 1.8 s peak-hold for all Panel Ports, 4-Wire/AES67 inputs, and Program feeds (combining real-time Web Audio `AnalyserNode` voice levels and live engine signal carriers).
+- **Balancing Levels Below Incoming Sources**: Directly beneath each incoming meter are:
+  - **In Gain slider** (`-60` to `+12 dB`) + `-1 dB` / `0 dB` / `+1 dB` trim buttons for fast level balancing.
+  - **Mute** button (`M`) to silence the source entering the matrix.
+  - **Solo button (`admin` role only)**: Clicking **Solo** isolates that incoming source into your browser output while muting all other sources so the administrator can listen clearly while setting input gain levels. Click **Clear Solo** (or switch Solo to another channel) when finished.
+- **Outgoing Audio from Engine**: Shows the live summed post-matrix signal reaching every Panel return, 4-Wire/AES67 TX send, IFB output (showing `DIM` during ducking), and Partyline/Group bus, along with output trim and mute controls.
 
 ---
 
-## 6. IFB Configuration & 4-Level Priority Ducking
+## 6. Source DSP & Automatic Echo Cancellation
 
-Open **IFB Config** for a focused view of every talent/interruptible foldback channel.
+Open **Source DSP** to shape incoming audio per channel (all stages start bypassed and flat `0.0 dB` EQ):
 
-1. **Pick or create an IFB channel**: Select an existing IFB output or turn/create a channel for talent foldback.
-2. **Choose the Default Audio Feed**: Pick what the listener hears when nobody is interrupting — this can be a **program port**, **4-wire port**, **group bus**, or **partyline bus**.
-3. **Set Ducking Depth**: Choose how far the default feed dips (for example, `-18 dB`) when interrupted.
-4. **Assign Source Priority Levels (0–4)**:
-   - **0 — No Duck (Default)**: Source does not duck the IFB feed unless explicitly assigned.
-   - **1 — Priority 1 (Highest)**: Interrupts and ducks sources at levels 2, 3, and 4 (e.g., Director).
-   - **2 — Priority 2**: Ducks levels 3 and 4 (e.g., Producer).
-   - **3 — Priority 3**: Ducks level 4 (e.g., Floor Manager).
-   - **4 — Priority 4 (Lowest)**: Ducks only the default program feed.
-5. **Test Live**: Use the talk toggle controls right on the page to verify ducking behavior immediately.
+- **HPF / LPF** (`12` or `24 dB/oct`), **4-Band Parametric EQ** with live response curve, **Compressor**, **Brickwall Limiter**, and **Automatic Echo Cancellation (AEC)** (`64`/`128`/`256 ms` tail).
 
 ---
 
-## 7. Source DSP & Automatic Echo Cancellation
+## 7. Channels, 4-Wire Ports & mDNS Discovery
 
-Open **Source DSP** to shape incoming audio on any channel. Every channel starts **clean, bypassed, and flat (`0.0 dB` EQ)** so audio is untouched until you enable a stage.
+Open **Channels & 4-Wire** to add or remove Panel Ports, 4-Wire Ports, Partylines, Groups, and IFBs with zero audio dropout.
 
-1. Select a **Source Channel**.
-2. Enable only the stages you need:
-   - **HPF (High-Pass Filter)**: Cut desk rumble, HVAC hum, and plosives (`20–400 Hz`, `12` or `24 dB/oct`).
-   - **LPF (Low-Pass Filter)**: Tame high-frequency hiss or RF noise (`2–20 kHz`, `12` or `24 dB/oct`).
-   - **4-Band Parametric EQ**: Low shelf, Low-Mid, High-Mid, and High shelf with a live SVG frequency response curve.
-   - **Compressor**: Smooth loud shouts and quiet whispers (threshold, ratio, attack, release, makeup gain).
-   - **Limiter**: Catch sudden peaks with a brickwall ceiling (`-12` to `0 dB`).
-   - **Automatic Echo Cancellation (AEC)**: Enable when using an open speaker + microphone to avoid loop feedback. Choose tail length (`64`, `128`, or `256 ms`), suppression depth, and an optional reference channel.
-3. **Reset to Flat**: Click **Reset DSP** to bypass all stages and return EQ bands to `0.0 dB`.
-
-*Tip*: Active DSP stages apply live to browser microphone audio inside the **Virtual Panel**.
+- **mDNS / DNS-SD Discovery**: Korsak server advertises `_korsak-ctrl._tcp.local`, while hardware panels advertise `_korsak-panel._tcp.local`. Use **Scan Network** or enable **Auto-Add Discovered Panels** to bring hardware SBC panels online automatically without manual IP entry.
 
 ---
 
-## 8. Engine Health, Overload Log & Debug Logging
+## 8. IFB Configuration & 4-Level Priority Ducking
 
-Open **Engine Health** to make sure your machine is keeping up with real-time audio deadlines.
-
-- **Host CPU Meter**: Real OS CPU usage updated every second.
-- **Audio Block Deadline Meter**: Shows average and peak DSP processing time against the `1000 µs` (1 ms) block budget at 48 kHz:
-  - **Green (`< 700 µs`)**: On time with safe headroom.
-  - **Amber (`700–999 µs`)**: Warning — approaching deadline.
-  - **Red (`>= 1000 µs`)**: Overload — block exceeded real-time budget.
-- **History Chart**: Tracks recent CPU, block time, and spike excursions.
-- **Processing Overload Log**: Keeps a timestamped record of every warning or overload event. Click **Run DSP Stress Burst** to test overload alerting safely.
-- **Debug Logging (Optional)**: Toggle **Debug Logging** on when diagnosing routing, DSP, or hardware bridge events. Leave it off during normal broadcasts to keep logs quiet.
+Open **IFB Config** to pair a default feed (program, 4-wire, group, or partyline) with an IFB output, set ducking depth (e.g., `-18 dB`), and assign 4-level priority interrupt rules (`1` Highest to `4` Lowest, `0` = No Duck).
 
 ---
 
-## 9. AES67, SAP, Ravenna, NMOS & Network Audio Routing
+## 9. AES67, SAP, Ravenna & Network Routing
 
-Open **AES67, SAP & Ravenna** to connect Korsak to third-party AoIP consoles, Dante/AES67 interfaces, and stageboxes:
-
-- Every AES67 channel supports **SAP (RFC 2974)**, **Ravenna (mDNS/DNS-SD + HTTP/RTSP)**, and **AMWA NMOS IS-04** announcements with per-flow toggles.
-- Configure your **NMOS Registration Server** URL (and optional Query API URL), API version (`v1.3` or `v1.2`), node label, and click **Register Flows & Receivers** to publish Node, Device, Sources, Flows, Senders, and Receivers. Use **Heartbeat** and **Deregister** as needed, or inspect/download the **NMOS IS-04** JSON bundle directly.
-- Download **`.sdp` files** or **Avahi `.service` XML** files for manual Linux or third-party receiver import.
-
-Open **Network Routing** to patch incoming audio streams to any channel input:
-
-1. Click **Scan Flows** to list all discovered **SAP**, **Ravenna**, and **NMOS** flows (plus live senders from your configured NMOS Query server, when reachable).
-2. Filter by protocol (**All**, **SAP**, **Ravenna**, **NMOS**) or search by name/multicast address.
-3. Click **Import Flow / SDP** to add external streams manually by multicast IP/port or pasted SDP text.
-4. Select a flow on the left and click **Patch Input** next to any channel receiver on the right. Korsak records the patch and displays the exact **AMWA IS-05** staged connection JSON below. Click **Unpatch** to clear an input.
+- **AES67, SAP & Ravenna**: Configure multicast IP/port, `0.125 / 0.25 / 1 ms` `ptime`, PTPv2 domain, SAP (RFC 2974), Ravenna mDNS/RTSP, AMWA NMOS IS-04 registration, and `bondagit/aes67-linux-daemon` live flow sync.
+- **Network Routing**: Scan SAP, Ravenna, and NMOS flows, import external `.sdp` manifests, and patch external network senders onto channel receivers (producing staged IS-05 payloads).
 
 ---
 
-## 10. Remote Access, Passwords & QR / Email Invites
+## 10. Saved Configurations & Blank Start
 
-Open **Remote Access** to bring off-site crew members onto the intercom securely.
-
-1. **Create User Accounts**: Add a username, strong password (`8+` characters), display name, role (`operator` or `admin`), and allowed panel stations. Passwords are stored as salted `scrypt` hashes and never returned in API responses.
-2. **Require Authentication & Encryption**:
-   - Turn on **Require Username & Password** before allowing external crew access.
-   - Turn on **Require Encrypted External Links** to block plaintext HTTP sign-ins outside localhost.
-3. **Choose a Firewall Traversal Mode**:
-   - **Cloudflare Tunnel**: Zero open inbound router ports; automatic HTTPS/WSS.
-   - **Tailscale Mesh VPN**: Private encrypted overlay network with no public endpoint.
-   - **Direct TLS + coturn TURN**: Automatic Let's Encrypt HTTPS plus TCP/TLS port 443 fallback for locked-down venues.
-4. **Invite Off-Site Users**:
-   - Select their station, link expiry (`1h`, `24h`, or `7d`), optional username hint, and email.
-   - Share via **QR Code** (scan on iOS/Android), **Copy Link**, or **Send Email Invite**. Plaintext passwords are never embedded inside links or QR codes.
+Open **Configurations** to save the current matrix, channels, panel layouts, and network settings as a named snapshot, load saved configurations live, export/import `.json` backups, or click **New Blank Configuration** to clear down to a clean starting canvas.
 
 ---
 
-## 11. Hardware Controllers & Codebases
+## 11. Access Control, Permission Tick Boxes & LDAP
 
-Open **Hardware & Code** to inspect and download ready-to-run bridge scripts for low-cost hardware panels:
+Open **Access Control** (Admin only):
 
-- Stream Deck Studio 1U / MK.2 / XL (`korsak_streamdeck.py`)
-- Novation Launchpad Mini MK3 (`korsak_launchpad.py`)
-- X-Keys XK-24 / XK-60 (`korsak_xkeys.py`)
-- ESP32-S3 Custom Desktop / Beltpack (`src/main.cpp`)
-- Raspberry Pi Zero 2 W GPIO + Arcade Buttons (`korsak_gpio.py`)
-- Bitfocus Companion integration (`companion-actions.json`)
-
-See **`README.md`** for exact Linux package, udev, and `systemd` installation commands.
+- **Local Users & Custom Permissions**: Create or edit operator accounts and check/uncheck individual permissions (`Operate Virtual Panel`, `Panel Layouts`, `Panel Types`, `Source DSP`, `IFB Config`, `Channels & 4-Wire`, `Routing & Crosspoints`, `AES67`, `Configurations`, `General Options`, `Access Control`). Restrict users to specific allowed Panel Ports as needed.
+- **LDAP / LDAPS Directory Integration**: Configure LDAP server URL, Bind DN, search filters, Test Connection, and map LDAP users or groups directly to Korsak roles and permission sets.
 
 ---
 
-## 12. System Capacity Test
+## 12. Engine Health, Remote Access & System Test
 
-Open **System Test** before deploying on a new Linux box or Raspberry Pi.
-
-- Choose your matrix size and iteration count, then click **Run System Test**.
-- Korsak runs a real Float32 `48 kHz / 48-sample` DSP loop on the host CPU and reports `avg`, `p95`, `p99`, `max` block time, scheduling jitter, recommended `ptime`, **Max 4-Wire AES67 Ports**, and **Max Opus Virtual Panels** using a conservative 60% single-core ceiling.
-
----
-
-## 13. General Options (Ports, Themes & Restart)
-
-Open **General Options** to manage system-wide preferences:
-
-- **WebSocket & Control Ports**: View and configure the HTTP/control port, WebSocket port, WebSocket endpoint path, bind interface, AES67 base RTP port, SAP port (`9875`), and Ravenna RTSP port (`8080`). Click **Save Port Settings** to validate and store, or **Download .env Config** to export `korsak-runtime.env` for standalone Linux deployments. *(The hosted preview always keeps port `3000` active.)*
-- **User Interface Themes**: Switch live between:
-  - **Broadcast Slate** (default dark slate)
-  - **Obsidian Gallery** (ultra-dark matte black)
-  - **Studio Amber** (warm tungsten charcoal)
-  - **Daylight Control** (bright high-contrast light mode)
-- **Restart Intercom Engine**: Resets volatile talk tallies, restarts the telemetry loop, and cleanly asks connected panels to reconnect while preserving all channels, crosspoints, DSP chains, and panel layouts. Keep **Require confirmation before restarting** enabled during live shows.
-- **Active Security Safeguards**: Summarizes the live input validation, WebSocket rate/size limits, auth protection, and safe output escaping active on the server.
+- **Engine Health**: Monitor `1 Hz` CPU usage, `1000 µs` DSP block timing, overload events, and optional debug logging.
+- **Remote Access**: Generate expiring QR code & email invites (without embedding passwords) and download turnkey configs for Cloudflare Tunnel, Tailscale, or Caddy + coturn TURN-over-TLS.
+- **System Test**: Run live Float32 DSP capacity & jitter benchmarks before deploying on a server or SBC.
 
 ---
 
-## 14. Quick Troubleshooting
+## 13. General Options (Ports, HTTPS Certificates & Themes)
+
+- **Ports & `.env` Export**: Configure Control HTTP port (`3000`), dedicated Virtual Panel HTTPS port (`3080`), WebSocket path, bind interface, AES67 base port, SAP port (`9875`), and Ravenna RTSP port (`8080`).
+- **Virtual Panel TLS Certificate**: Download the auto-generated LAN certificate (`.crt`) or import your organization's custom PEM certificate, private key, and CA chain for warning-free HTTPS panels across Windows, macOS, iOS, and Android.
+- **Themes & Restart**: Switch between Broadcast Slate, Obsidian Gallery, Studio Amber, and Daylight Control, or trigger a graceful engine restart.
+
+---
+
+## 14. SBC Commissioning (Pi 2/3/4/5 & NanoPi NEO2) & Troubleshooting
+
+### Quick SBC Commissioning Checklist
+
+- **Raspberry Pi 2 / 3 / 3B+**: Use wired Ethernet + `1 ms` AES67 `ptime` (Ethernet shares the USB 2.0 bus), software PTP (`ptp4l -S`), USB headset or I2S HAT (3.5mm jack has no mic input), and disable onboard Wi-Fi (`dtoverlay=disable-wifi`) for low jitter.
+- **Raspberry Pi 4B**: Supports wired GbE independent of USB 3.0, `1 ms` or `0.25 ms` `ptime`, `arm_boost=1`, and USB headset/interface or I2S HAT (3.5mm jack has no mic).
+- **Raspberry Pi 5**: Supports full hardware PTPv2 (`ptp4l -H`), **has no 3.5mm analog jack** (use USB or I2S HAT), requires **`python3-lgpio`** for GPIO buttons, needs **5V/5A USB-C PD**, and if building `ravenna-alsa-lkm` kernel modules requires `kernel=kernel8.img` (`4K` pages) in `/boot/firmware/config.txt`.
+- **NanoPi NEO2 (Allwinner H5)**: Run **Armbian Bookworm `arm64` (kernel 6.x)** strictly headless with `zram` (512 MB RAM) and a **mandatory heatsink** + solid 5V/2A+ supply. Supports **dedicated RGMII Gigabit Ethernet** (`1 ms` `ptime`, `ptp4l -S`) and an **onboard analog Mic + Line-Out codec** enabled via `overlays=analog-codec` in `/boot/armbianEnv.txt` (`internal-codec` preset in Panel Config).
+
+### Troubleshooting Table
 
 | Symptom | What to Check |
 | --- | --- |
-| **No microphone audio on Virtual Panel** | Confirm browser mic permission is allowed, mic toggle is active, and you are on `https://` or `localhost`. |
-| **Feedback loop / echo on open speaker** | Enable **AEC** for that station in **Source DSP**, or switch to a closed-back USB headset. |
-| **IFB does not duck when someone talks** | Open **IFB Config**, confirm the talker's priority is `1–4` (not `0 — No Duck`), and verify the default feed is assigned. |
-| **External panel cannot sign in** | Check **Remote Access**: ensure **Require Encrypted External Links** matches your `https://` tunnel URL and the user account has the right station access. |
-| **Audio spikes / red 1 ms block meter** | Open **Engine Health**, check **Processing Overload Log**, disable unused AEC/DSP stages, or run **System Test** to verify host headroom. |
-| **Panels stuck after network hiccup** | Open **General Options** and click **Restart Intercom Engine** to cleanly reset talk tallies and reconnect clients. |
-| **Hardware controller not detected** | Verify the USB cable and Linux `udev` rules from **README.md**, or pick the profile manually in **Panel Config**. |
+| **Windows Chrome/Edge: "Media Devices API not available"** | Open the dedicated **HTTPS** Virtual Panel port (`https://<server-ip>:3080`) instead of plain `http://`, or install the server certificate from **General Options**. |
+| **Solo button disabled on Meterbridge** | Solo auditioning is restricted to the **`admin`** role. Verify you are signed in as an Admin user. |
+| **SBC AES67 TX/RX packets stutter or drop** | Switch off Wi-Fi to wired Ethernet, lock `ptime` to `1 ms` (especially Pi 2/3/NanoPi), set CPU governor to `performance`, disable EEE, and raise `net.ipv4.igmp_max_memberships=128`. |
+| **No mic audio on Pi 2/3/4/5 analog jack** | Raspberry Pi 2/3/4 have output-only 3.5mm jacks and Pi 5 has none. Select **USB Headset**, **USB Audio Device**, or **I2S Mic & Amp** in **Panel Config**. |
+| **No audio on NanoPi NEO2 onboard codec** | Add `overlays=analog-codec` to `/boot/armbianEnv.txt`, reboot, select **`internal-codec`** in **Panel Config**, and unmute `Line Out` / `Mic1 Boost` in `alsamixer`. |
+| **Pi 5 GPIO panel fails to start** | Install `sudo apt install -y python3-lgpio` so `gpiozero` talks to the RP1 GPIO controller. |
+| **Two-way WebRTC audio silent on one side** | Confirm the station's microphone toggle is active, check crosspoint cell unmuted/open in **Crosspoint Matrix**, and confirm `inputGainDb` / `outputGainDb` on **Meterbridge**. |

@@ -218,6 +218,8 @@ export function getPanelProfile(id?: string): PanelProfile {
 export const KEY_ACTION_LABELS: Record<PanelKeyAction, string> = {
   channel: 'Channel Talk / Listen',
   'level-mode': 'Level Mode Toggle',
+  'level-up': 'Level + (+1.5 dB)',
+  'level-down': 'Level - (-1.5 dB)',
   reply: 'Reply (Last Caller)',
   'page-next': 'Next Page / Bank',
   'page-prev': 'Previous Page / Bank',

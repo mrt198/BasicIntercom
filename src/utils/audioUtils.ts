@@ -53,6 +53,9 @@ class LocalAudioEngine {
   private pgmGain: GainNode | null = null;
   private pgmRunning = false;
   private micLevel = 0;
+  private micRmsDb = -60;
+  private soloMonitorGain: GainNode | null = null;
+  private soloMonitorEnabled = false;
   private rafId: number | null = null;
   private currentOutputDeviceId = '';
   private currentInputMode: SystemAudioInputMode = 'headset';
@@ -241,6 +244,9 @@ class LocalAudioEngine {
       this.processedStream = dest.stream;
 
       if (dsp) this.applyDsp(dsp);
+      if (this.soloMonitorEnabled) {
+        this.connectSoloMonitorNode();
+      }
       this.startMeterLoop();
     }
     return this.processedStream || rawStream;
@@ -379,6 +385,7 @@ class LocalAudioEngine {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.disconnectSoloMonitorNode();
     if (this.micStream) {
       this.micStream.getTracks().forEach((t) => t.stop());
       this.micStream = null;
@@ -392,6 +399,7 @@ class LocalAudioEngine {
     this.makeupGainNode = null;
     this.micAnalyser = null;
     this.micLevel = 0;
+    this.micRmsDb = -60;
     this.currentInputLabel = '';
   }
 
@@ -401,6 +409,47 @@ class LocalAudioEngine {
 
   public getMicLevel(): number {
     return this.micLevel;
+  }
+
+  public getMicRmsDb(): number {
+    return this.micRmsDb;
+  }
+
+  private connectSoloMonitorNode(gainDb = 0) {
+    if (!this.ctx || !this.limiterNode) return;
+    if (!this.soloMonitorGain) {
+      this.soloMonitorGain = this.ctx.createGain();
+      this.limiterNode.connect(this.soloMonitorGain);
+      this.soloMonitorGain.connect(this.ctx.destination);
+    }
+    const lin = Math.min(1.5, Math.max(0, dbToLinear(gainDb)));
+    this.soloMonitorGain.gain.setTargetAtTime(lin, this.ctx.currentTime, 0.02);
+  }
+
+  private disconnectSoloMonitorNode() {
+    if (this.soloMonitorGain) {
+      try {
+        this.limiterNode?.disconnect(this.soloMonitorGain);
+      } catch {
+        // already disconnected
+      }
+      try {
+        this.soloMonitorGain.disconnect();
+      } catch {
+        // ignore
+      }
+      this.soloMonitorGain = null;
+    }
+  }
+
+  public setSoloLocalMonitor(enabled: boolean, gainDb = 0) {
+    this.soloMonitorEnabled = enabled;
+    if (!enabled) {
+      this.disconnectSoloMonitorNode();
+      return;
+    }
+    this.ensureContext();
+    this.connectSoloMonitorNode(gainDb);
   }
 
   private startMeterLoop() {
@@ -414,7 +463,9 @@ class LocalAudioEngine {
         const v = (data[i] - 128) / 128;
         sum += v * v;
       }
-      this.micLevel = Math.min(1, Math.sqrt(sum / data.length) * 3.5);
+      const rms = Math.sqrt(sum / data.length);
+      this.micLevel = Math.min(1, rms * 3.5);
+      this.micRmsDb = rms > 0.001 ? Math.max(-60, Math.min(0, 20 * Math.log10(rms))) : -60;
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);

@@ -189,8 +189,26 @@ export function ControllersAndCodeView({
                       }`}
                     >
                       <Sliders className="w-3.5 h-3.5" />
-                      <span className="font-mono text-[9px] font-semibold">LEVEL</span>
+                      <span className="font-mono text-[9px] font-semibold">{keyCfg?.customLabel || 'LEVEL'}</span>
                       <span className="font-mono text-[8px] opacity-80">{deckLevelMode ? 'ON' : 'OFF'}</span>
+                    </button>
+                  );
+                }
+
+                if (action === 'level-up' || action === 'level-down') {
+                  const isUp = action === 'level-up';
+                  return (
+                    <button
+                      key={`slot-lvlstep-${idx}`}
+                      onClick={() => stepSelectedGain(isUp ? 1.5 : -1.5)}
+                      className="aspect-square rounded-lg border-2 flex flex-col items-center justify-center gap-0.5 p-1 transition-colors cursor-pointer bg-[#1c1910] border-[#ca8a04] text-[#fde047] hover:bg-[#422006]"
+                      title={`${isUp ? 'Increase' : 'Decrease'} selected crosspoint (${selectedTargetId.toUpperCase()}) by 1.5 dB`}
+                    >
+                      {isUp ? <Plus className="w-3.5 h-3.5" /> : <Minus className="w-3.5 h-3.5" />}
+                      <span className="font-mono text-[9px] font-semibold">
+                        {keyCfg?.customLabel || (isUp ? 'LVL +' : 'LVL -')}
+                      </span>
+                      <span className="font-mono text-[8px] opacity-80">{isUp ? '+1.5dB' : '-1.5dB'}</span>
                     </button>
                   );
                 }
@@ -209,7 +227,7 @@ export function ControllersAndCodeView({
                       }`}
                     >
                       <CornerUpLeft className="w-3.5 h-3.5" />
-                      <span className="font-mono text-[9px] font-semibold">REPLY</span>
+                      <span className="font-mono text-[9px] font-semibold">{keyCfg?.customLabel || 'REPLY'}</span>
                       <span className="font-mono text-[8px] truncate max-w-full">
                         {replyRec ? replyRec.lastCallerLabel : 'NONE'}
                       </span>

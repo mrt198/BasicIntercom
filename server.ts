@@ -20,6 +20,9 @@ import {
   type EngineTelemetryPoint,
   type EqBandType,
   type GeneralSettings,
+  type HardwareAudioConfig,
+  type HardwareAudioDeviceInfo,
+  type HardwareAudioDevicePreset,
   type IfbPriority,
   type IntercomChannel,
   type IntercomState,
@@ -34,7 +37,9 @@ import {
   type SourceDspConfig,
   type UiThemeId,
   type UserPermissions,
+  HARDWARE_AUDIO_PRESETS,
   buildNmosResourceBundle,
+  createDefaultHardwareAudioConfig,
   createDefaultSourceDsp,
   crosspointKey,
   deriveNmosUuid,
@@ -908,6 +913,8 @@ const VALID_KEY_MODES = new Set<PanelKeyConfig['mode']>(['momentary', 'latch', '
 const VALID_KEY_ACTIONS = new Set<NonNullable<PanelKeyConfig['action']>>([
   'channel',
   'level-mode',
+  'level-up',
+  'level-down',
   'reply',
   'page-next',
   'page-prev',
@@ -1054,6 +1061,151 @@ function sanitizePanelKey(raw: unknown): PanelKeyConfig | null {
   };
 }
 
+const VALID_HW_PRESETS = new Set<HardwareAudioDevicePreset>([
+  'usb-headset',
+  'i2s-mic-amp',
+  'usb-audio-interface',
+  'internal-codec',
+  'alsa-custom',
+]);
+
+function sanitizeAvailableAudioDevices(raw: unknown): HardwareAudioDeviceInfo[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: HardwareAudioDeviceInfo[] = [];
+  for (const item of raw.slice(0, 32)) {
+    if (!item || typeof item !== 'object') continue;
+    const d = item as Partial<HardwareAudioDeviceInfo>;
+    const name = sanitizeStr(d.name, 96);
+    if (!name) continue;
+    const id = sanitizeStr(d.id || name, 96, name);
+    const kind = d.kind === 'input' || d.kind === 'output' || d.kind === 'duplex' ? d.kind : 'duplex';
+    const driver = sanitizeStr(d.driver, 32, 'ALSA');
+    const suggestedPreset =
+      d.suggestedPreset && VALID_HW_PRESETS.has(d.suggestedPreset) ? d.suggestedPreset : undefined;
+    out.push({ id, name, kind, driver, suggestedPreset });
+  }
+  return out;
+}
+
+function sanitizeHardwareAudioConfig(raw: unknown, channelId = 'hw'): HardwareAudioConfig | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<HardwareAudioConfig>;
+  const preset: HardwareAudioDevicePreset =
+    r.devicePreset && VALID_HW_PRESETS.has(r.devicePreset) ? r.devicePreset : 'usb-headset';
+  const def = createDefaultHardwareAudioConfig(channelId, preset);
+  const presetMeta = HARDWARE_AUDIO_PRESETS[preset];
+  const ptime =
+    r.aes67TxPtimeMs === 0.125 || r.aes67TxPtimeMs === 0.25 || r.aes67TxPtimeMs === 1
+      ? r.aes67TxPtimeMs
+      : def.aes67TxPtimeMs;
+  const netIf = sanitizeStr(r.networkInterface, 24, def.networkInterface).replace(/[^a-zA-Z0-9_.:-]/g, '') || 'eth0';
+  return {
+    devicePreset: preset,
+    inputDevice: sanitizeStr(r.inputDevice, 120, presetMeta.inputDevice) || presetMeta.inputDevice,
+    outputDevice: sanitizeStr(r.outputDevice, 120, presetMeta.outputDevice) || presetMeta.outputDevice,
+    sampleRate: 48000,
+    bitDepth: r.bitDepth === 16 ? 16 : 24,
+    channels: r.channels === 2 ? 2 : 1,
+    inputGainDb: clampGain(clampNum(r.inputGainDb, -24, 24, 0)),
+    outputGainDb: clampGain(clampNum(r.outputGainDb, -48, 12, 0)),
+    autoConfigureServer: r.autoConfigureServer !== false,
+    aes67TxEnabled: r.aes67TxEnabled !== false,
+    aes67TxMulticast: sanitizeMulticastIp(r.aes67TxMulticast) || def.aes67TxMulticast,
+    aes67TxPort: Math.round(clampNum(r.aes67TxPort, 1024, 65535, def.aes67TxPort)),
+    aes67TxPtimeMs: ptime,
+    aes67TxPayloadType: Math.round(clampNum(r.aes67TxPayloadType, 96, 127, 97)),
+    aes67RxEnabled: r.aes67RxEnabled !== false,
+    aes67RxMulticast: sanitizeMulticastIp(r.aes67RxMulticast) || def.aes67RxMulticast,
+    aes67RxPort: Math.round(clampNum(r.aes67RxPort, 1024, 65535, def.aes67RxPort)),
+    aes67RxJitterMs: Math.round(clampNum(r.aes67RxJitterMs, 2, 40, def.aes67RxJitterMs)),
+    ptpDomain: Math.round(clampNum(r.ptpDomain, 0, 127, 0)),
+    networkInterface: netIf,
+    lastAutoConfiguredAt:
+      typeof r.lastAutoConfiguredAt === 'number' && Number.isFinite(r.lastAutoConfiguredAt)
+        ? r.lastAutoConfiguredAt
+        : undefined,
+  };
+}
+
+function findFreeHardwareAes67HostOctet(channelId: string): number {
+  const used = new Set<number>();
+  for (const c of state.channels) {
+    if (c.id === channelId) continue;
+    for (const ip of [c.aes67Multicast, c.patchedInputMulticast, c.hardwareAudio?.aes67TxMulticast, c.hardwareAudio?.aes67RxMulticast]) {
+      if (!ip) continue;
+      const parts = ip.split('.');
+      if (parts.length === 4 && (parts[2] === '10' || parts[2] === '20')) {
+        used.add(Number(parts[3]));
+      }
+    }
+  }
+  const hash = Math.abs(channelId.split('').reduce((acc, ch) => ((acc << 5) - acc + ch.charCodeAt(0)) | 0, 0)) % 220;
+  let candidate = 10 + hash;
+  for (let i = 0; i < 230; i++) {
+    const octet = 10 + ((candidate - 10 + i) % 230);
+    if (!used.has(octet)) return octet;
+  }
+  return candidate;
+}
+
+function applyHardwareAudioAndAutoConfigure(
+  ch: IntercomChannel,
+  nextCfg: HardwareAudioConfig,
+  autoConfigureServer: boolean
+): HardwareAudioConfig {
+  const cfg: HardwareAudioConfig = { ...nextCfg };
+  if (autoConfigureServer) {
+    const octet = findFreeHardwareAes67HostOctet(ch.id);
+    if (!cfg.aes67TxMulticast || !VALID_MULTICAST_RE.test(cfg.aes67TxMulticast)) {
+      cfg.aes67TxMulticast = `239.69.10.${octet}`;
+    }
+    if (!cfg.aes67RxMulticast || !VALID_MULTICAST_RE.test(cfg.aes67RxMulticast) || cfg.aes67RxMulticast === cfg.aes67TxMulticast) {
+      cfg.aes67RxMulticast = `239.69.20.${octet}`;
+    }
+    cfg.lastAutoConfiguredAt = Date.now();
+    cfg.autoConfigureServer = true;
+
+    if (cfg.aes67TxEnabled || cfg.aes67RxEnabled) {
+      ch.transport = 'aes67';
+      ch.aes67Multicast = cfg.aes67RxMulticast;
+      ch.aes67Port = cfg.aes67RxPort;
+      ch.aes67PtimeMs = cfg.aes67TxPtimeMs;
+      ch.aes67Channels = cfg.channels;
+      ch.ptpDomain = cfg.ptpDomain;
+      ch.sapEnabled = true;
+      ch.sapIntervalSec = ch.sapIntervalSec ?? 30;
+      ch.ravennaEnabled = true;
+      ch.ravennaRtspPort = ch.ravennaRtspPort ?? generalSettings.ravennaRtspPort;
+      ch.nmosEnabled = true;
+      if (cfg.aes67TxEnabled) {
+        ch.patchedInputFlowId = `hw-tx:${ch.id}`;
+        ch.patchedInputLabel = `${ch.label} SBC TX`;
+        ch.patchedInputProtocol = 'sap';
+        ch.patchedInputMulticast = cfg.aes67TxMulticast;
+        ch.patchedInputPort = cfg.aes67TxPort;
+      }
+    }
+  }
+  ch.hardwareAudio = cfg;
+  ch.inputGainDb = clampGain(cfg.inputGainDb);
+  ch.outputGainDb = clampGain(cfg.outputGainDb);
+  return cfg;
+}
+
+function generateHardwareTxSdp(ch: IntercomChannel, hw: HardwareAudioConfig, hostIp = '10.20.0.10'): string {
+  const virtualTx: IntercomChannel = {
+    ...ch,
+    label: `${ch.label}-TX`,
+    name: `${ch.name} SBC Transmitter`,
+    aes67Multicast: hw.aes67TxMulticast,
+    aes67Port: hw.aes67TxPort,
+    aes67PtimeMs: hw.aes67TxPtimeMs,
+    aes67Channels: hw.channels,
+    ptpDomain: hw.ptpDomain,
+  };
+  return generateSdp(virtualTx).replace(/o=- (\d+) (\d+) IN IP4 [^\r\n]+/, `o=- $1 $2 IN IP4 ${hostIp}`);
+}
+
 function sanitizeChannelPatch(raw: unknown): Partial<IntercomChannel> {
   if (!raw || typeof raw !== 'object') return {};
   const p = raw as Record<string, unknown>;
@@ -1098,6 +1250,10 @@ function sanitizeChannelPatch(raw: unknown): Partial<IntercomChannel> {
   if (p.dsp !== undefined) {
     const dsp = sanitizeDspConfig(p.dsp);
     if (dsp) out.dsp = dsp;
+  }
+  if (p.hardwareAudio !== undefined) {
+    const hw = sanitizeHardwareAudioConfig(p.hardwareAudio);
+    if (hw) out.hardwareAudio = hw;
   }
   return out;
 }
@@ -1330,12 +1486,14 @@ function requiredPermissionForWs(msgType: ClientMessage['type']): keyof UserPerm
       return 'routing';
     case 'crosspoint:talk':
       return 'panelOperate';
+    case 'panel:setProfile':
+      return 'panelTypes';
+    case 'panel:setHardwareAudio':
+      return 'panelTypes';
     case 'panel:setKey':
     case 'panel:setLayout':
     case 'panel:resetLayout':
       return 'panelLayouts';
-    case 'panel:setProfile':
-      return 'panelTypes';
     case 'engine:setDebug':
     case 'engine:clearLogs':
       return 'systemOptions';
@@ -1423,6 +1581,7 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           detectedVia: msg.detectedVia ?? 'peer-report',
           hardwareModel: sanitizeStr(msg.hardwareModel, 48, getPanelProfile(inferredProfile).shortName),
           endpointDetail: msg.endpointDetail ? sanitizeStr(msg.endpointDetail, 120) : undefined,
+          availableAudioDevices: sanitizeAvailableAudioDevices(msg.availableAudioDevices),
           connectedAt: Date.now(),
         };
         syncPeersList();
@@ -1935,6 +2094,37 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         );
       }
       state.panelLayouts[msg.panelId] = state.panelProfileLayouts[msg.panelId][msg.profileId]!;
+      const prof = getPanelProfile(msg.profileId);
+      const ch = state.channels.find((c) => c.id === msg.panelId);
+      if (ch && prof.category === 'hardware' && !ch.hardwareAudio) {
+        const defHw = createDefaultHardwareAudioConfig(ch.id, msg.profileId === 'esp32-s3' ? 'i2s-mic-amp' : 'usb-headset');
+        applyHardwareAudioAndAutoConfigure(ch, defHw, true);
+      }
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'panel:setHardwareAudio': {
+      if (!isValidId(msg.panelId)) return;
+      const ch = state.channels.find((c) => c.id === msg.panelId);
+      if (!ch) return;
+      const safeHw = sanitizeHardwareAudioConfig(msg.hardwareAudio, ch.id);
+      if (!safeHw) return;
+      const applied = applyHardwareAudioAndAutoConfigure(
+        ch,
+        safeHw,
+        msg.autoConfigureServer !== undefined ? Boolean(msg.autoConfigureServer) : safeHw.autoConfigureServer
+      );
+      recomputeDerivedState();
+      recordSwap(
+        'channel_update',
+        `Updated ${ch.label} hardware audio (${HARDWARE_AUDIO_PRESETS[applied.devicePreset].shortLabel}, AES67 TX ${applied.aes67TxMulticast}:${applied.aes67TxPort})`
+      );
+      pushEngineLog(
+        'info',
+        'hardware-audio',
+        `${ch.label} audio set to ${HARDWARE_AUDIO_PRESETS[applied.devicePreset].shortLabel} (IN=${applied.inputDevice}, OUT=${applied.outputDevice}, TX=${applied.aes67TxMulticast}:${applied.aes67TxPort}, RX=${applied.aes67RxMulticast}:${applied.aes67RxPort})`
+      );
       broadcast({ type: 'state:delta', state });
       break;
     }
@@ -2332,6 +2522,7 @@ async function startServer() {
         activeTalkerCount: 0,
         isTransmitting: c.type === 'program' && !c.isMuted,
         dsp: sanitizeDspConfig(c.dsp) ?? createDefaultSourceDsp(),
+        hardwareAudio: c.hardwareAudio ? sanitizeHardwareAudioConfig(c.hardwareAudio, c.id) ?? undefined : undefined,
       })),
       crosspoints: safeCrosspoints,
       panelLayouts: data.panelLayouts && typeof data.panelLayouts === 'object' ? data.panelLayouts : {},
@@ -2820,13 +3011,18 @@ async function startServer() {
     const activeProfileId: PanelProfileId = state.panelAssignedProfile[panelId] || 'virtual-desktop';
     const profile = getPanelProfile(activeProfileId);
     const connectedPeers = state.peers.filter((p) => p.channelId === panelId);
+    const hwAudio = ch.hardwareAudio || null;
     res.json({
       panelId,
       label: ch.label,
       name: ch.name,
+      transport: ch.transport,
       assignedProfileId: activeProfileId,
       profile,
       connectedPeers,
+      hardwareAudio: hwAudio,
+      aes67TxSdp: hwAudio ? generateHardwareTxSdp(ch, hwAudio, detectPrimaryIpv4()) : null,
+      aes67RxSdp: ch.transport === 'aes67' || ch.aes67Multicast ? generateSdp(ch) : null,
       keys: state.panelProfileLayouts[panelId]?.[activeProfileId] || state.panelLayouts[panelId] || [],
       encoders: state.panelEncoderConfigs[panelId]?.[activeProfileId] || {},
       availableProfiles: Object.keys(state.panelProfileLayouts[panelId] || {}),
@@ -2850,15 +3046,177 @@ async function startServer() {
     const keys =
       state.panelProfileLayouts[panelId]?.[profId] ||
       buildDefaultLayoutForProfile(profId, availableTargets, state.panelLayouts[panelId]);
+    const hwAudio = ch.hardwareAudio || null;
     res.json({
       panelId,
       label: ch.label,
       name: ch.name,
+      transport: ch.transport,
       profileId: profId,
       profile,
+      hardwareAudio: hwAudio,
+      aes67TxSdp: hwAudio ? generateHardwareTxSdp(ch, hwAudio, detectPrimaryIpv4()) : null,
+      aes67RxSdp: ch.transport === 'aes67' || ch.aes67Multicast ? generateSdp(ch) : null,
       keys,
       encoders: state.panelEncoderConfigs[panelId]?.[profId] || {},
       channels: state.channels.map((c) => ({ id: c.id, label: c.label, name: c.name, type: c.type, color: c.color })),
+    });
+  });
+
+  // SBC & Stream Deck Hardware Panel Auto-Configuration (assigns AES67 TX/RX streams + audio device on server)
+  app.post('/api/hardware/auto-configure', (req, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const rawId = sanitizeMdnsId(String(body.channelId || body.panelId || body.id || ''));
+    if (!rawId) {
+      res.status(400).json({ error: 'Valid channelId, panelId, or id is required.' });
+      return;
+    }
+
+    const reqToken = extractBearerToken(req);
+    const reqUser = reqToken ? verifySessionToken(reqToken) : null;
+    const isAuthenticatedUser = Boolean(reqUser && !reqUser.mustChangePassword);
+    if (isAuthenticatedUser && reqUser && !reqUser.permissions.panelTypes && !reqUser.permissions.channels) {
+      res.status(403).json({ error: 'Permission denied: "panelTypes" access required.' });
+      return;
+    }
+
+    const profileId: PanelProfileId =
+      typeof body.profileId === 'string' && body.profileId in PANEL_PROFILE_MAP
+        ? (body.profileId as PanelProfileId)
+        : state.panelAssignedProfile[rawId] || 'streamdeck-mk2';
+    const profile = getPanelProfile(profileId);
+    let ch = state.channels.find((c) => c.id === rawId);
+    let created = false;
+
+    if (!ch) {
+      if (state.channels.length >= MAX_CHANNELS) {
+        res.status(400).json({ error: 'Maximum channel capacity reached.' });
+        return;
+      }
+      const octet = findFreeHardwareAes67HostOctet(rawId);
+      ch = {
+        id: rawId,
+        label: sanitizeStr(body.label || rawId.toUpperCase(), 10, rawId.toUpperCase().slice(0, 10)).toUpperCase(),
+        name: sanitizeStr(body.name || `${profile.shortName} ${rawId.toUpperCase()}`, 48, `Hardware ${rawId}`),
+        type: 'panel',
+        portClass: 'panel-port',
+        transport: 'aes67',
+        description: `Auto-configured ${profile.shortName} SBC hardware station`,
+        aes67Multicast: `239.69.20.${octet}`,
+        aes67Port: generalSettings.aes67BasePort,
+        aes67PtimeMs: 1,
+        aes67Channels: 1,
+        ptpDomain: 0,
+        sapEnabled: true,
+        sapIntervalSec: 30,
+        ravennaEnabled: true,
+        ravennaRtspPort: generalSettings.ravennaRtspPort,
+        nmosEnabled: true,
+        opusBitrateKbps: 32,
+        opusFrameMs: 20,
+        activeTalkerCount: 0,
+        isTransmitting: false,
+        isMuted: false,
+        outputGainDb: 0,
+        inputGainDb: 0,
+        dsp: createDefaultSourceDsp(),
+        createdAt: Date.now(),
+        color: '#38bdf8',
+      };
+      state.channels.push(ch);
+      const targets = state.channels.filter((c) => c.id !== ch!.id).map((c) => c.id);
+      const layout = buildDefaultLayoutForProfile(profileId, targets);
+      state.panelAssignedProfile[ch.id] = profileId;
+      state.panelProfileLayouts[ch.id] = { [profileId]: layout };
+      state.panelLayouts[ch.id] = layout;
+      if (state.channels.some((c) => c.id === 'dir') && ch.id !== 'dir') {
+        state.crosspoints[crosspointKey('dir', ch.id)] = {
+          sourceId: 'dir',
+          destId: ch.id,
+          gainDb: 0,
+          muted: false,
+          mode: 'p2p',
+          active: false,
+          isDimmed: false,
+          dimDb: -18,
+        };
+        state.crosspoints[crosspointKey(ch.id, 'dir')] = {
+          sourceId: ch.id,
+          destId: 'dir',
+          gainDb: 0,
+          muted: false,
+          mode: 'p2p',
+          active: false,
+          isDimmed: false,
+          dimDb: -18,
+        };
+      }
+      created = true;
+    } else if (typeof body.profileId === 'string' && body.profileId in PANEL_PROFILE_MAP) {
+      state.panelAssignedProfile[ch.id] = profileId;
+    }
+
+    const hwBody =
+      body.hardwareAudio && typeof body.hardwareAudio === 'object'
+        ? (body.hardwareAudio as Partial<HardwareAudioConfig>)
+        : {};
+    const requestedPreset =
+      typeof body.devicePreset === 'string'
+        ? body.devicePreset
+        : typeof hwBody.devicePreset === 'string'
+        ? hwBody.devicePreset
+        : undefined;
+    const defaultPreset: HardwareAudioDevicePreset =
+      requestedPreset && VALID_HW_PRESETS.has(requestedPreset as HardwareAudioDevicePreset)
+        ? (requestedPreset as HardwareAudioDevicePreset)
+        : ch.hardwareAudio?.devicePreset || (profileId === 'esp32-s3' ? 'i2s-mic-amp' : 'usb-headset');
+
+    const baseHw = ch.hardwareAudio || createDefaultHardwareAudioConfig(ch.id, defaultPreset);
+    const mergedRaw: Partial<HardwareAudioConfig> = {
+      ...baseHw,
+      ...hwBody,
+      devicePreset: defaultPreset,
+      ...(typeof body.inputDevice === 'string' && body.inputDevice.trim() ? { inputDevice: body.inputDevice } : {}),
+      ...(typeof body.outputDevice === 'string' && body.outputDevice.trim() ? { outputDevice: body.outputDevice } : {}),
+      ...(body.ptpDomain !== undefined ? { ptpDomain: Number(body.ptpDomain) } : {}),
+      ...(typeof body.networkInterface === 'string' ? { networkInterface: body.networkInterface } : {}),
+    };
+
+    const safeHw = sanitizeHardwareAudioConfig(mergedRaw, ch.id) || createDefaultHardwareAudioConfig(ch.id, defaultPreset);
+    const applied = applyHardwareAudioAndAutoConfigure(ch, safeHw, true);
+
+    const devices = sanitizeAvailableAudioDevices(body.availableAudioDevices);
+    if (devices) {
+      for (const entry of clients.values()) {
+        if (entry.peer?.channelId === ch.id) {
+          entry.peer.availableAudioDevices = devices;
+        }
+      }
+      syncPeersList();
+    }
+
+    recomputeDerivedState();
+    recordSwap(
+      created ? 'channel_add' : 'channel_update',
+      `Auto-configured SBC/Hardware AES67 TX/RX for ${ch.label} (${HARDWARE_AUDIO_PRESETS[applied.devicePreset].shortLabel})`
+    );
+    pushEngineLog(
+      'info',
+      'hardware-auto',
+      `Auto-configured ${ch.label} (${profile.shortName}): TX ${applied.aes67TxMulticast}:${applied.aes67TxPort}, RX ${applied.aes67RxMulticast}:${applied.aes67RxPort}`
+    );
+    broadcast({ type: 'state:delta', state });
+
+    const hostIp = detectPrimaryIpv4();
+    res.json({
+      ok: true,
+      created,
+      channel: ch,
+      hardwareAudio: applied,
+      aes67TxSdp: generateHardwareTxSdp(ch, applied, hostIp),
+      aes67RxSdp: generateSdp(ch),
+      wsUrl: `ws://${hostIp}:${generalSettings.wsPort}${generalSettings.wsPath}`,
+      ptpGrandmaster: state.ptpGrandmaster,
     });
   });
 
@@ -2871,6 +3229,17 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/sdp');
     res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(ch.id)}.sdp"`);
     res.send(generateSdp(ch));
+  });
+
+  app.get('/api/sdp/:channelId/tx', (req, res) => {
+    const ch = state.channels.find((c) => c.id === req.params.channelId);
+    if (!ch || !ch.hardwareAudio) {
+      res.status(404).send('Hardware TX stream not configured for this channel');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/sdp');
+    res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(ch.id)}-tx.sdp"`);
+    res.send(generateHardwareTxSdp(ch, ch.hardwareAudio, detectPrimaryIpv4()));
   });
 
   app.get('/api/sap/:channelId', (req, res) => {

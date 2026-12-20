@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Copy, Check, Download, BookOpen, FileText } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Copy, Check, Download, BookOpen, FileText, Search, X } from 'lucide-react';
 
 type DocTab = 'manual' | 'readme';
 
@@ -11,6 +11,7 @@ export function DocsView() {
   });
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -44,6 +45,21 @@ export function DocsView() {
   const currentText = docs[activeDoc];
   const currentFilename = activeDoc === 'manual' ? 'USER_MANUAL.md' : 'README.md';
 
+  const filteredSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return { text: currentText, matchedCount: 0, totalSections: 0 };
+    const sections = currentText.split(/\n(?=##\s)/);
+    const matching = sections.filter((sec) => sec.toLowerCase().includes(q));
+    return {
+      text:
+        matching.length > 0
+          ? matching.join('\n\n')
+          : `No sections in ${currentFilename} matched "${searchQuery.trim()}". Clear the search box to read the full document.`,
+      matchedCount: matching.length,
+      totalSections: sections.length,
+    };
+  }, [currentFilename, currentText, searchQuery]);
+
   const handleCopy = async () => {
     await navigator.clipboard.writeText(currentText);
     setCopied(true);
@@ -65,10 +81,10 @@ export function DocsView() {
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232a33] pb-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#f3f6fa]">
-            User Manual & Setup Documentation
+            User Manual &amp; Setup Documentation
           </h2>
           <p className="text-xs text-[#8e99a8] mt-1">
-            Operator workflow manual for day-to-day intercom use plus the full Linux installation, AES67, hardware controller, DSP, and security README.
+            Operator workflow guide, Meterbridge &amp; RBAC/LDAP reference, HTTPS Virtual Panel TLS setup, and SBC OS / AES67 requirements for Raspberry Pi 2/3/4/5 &amp; NanoPi NEO2.
           </p>
         </div>
 
@@ -92,38 +108,69 @@ export function DocsView() {
         </div>
       </div>
 
-      {/* Document selector tabs */}
-      <div className="flex items-center gap-1 p-1 bg-[#12161b] border border-[#232a33] rounded-md w-fit">
-        <button
-          type="button"
-          onClick={() => {
-            setActiveDoc('manual');
-            setCopied(false);
-          }}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-            activeDoc === 'manual'
-              ? 'bg-[#1a212a] text-[#f8fafc]'
-              : 'text-[#8e99a8] hover:text-[#e6ecf2]'
-          }`}
-        >
-          <BookOpen className={`w-3.5 h-3.5 ${activeDoc === 'manual' ? 'text-[#f59e0b]' : ''}`} />
-          User Manual (USER_MANUAL.md)
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setActiveDoc('readme');
-            setCopied(false);
-          }}
-          className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-            activeDoc === 'readme'
-              ? 'bg-[#1a212a] text-[#f8fafc]'
-              : 'text-[#8e99a8] hover:text-[#e6ecf2]'
-          }`}
-        >
-          <FileText className={`w-3.5 h-3.5 ${activeDoc === 'readme' ? 'text-[#f59e0b]' : ''}`} />
-          README & Install Guide (README.md)
-        </button>
+      {/* Document selector tabs & section search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1 p-1 bg-[#12161b] border border-[#232a33] rounded-md w-fit">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveDoc('manual');
+              setCopied(false);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              activeDoc === 'manual'
+                ? 'bg-[#1a212a] text-[#f8fafc]'
+                : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+            }`}
+          >
+            <BookOpen className={`w-3.5 h-3.5 ${activeDoc === 'manual' ? 'text-[#f59e0b]' : ''}`} />
+            User Manual (USER_MANUAL.md)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveDoc('readme');
+              setCopied(false);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              activeDoc === 'readme'
+                ? 'bg-[#1a212a] text-[#f8fafc]'
+                : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+            }`}
+          >
+            <FileText className={`w-3.5 h-3.5 ${activeDoc === 'readme' ? 'text-[#f59e0b]' : ''}`} />
+            README &amp; SBC Setup (README.md)
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#64748b] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter sections (e.g. Pi 5, NanoPi, AES67, Solo)…"
+              aria-label="Filter documentation sections"
+              className="pl-8 pr-7 py-1.5 w-72 max-w-full rounded-md bg-[#12161b] border border-[#232a33] text-xs text-[#e6ecf2] placeholder:text-[#64748b] focus:outline-none focus:border-[#f59e0b]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear filter"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748b] hover:text-[#e6ecf2] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          {searchQuery.trim() && (
+            <span className="text-[11px] font-mono tabular-nums text-[#8e99a8] whitespace-nowrap">
+              {filteredSections.matchedCount} / {filteredSections.totalSections} sections
+            </span>
+          )}
+        </div>
       </div>
 
       <div className="bg-[#12161b] border border-[#232a33] rounded-lg overflow-hidden">
@@ -131,7 +178,7 @@ export function DocsView() {
           <div className="p-8 text-xs text-[#8e99a8]">Loading documentation…</div>
         ) : (
           <pre className="p-6 text-xs font-mono leading-relaxed text-[#d6e0ec] bg-[#0b0e11] whitespace-pre-wrap overflow-x-auto max-h-[72vh]">
-            {currentText}
+            {filteredSections.text}
           </pre>
         )}
       </div>

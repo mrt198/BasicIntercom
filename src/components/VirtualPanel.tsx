@@ -939,7 +939,7 @@ export function VirtualPanel({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
             {keys.map((k) => {
               const action = k.action ?? (k.targetId ? 'channel' : 'empty');
-              if (action === 'empty' || action === 'level-mode' || action === 'reply' || action === 'page-next' || action === 'page-prev') {
+              if (action !== 'channel') {
                 return null;
               }
               const target = state.channels.find((c) => c.id === k.targetId);

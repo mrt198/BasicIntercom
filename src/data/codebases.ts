@@ -377,40 +377,47 @@ context.modules = [
     category: 'controller',
     hardware: 'Elgato Stream Deck Studio 1U (32 keys + 2 encoders) or Raspberry Pi 4/5 + Stream Deck MK.2/XL',
     estimatedCost: '$149 (MK.2) – $899 (Studio 1U)',
-    audioIo: 'USB headset (sounddevice) or local mic + speaker',
+    audioIo: 'AES67 L24/48kHz TX/RX + USB headset, I2S mic/amp, USB audio interface, or internal SoC codec',
     levelModeSupport: 'Rotary encoder or dedicated key steps crosspoint gain in 1.5 dB increments',
     replySupport: 'Dedicated Reply key lights vermilion & talks back to last caller automatically',
     pros: [
+      'Built-in AES67 RTP multicast TX & RX with automatic server pairing (/api/hardware/auto-configure)',
+      'Supports USB headsets, I2S MEMS mics & amps (INMP441/MAX98357A), USB interfaces, and internal codecs configured live from the web Panel Config',
       'Dynamic OLED key labels show target name, talk tally, IFB dim state, and live dB level',
-      'Studio 1U mounts directly in a 19" broadcast rack with PoE',
-      'Runs headless on a Raspberry Pi 4/5 or Orange Pi Zero 3 over USB-C',
     ],
     files: [
       {
         filename: 'korsak_streamdeck.py',
         language: 'python',
-        description: 'Complete Python controller daemon supporting Stream Deck Studio 1U, XL, and MK.2 with dynamic OLED rendering, Level Mode, Reply button, and local/USB headset audio.',
+        description: 'Complete Python controller daemon supporting Stream Deck Studio 1U, XL, and MK.2 with AES67 L24/48kHz TX/RX transceiver, live device hot-reload (USB headset / I2S / USB audio / internal codec), mDNS, and server auto-configuration.',
         content: `#!/usr/bin/env python3
 """
-Korsak Intercom — Elgato Stream Deck (Studio 1U / XL / MK.2) Controller
+Korsak Intercom — Elgato Stream Deck (Studio 1U / XL / MK.2) & SBC AES67 Transceiver
 Supports:
+  - Full-duplex AES67 L24/L16 48kHz RTP multicast Transmitter (TX) & Receiver (RX) + SAP
+  - Auto-configuration with Korsak server via POST /api/hardware/auto-configure
+  - Remote audio hardware selection from the main Panel Config UI:
+      USB Headset, I2S Mic & Amp HAT, USB Audio Device, Internal Codec, or Custom ALSA
   - Incoming talk tally (emerald pulsing border + RX caller) & outgoing red tally
-  - On-button crosspoint/signal level meter bar (LCD keycaps have space)
-  - Smart button mode: single tap = Latch, double tap = Listen toggle, hold >1s = Momentary
-  - Level Mode toggle + rotary encoder or +/- keys for variable crosspoints
-  - Reply button (automatically targets last caller on this channel)
+  - On-button crosspoint/signal level meter bar & Smart button mode (tap latch / 2x listen / hold >1s momentary)
   - mDNS/DNS-SD discovery: finds _korsak-ctrl._tcp.local & advertises _korsak-panel._tcp.local
-  - Local microphone/speaker OR USB headset via sounddevice
 Install:
   pip install streamdeck websockets pillow sounddevice numpy zeroconf
 """
 import asyncio
+from collections import deque
 import json
+import math
 import os
+import random
 import socket
+import struct
 import sys
+import threading
 import time
-from typing import Dict, Optional, Set, Tuple
+import urllib.request
+from typing import Dict, List, Optional, Set, Tuple
+import numpy as np
 import sounddevice as sd
 from PIL import Image, ImageDraw
 from StreamDeck.DeviceManager import DeviceManager
@@ -420,22 +427,64 @@ import websockets
 try:
     from zeroconf import ServiceBrowser, ServiceInfo, Zeroconf
 except ImportError:
-    Zeroconf = None  # optional fallback to KORSAK_WS_URL
+    Zeroconf = None  # optional fallback to KORSAK_WS_URL / KORSAK_HTTP_URL
 
 SERVER_WS = os.environ.get("KORSAK_WS_URL", "")
+SERVER_HTTP = os.environ.get("KORSAK_HTTP_URL", "")
 MY_CHANNEL_ID = os.environ.get("KORSAK_CHANNEL_ID", "dir")
 PANEL_PROFILE = os.environ.get("KORSAK_PANEL_PROFILE", "streamdeck-studio-1u")
 PANEL_LABEL = os.environ.get("KORSAK_PANEL_LABEL", MY_CHANNEL_ID.upper()[:10])
+AUDIO_PRESET = os.environ.get("KORSAK_AUDIO_PRESET", "usb-headset")
 AUDIO_INPUT = os.environ.get("KORSAK_AUDIO_IN", "")
 AUDIO_OUTPUT = os.environ.get("KORSAK_AUDIO_OUT", "")
+NET_IFACE_IP = os.environ.get("KORSAK_BIND_IP", "0.0.0.0")
 HOLD_MOMENTARY_SEC = 1.0
 DOUBLE_TAP_WINDOW_SEC = 0.28
 
-def discover_korsak_ws(timeout_sec: float = 3.0) -> str:
+
+def _guess_preset(name: str) -> str:
+    low = name.lower()
+    if any(k in low for k in ("i2s", "sndrpi", "max98357", "inmp441", "hifiberry", "iqaudio", "pcm5102", "googlevoice")):
+        return "i2s-mic-amp"
+    if "headset" in low or "plantronics" in low or "jabra" in low or "poly" in low or "sennheiser" in low:
+        return "usb-headset"
+    if "usb" in low or "scarlett" in low or "behringer" in low or "focusrite" in low:
+        return "usb-audio-interface"
+    if any(k in low for k in ("bcm2835", "headphones", "alc", "hda", "analog", "codec", "built-in", "sof-")):
+        return "internal-codec"
+    return "alsa-custom"
+
+
+def detect_sbc_audio_devices() -> List[dict]:
+    devices = []
+    hostapis = sd.query_hostapis()
+    for idx, dev in enumerate(sd.query_devices()):
+        in_ch = int(dev.get("max_input_channels", 0))
+        out_ch = int(dev.get("max_output_channels", 0))
+        if in_ch <= 0 and out_ch <= 0:
+            continue
+        kind = "duplex" if (in_ch > 0 and out_ch > 0) else ("input" if in_ch > 0 else "output")
+        api_name = hostapis[dev["hostapi"]]["name"] if dev.get("hostapi", -1) < len(hostapis) else "PortAudio"
+        name = str(dev.get("name", f"Device {idx}"))
+        devices.append({
+            "id": str(idx) if os.name == "nt" else name,
+            "name": name,
+            "kind": kind,
+            "driver": api_name,
+            "suggestedPreset": _guess_preset(name),
+        })
+    return devices
+
+
+def discover_korsak_endpoints(timeout_sec: float = 3.0) -> Tuple[str, str]:
     if SERVER_WS:
-        return SERVER_WS
+        http_url = SERVER_HTTP
+        if not http_url:
+            http_url = SERVER_WS.replace("wss://", "https://").replace("ws://", "http://")
+            http_url = http_url.rsplit("/ws", 1)[0]
+        return ws_normalize(SERVER_WS), http_url.rstrip("/")
     if Zeroconf is None:
-        return "ws://127.0.0.1:3000/ws"
+        return "ws://127.0.0.1:3000/ws", (SERVER_HTTP or "http://127.0.0.1:3000").rstrip("/")
     found: Dict[str, str] = {}
     class Listener:
         def add_service(self, zc, stype, name):
@@ -446,19 +495,243 @@ def discover_korsak_ws(timeout_sec: float = 3.0) -> str:
             props = {k.decode(): (v.decode() if v else "") for k, v in info.properties.items()}
             ws_port = props.get("wsport", str(info.port))
             ws_path = props.get("ws", "/ws")
-            scheme = "wss" if props.get("tls") == "1" else "ws"
-            found["url"] = f"{scheme}://{ip}:{ws_port}{ws_path}"
+            tls = props.get("tls") == "1"
+            found["ws"] = f"{'wss' if tls else 'ws'}://{ip}:{ws_port}{ws_path}"
+            found["http"] = f"http://{ip}:{info.port}"
         def remove_service(self, *args): pass
         def update_service(self, *args): pass
     zc = Zeroconf()
     try:
         ServiceBrowser(zc, "_korsak-ctrl._tcp.local.", Listener())
         deadline = time.monotonic() + timeout_sec
-        while time.monotonic() < deadline and "url" not in found:
+        while time.monotonic() < deadline and "ws" not in found:
             time.sleep(0.1)
     finally:
         zc.close()
-    return found.get("url", "ws://127.0.0.1:3000/ws")
+    return (
+        found.get("ws", "ws://127.0.0.1:3000/ws"),
+        (SERVER_HTTP or found.get("http", "http://127.0.0.1:3000")).rstrip("/"),
+    )
+
+
+def ws_normalize(url: str) -> str:
+    return url
+
+
+def auto_configure_server(http_base: str, devices: List[dict]) -> Optional[dict]:
+    payload = {
+        "panelId": MY_CHANNEL_ID,
+        "label": PANEL_LABEL,
+        "name": f"StreamDeck {PANEL_LABEL}",
+        "profileId": PANEL_PROFILE,
+        "hardwareAudio": {
+            "devicePreset": AUDIO_PRESET,
+            "inputDevice": AUDIO_INPUT or "default",
+            "outputDevice": AUDIO_OUTPUT or "default",
+            "autoConfigureServer": True,
+        },
+        "availableAudioDevices": devices,
+    }
+    req = urllib.request.Request(
+        f"{http_base}/api/hardware/auto-configure",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            print(
+                f"[aes67] auto-configured on server: "
+                f"TX={data['hardwareAudio']['aes67TxMulticast']}:{data['hardwareAudio']['aes67TxPort']} "
+                f"RX={data['hardwareAudio']['aes67RxMulticast']}:{data['hardwareAudio']['aes67RxPort']}"
+            )
+            return data.get("hardwareAudio")
+    except Exception as exc:
+        print(f"[aes67] auto-configure skipped ({exc}); using WebSocket state config", file=sys.stderr)
+        return None
+
+
+class Aes67Transceiver:
+    """Full-duplex AES67 L24/L16 48kHz RTP multicast transmitter and receiver."""
+
+    def __init__(self):
+        self.cfg: Optional[dict] = None
+        self.stop_event = threading.Event()
+        self.threads: List[threading.Thread] = []
+        self.in_stream = None
+        self.out_stream = None
+        self.tx_sock: Optional[socket.socket] = None
+        self.rx_sock: Optional[socket.socket] = None
+        self.rx_queue: deque = deque(maxlen=64)
+        self.rx_lock = threading.Lock()
+        self.ssrc = random.randint(1, 0xFFFFFFFF)
+        self.seq = 0
+        self.rtp_ts = 0
+
+    def _resolve_device(self, hint: str, kind: str, preset: str) -> Optional[int]:
+        devs = sd.query_devices()
+        if hint and hint not in ("default", ""):
+            if hint.isdigit() and int(hint) < len(devs):
+                return int(hint)
+            for idx, dev in enumerate(devs):
+                ch = dev["max_input_channels"] if kind == "input" else dev["max_output_channels"]
+                if ch > 0 and hint.lower() in dev["name"].lower():
+                    return idx
+        # Fallback match by device preset keywords
+        for idx, dev in enumerate(devs):
+            ch = dev["max_input_channels"] if kind == "input" else dev["max_output_channels"]
+            if ch > 0 and _guess_preset(dev["name"]) == preset:
+                return idx
+        return None
+
+    def stop(self):
+        self.stop_event.set()
+        for st in (self.in_stream, self.out_stream):
+            if st is not None:
+                try:
+                    st.stop()
+                    st.close()
+                except Exception:
+                    pass
+        self.in_stream = None
+        self.out_stream = None
+        for sk in (self.tx_sock, self.rx_sock):
+            if sk is not None:
+                try:
+                    sk.close()
+                except Exception:
+                    pass
+        self.tx_sock = None
+        self.rx_sock = None
+        for th in self.threads:
+            th.join(timeout=1.0)
+        self.threads.clear()
+
+    def apply_config(self, cfg: Optional[dict]):
+        if not cfg:
+            return
+        if self.cfg and json.dumps(cfg, sort_keys=True) == json.dumps(self.cfg, sort_keys=True):
+            return
+        self.stop()
+        self.cfg = dict(cfg)
+        self.stop_event.clear()
+
+        sr = int(cfg.get("sampleRate", 48000))
+        ch = int(cfg.get("channels", 1))
+        bit_depth = int(cfg.get("bitDepth", 24))
+        ptime_ms = float(cfg.get("aes67TxPtimeMs", 1.0))
+        blocksize = max(6, int(round(sr * ptime_ms / 1000.0)))
+        preset = str(cfg.get("devicePreset", "usb-headset"))
+
+        if cfg.get("aes67TxEnabled", True):
+            self._start_tx(cfg, sr, ch, bit_depth, blocksize, preset)
+        if cfg.get("aes67RxEnabled", True):
+            self._start_rx(cfg, sr, ch, bit_depth, blocksize, preset)
+
+    def _start_tx(self, cfg: dict, sr: int, ch: int, bit_depth: int, blocksize: int, preset: str):
+        tx_ip = cfg.get("aes67TxMulticast", "239.69.10.20")
+        tx_port = int(cfg.get("aes67TxPort", 5004))
+        pt = int(cfg.get("aes67TxPayloadType", 97))
+        gain_lin = math.pow(10.0, float(cfg.get("inputGainDb", 0.0)) / 20.0)
+        in_dev = self._resolve_device(str(cfg.get("inputDevice", "")), "input", preset)
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 32)
+        self.tx_sock = sock
+
+        def on_capture(indata, frames, _time_info, _status):
+            if self.stop_event.is_set() or self.tx_sock is None:
+                return
+            samples = np.clip(indata[:, :ch] * gain_lin, -1.0, 1.0).reshape(-1)
+            if bit_depth == 16:
+                payload = (samples * 32767.0).astype(">i2").tobytes()
+            else:
+                pcm32 = (samples * 8388607.0).astype(">i4").view(np.uint8).reshape(-1, 4)
+                payload = pcm32[:, 1:4].tobytes()
+            hdr = struct.pack(">BBHII", 0x80, pt & 0x7F, self.seq & 0xFFFF, self.rtp_ts & 0xFFFFFFFF, self.ssrc)
+            self.seq = (self.seq + 1) & 0xFFFF
+            self.rtp_ts = (self.rtp_ts + frames) & 0xFFFFFFFF
+            try:
+                self.tx_sock.sendto(hdr + payload, (tx_ip, tx_port))
+            except OSError:
+                pass
+
+        try:
+            self.in_stream = sd.InputStream(
+                samplerate=sr, blocksize=blocksize, device=in_dev, channels=ch, dtype="float32", callback=on_capture
+            )
+            self.in_stream.start()
+            print(f"[aes67-tx] capturing dev={in_dev} ({preset}) -> {tx_ip}:{tx_port} L{bit_depth}/{sr}/{ch}")
+        except Exception as exc:
+            print(f"[aes67-tx] could not open input device ({exc})", file=sys.stderr)
+
+    def _start_rx(self, cfg: dict, sr: int, ch: int, bit_depth: int, blocksize: int, preset: str):
+        rx_ip = cfg.get("aes67RxMulticast", "239.69.20.20")
+        rx_port = int(cfg.get("aes67RxPort", 5004))
+        gain_lin = math.pow(10.0, float(cfg.get("outputGainDb", 0.0)) / 20.0)
+        out_dev = self._resolve_device(str(cfg.get("outputDevice", "")), "output", preset)
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("", rx_port))
+        mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton(NET_IFACE_IP))
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        sock.settimeout(0.25)
+        self.rx_sock = sock
+
+        def rx_reader():
+            while not self.stop_event.is_set():
+                try:
+                    pkt, _ = sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if len(pkt) <= 12:
+                    continue
+                pcm = pkt[12:]
+                if bit_depth == 16 and len(pcm) % 2 == 0:
+                    arr = np.frombuffer(pcm, dtype=">i2").astype(np.float32) / 32768.0
+                elif len(pcm) % 3 == 0:
+                    raw_u8 = np.frombuffer(pcm, dtype=np.uint8).reshape(-1, 3)
+                    padded = np.zeros((raw_u8.shape[0], 4), dtype=np.uint8)
+                    padded[:, 0] = np.where(raw_u8[:, 0] & 0x80, 0xFF, 0x00)
+                    padded[:, 1:4] = raw_u8
+                    arr = padded.view(">i4").reshape(-1).astype(np.float32) / 8388608.0
+                else:
+                    continue
+                if len(arr) % ch == 0:
+                    with self.rx_lock:
+                        self.rx_queue.append(arr.reshape(-1, ch))
+
+        def on_playback(outdata, frames, _time_info, _status):
+            outdata.fill(0.0)
+            written = 0
+            with self.rx_lock:
+                while written < frames and self.rx_queue:
+                    chunk = self.rx_queue[0]
+                    take = min(frames - written, chunk.shape[0])
+                    outdata[written:written + take, :ch] = np.clip(chunk[:take, :ch] * gain_lin, -1.0, 1.0)
+                    if take == chunk.shape[0]:
+                        self.rx_queue.popleft()
+                    else:
+                        self.rx_queue[0] = chunk[take:]
+                    written += take
+
+        th = threading.Thread(target=rx_reader, daemon=True)
+        th.start()
+        self.threads.append(th)
+
+        try:
+            self.out_stream = sd.OutputStream(
+                samplerate=sr, blocksize=blocksize, device=out_dev, channels=ch, dtype="float32", callback=on_playback
+            )
+            self.out_stream.start()
+            print(f"[aes67-rx] listening {rx_ip}:{rx_port} -> dev={out_dev} ({preset})")
+        except Exception as exc:
+            print(f"[aes67-rx] could not open output device ({exc})", file=sys.stderr)
+
 
 class KorsakStreamDeck:
     def __init__(self, deck):
@@ -548,33 +821,50 @@ class KorsakStreamDeck:
             draw.rectangle((8, h - 14, 8 + bar_w, h - 6), fill=meter_color)
         return PILHelper.to_native_format(self.deck, img)
 
+    def _slot_map(self) -> Dict[int, dict]:
+        prof_layouts = self.state.get("panelProfileLayouts", {}).get(MY_CHANNEL_ID, {})
+        keys = prof_layouts.get(PANEL_PROFILE) or self.state.get("panelLayouts", {}).get(MY_CHANNEL_ID, [])
+        return {int(k.get("slot", i)): k for i, k in enumerate(keys)}
+
     def refresh_keys(self):
-        keys = self.state.get("panelLayouts", {}).get(MY_CHANNEL_ID, [])
+        slot_map = self._slot_map()
         ch_map = {c["id"]: c for c in self.state.get("channels", [])}
         xps = self.state.get("crosspoints", {})
         reply = self.state.get("replyHistory", {}).get(MY_CHANNEL_ID)
 
         for slot in range(self.key_count):
-            if slot == self.level_slot:
+            cfg = slot_map.get(slot)
+            action = (cfg.get("action") if cfg else None) or ("channel" if cfg and cfg.get("targetId") else ("level-mode" if not slot_map and slot == self.level_slot else ("reply" if not slot_map and slot == self.reply_slot else "empty")))
+
+            if action == "level-mode":
+                lbl = (cfg.get("customLabel") if cfg else None) or "LEVEL"
                 self.deck.set_key_image(
                     slot,
-                    self.render_key("LEVEL", "ACTIVE" if self.level_mode else "OFF",
+                    self.render_key(lbl, "ACTIVE" if self.level_mode else "OFF",
                                     "#854d0e" if self.level_mode else "#161b22",
                                     "#eab308" if self.level_mode else "#2b333e",
                                     1.0 if self.level_mode else 0.0, "#eab308"),
                 )
-            elif slot == self.reply_slot:
+            elif action in ("level-up", "level-down"):
+                is_up = action == "level-up"
+                lbl = (cfg.get("customLabel") if cfg else None) or ("LVL +" if is_up else "LVL -")
+                self.deck.set_key_image(
+                    slot,
+                    self.render_key(lbl, "+1.5 dB" if is_up else "-1.5 dB", "#422006", "#eab308", 1.0 if is_up else 0.35, "#eab308"),
+                )
+            elif action == "reply":
                 label = reply["lastCallerLabel"] if reply else "NONE"
                 self.deck.set_key_image(
                     slot,
-                    self.render_key("REPLY", label, "#881337" if reply else "#161b22",
+                    self.render_key((cfg.get("customLabel") if cfg else None) or "REPLY", label,
+                                    "#881337" if reply else "#161b22",
                                     "#f43f5e" if reply else "#2b333e",
                                     1.0 if reply else 0.0, "#f43f5e", bool(reply)),
                 )
-            elif slot < len(keys):
-                cfg = keys[slot]
+            elif action == "channel" and cfg:
                 target = ch_map.get(cfg.get("targetId", ""))
                 if not target:
+                    self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#0b0e11", 0.0))
                     continue
                 tid = target["id"]
                 xp = xps.get(f"{MY_CHANNEL_ID}::{tid}", {})
@@ -591,7 +881,8 @@ class KorsakStreamDeck:
                 else:
                     bg, border, mcol = "#131920", ("#f59e0b" if self.selected_target == tid else "#2b333e"), "#22c55e"
                 sub = f"{gain_db:+.1f} dB" if self.level_mode else (f"RX {rx_caller}" if rx_active else ("TALK" if tx_active else cfg.get("mode", "both").upper()[:6]))
-                self.deck.set_key_image(slot, self.render_key(target["label"], sub, bg, border, meter, mcol, rx_active))
+                lbl = cfg.get("customLabel") or target["label"]
+                self.deck.set_key_image(slot, self.render_key(lbl, sub, bg, border, meter, mcol, rx_active))
             else:
                 self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#0b0e11", 0.0))
 
@@ -653,25 +944,37 @@ class KorsakStreamDeck:
         )
 
     def on_key_change(self, loop, _deck, key: int, pressed: bool):
-        if key == self.level_slot and pressed:
-            self.level_mode = not self.level_mode
-            self.refresh_keys()
+        slot_map = self._slot_map()
+        cfg = slot_map.get(key)
+        action = (cfg.get("action") if cfg else None) or ("channel" if cfg and cfg.get("targetId") else ("level-mode" if not slot_map and key == self.level_slot else ("reply" if not slot_map and key == self.reply_slot else "empty")))
+
+        if action == "level-mode":
+            if pressed:
+                self.level_mode = not self.level_mode
+                self.refresh_keys()
             return
-        if key == self.reply_slot:
+        if action in ("level-up", "level-down"):
+            if pressed:
+                if not self.selected_target:
+                    first_ch = next((c for c in slot_map.values() if c.get("targetId")), None)
+                    if first_ch:
+                        self.selected_target = first_ch["targetId"]
+                self.adjust_selected_gain(loop, 1.5 if action == "level-up" else -1.5)
+            return
+        if action == "reply":
             reply = self.state.get("replyHistory", {}).get(MY_CHANNEL_ID)
             if reply:
                 asyncio.run_coroutine_threadsafe(
                     self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": reply["lastCallerId"], "active": pressed}), loop
                 )
             return
-        keys = self.state.get("panelLayouts", {}).get(MY_CHANNEL_ID, [])
-        if key >= len(keys):
+        if action != "channel" or not cfg or not cfg.get("targetId"):
             return
-        cfg = keys[key]
         target_id = cfg["targetId"]
+        if pressed:
+            self.selected_target = target_id
         if self.level_mode:
             if pressed:
-                self.selected_target = target_id
                 self.refresh_keys()
             return
         if cfg.get("mode") == "smart":
@@ -699,9 +1002,14 @@ class KorsakStreamDeck:
         )
 
     async def run(self):
-        self.configure_audio()
+        devices = detect_sbc_audio_devices()
         self.register_mdns_panel()
-        ws_url = discover_korsak_ws()
+        ws_url, http_base = discover_korsak_endpoints()
+        transceiver = Aes67Transceiver()
+        initial_hw = auto_configure_server(http_base, devices)
+        if initial_hw:
+            transceiver.apply_config(initial_hw)
+
         print(f"[ws] connecting to {ws_url}")
         loop = asyncio.get_running_loop()
         self.deck.set_key_callback(lambda d, k, s: self.on_key_change(loop, d, k, s))
@@ -714,18 +1022,25 @@ class KorsakStreamDeck:
             try:
                 async with websockets.connect(ws_url) as ws:
                     self.ws = ws
+                    token = os.environ.get("KORSAK_TOKEN", "")
+                    if token:
+                        await self.send({"type": "auth:token", "token": token})
                     await self.send({
                         "type": "peer:hello",
                         "name": f"StreamDeck ({MY_CHANNEL_ID})",
                         "channelId": MY_CHANNEL_ID,
                         "clientType": "streamdeck",
-                        "transport": "ws-control",
+                        "transport": "aes67",
                         "panelProfileId": PANEL_PROFILE,
+                        "availableAudioDevices": devices,
                     })
                     async for raw in ws:
                         msg = json.loads(raw)
                         if msg["type"] in ("state:init", "state:delta"):
                             self.state = msg["state"]
+                            my_ch = next((c for c in self.state.get("channels", []) if c["id"] == MY_CHANNEL_ID), None)
+                            if my_ch and my_ch.get("hardwareAudio"):
+                                transceiver.apply_config(my_ch["hardwareAudio"])
                             self.refresh_keys()
             except Exception as exc:
                 print(f"[ws] reconnecting after error: {exc}", file=sys.stderr)
@@ -748,17 +1063,22 @@ if __name__ == "__main__":
       {
         filename: 'korsak-streamdeck.service',
         language: 'ini',
-        description: 'Linux systemd unit to auto-start the Stream Deck daemon on a Raspberry Pi SBC appliance.',
+        description: 'Linux systemd unit to auto-start the Stream Deck + AES67 SBC transceiver daemon.',
         content: `[Unit]
-Description=Korsak Intercom Stream Deck Controller
-After=network-online.target pipewire.service
+Description=Korsak Intercom Stream Deck & AES67 SBC Controller
+After=network-online.target sound.target pipewire.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=intercom
+# Auto-discovers server via mDNS (_korsak-ctrl._tcp.local) or set explicit URLs:
+Environment="KORSAK_HTTP_URL=http://10.20.0.10:3000"
 Environment="KORSAK_WS_URL=ws://10.20.0.10:3000/ws"
 Environment="KORSAK_CHANNEL_ID=dir"
+Environment="KORSAK_PANEL_PROFILE=streamdeck-studio-1u"
+# Hardware preset overridden live by web Panel Config: usb-headset | i2s-mic-amp | usb-audio-interface | internal-codec | alsa-custom
+Environment="KORSAK_AUDIO_PRESET=usb-headset"
 Environment="KORSAK_AUDIO_IN=USB Headset"
 Environment="KORSAK_AUDIO_OUT=USB Headset"
 ExecStart=/opt/korsak/.venv/bin/python /opt/korsak/korsak_streamdeck.py
@@ -1386,19 +1706,20 @@ void loop() {
         description: 'Raspberry Pi gpiozero hardware button & LED daemon wired to Korsak WebSocket.',
         content: `#!/usr/bin/env python3
 """
-Korsak Intercom — Raspberry Pi GPIO + USB Headset Station
+Korsak Intercom — Raspberry Pi GPIO + AES67 Hardware Audio Station
 Features:
-  - Incoming talk tally LED (per-key blink when someone calls you)
-  - Smart button mode: single tap = Latch, double tap = Listen toggle, hold >1s = Momentary
-  - mDNS/DNS-SD discovery (_korsak-ctrl._tcp.local & _korsak-panel._tcp.local)
-  - Note: Illuminated arcade buttons have no screen space for a level bar
-Install: pip install gpiozero websockets zeroconf
+  - Auto-configures AES67 TX/RX on the server via POST /api/hardware/auto-configure
+  - Reports local ALSA/PortAudio devices (USB headset, I2S HAT, USB audio, internal codec)
+  - Syncs live with hardwareAudio config edited from the main Panel Config page
+  - Incoming talk tally LED & Smart button mode (tap Latch / 2x Listen / hold >1s Momentary)
+Install: pip install gpiozero websockets zeroconf sounddevice numpy
 """
 import asyncio
 import json
 import os
 import socket
 import time
+import urllib.request
 from gpiozero import Button, LED
 import websockets
 
@@ -1408,18 +1729,21 @@ except ImportError:
     Zeroconf = None
 
 WS_URL = os.environ.get("KORSAK_WS_URL", "")
+HTTP_URL = os.environ.get("KORSAK_HTTP_URL", "")
 MY_CHANNEL = os.environ.get("KORSAK_CHANNEL_ID", "stage")
+AUDIO_PRESET = os.environ.get("KORSAK_AUDIO_PRESET", "i2s-mic-amp")
 
 TALK_BUTTONS = {17: "dir", 27: "prod", 22: "pl-a", 23: "grp-crew"}
 TALLY_LEDS = {"dir": 5, "prod": 6, "pl-a": 13, "grp-crew": 19}
 REPLY_PIN = 24
 REPLY_LED_PIN = 25
 
-def discover_ws() -> str:
+def discover_endpoints():
     if WS_URL:
-        return WS_URL
+        http_base = HTTP_URL or WS_URL.replace("wss://", "https://").replace("ws://", "http://").rsplit("/ws", 1)[0]
+        return WS_URL, http_base.rstrip("/")
     if Zeroconf is None:
-        return "ws://127.0.0.1:3000/ws"
+        return "ws://127.0.0.1:3000/ws", (HTTP_URL or "http://127.0.0.1:3000").rstrip("/")
     found = {}
     class L:
         def add_service(self, zc, stype, name):
@@ -1427,16 +1751,17 @@ def discover_ws() -> str:
             if info and info.addresses:
                 ip = socket.inet_ntoa(info.addresses[0])
                 props = {k.decode(): (v.decode() if v else "") for k, v in info.properties.items()}
-                found["url"] = f"ws://{ip}:{props.get('wsport', info.port)}{props.get('ws', '/ws')}"
+                found["ws"] = f"ws://{ip}:{props.get('wsport', info.port)}{props.get('ws', '/ws')}"
+                found["http"] = f"http://{ip}:{info.port}"
         def remove_service(self, *a): pass
         def update_service(self, *a): pass
     zc = Zeroconf()
     ServiceBrowser(zc, "_korsak-ctrl._tcp.local.", L())
     t_end = time.monotonic() + 3.0
-    while time.monotonic() < t_end and "url" not in found:
+    while time.monotonic() < t_end and "ws" not in found:
         time.sleep(0.1)
     zc.close()
-    return found.get("url", "ws://127.0.0.1:3000/ws")
+    return found.get("ws", "ws://127.0.0.1:3000/ws"), (HTTP_URL or found.get("http", "http://127.0.0.1:3000")).rstrip("/")
 
 async def main():
     loop = asyncio.get_running_loop()
@@ -1452,16 +1777,33 @@ async def main():
             f"korsak-{MY_CHANNEL}._korsak-panel._tcp.local.",
             addresses=[socket.inet_aton(socket.gethostbyname(socket.gethostname()))],
             port=8092,
-            properties={"txtvers": "1", "id": MY_CHANNEL, "label": MY_CHANNEL.upper()[:10], "profile": "rpi-gpio", "transport": "usb-headset"},
+            properties={"txtvers": "1", "id": MY_CHANNEL, "label": MY_CHANNEL.upper()[:10], "profile": "rpi-gpio", "transport": "aes67"},
         ))
 
-    async with websockets.connect(discover_ws()) as ws:
+    ws_url, http_base = discover_endpoints()
+    try:
+        req = urllib.request.Request(
+            f"{http_base}/api/hardware/auto-configure",
+            data=json.dumps({
+                "panelId": MY_CHANNEL,
+                "label": MY_CHANNEL.upper()[:10],
+                "profileId": "rpi-gpio",
+                "hardwareAudio": {"devicePreset": AUDIO_PRESET, "autoConfigureServer": True},
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=4).close()
+    except Exception:
+        pass
+
+    async with websockets.connect(ws_url) as ws:
         await ws.send(json.dumps({
             "type": "peer:hello",
             "name": f"RPi GPIO ({MY_CHANNEL})",
             "channelId": MY_CHANNEL,
             "clientType": "streamdeck",
-            "transport": "ws-control",
+            "transport": "aes67",
             "panelProfileId": "rpi-gpio",
         }))
 
