@@ -3406,6 +3406,39 @@ async function startServer() {
     res.send(file.content);
   });
 
+  const DEB_ALLOWED_FILES = new Set(['korsak-engine_1.0.0_amd64.deb']);
+  const DEB_DIR = path.resolve(process.cwd(), 'dist-packages');
+
+  app.get('/api/deb/info', (_req, res) => {
+    const manifestPath = path.join(DEB_DIR, 'korsak-engine_1.0.0_amd64.json');
+    if (!fs.existsSync(manifestPath)) {
+      res.status(404).json({ error: 'Debian package not built yet.' });
+      return;
+    }
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      res.json(manifest);
+    } catch {
+      res.status(500).json({ error: 'Failed to read Debian package manifest.' });
+    }
+  });
+
+  app.get('/api/download/deb/:filename', (req, res) => {
+    const fname = path.basename(String(req.params.filename || ''));
+    if (!DEB_ALLOWED_FILES.has(fname)) {
+      res.status(404).send('Debian package not found');
+      return;
+    }
+    const debPath = path.join(DEB_DIR, fname);
+    if (!fs.existsSync(debPath)) {
+      res.status(404).send('Debian package not built yet');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.debian.binary-package');
+    res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+    res.sendFile(debPath);
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
 

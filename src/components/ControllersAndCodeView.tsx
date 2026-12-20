@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Copy, Check, Download, Sliders, CornerUpLeft, Plus, Minus } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Copy, Check, Download, Sliders, CornerUpLeft, Plus, Minus, Package } from 'lucide-react';
 import { CODEBASE_BUNDLES, HARDWARE_COMPARISON } from '../data/codebases';
 import {
   type CrosspointMode,
@@ -37,6 +37,29 @@ export function ControllersAndCodeView({
   const [deckMode, setDeckMode] = useState<'studio-1u' | 'mk2'>('studio-1u');
   const [deckLevelMode, setDeckLevelMode] = useState(false);
   const [selectedTargetId, setSelectedTargetId] = useState<string>('pl-a');
+  const [debInfo, setDebInfo] = useState<{
+    packageName: string;
+    version: string;
+    architecture: string;
+    filename: string;
+    downloadUrl: string;
+    sizeBytes: number;
+    sha256: string;
+    compiler: string;
+    glibcTarget: string;
+    opusMode: string;
+    contents: string[];
+  } | null>(null);
+  const [showDebContents, setShowDebContents] = useState(false);
+
+  useEffect(() => {
+    void fetch('/api/deb/info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setDebInfo(data);
+      })
+      .catch(() => undefined);
+  }, []);
 
   const activeBundle = CODEBASE_BUNDLES.find((b) => b.id === selectedBundleId) || CODEBASE_BUNDLES[0];
   const activeFile =
@@ -304,6 +327,60 @@ export function ControllersAndCodeView({
           </table>
         </div>
       </section>
+
+      {/* Prebuilt Debian Package (AMD64) */}
+      {debInfo && (
+        <section className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-md bg-[#1a212a] border border-[#2b333e] text-[#f59e0b]">
+                <Package className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#f3f6fa]">
+                  Prebuilt Debian Package (AMD64)
+                </h3>
+                <p className="text-xs text-[#8e99a8] mt-0.5">
+                  <span className="font-mono text-[#e6ecf2]">{debInfo.filename}</span> · {(debInfo.sizeBytes / 1024).toFixed(1)} KB · {debInfo.glibcTarget}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowDebContents((v) => !v)}
+                className="px-3 py-2 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#cbd5e1] hover:border-[#4b5563] cursor-pointer"
+              >
+                {showDebContents ? 'Hide Contents' : 'Package Contents'}
+              </button>
+              <a
+                href={debInfo.downloadUrl}
+                download={debInfo.filename}
+                className="flex items-center gap-1.5 px-4 py-2 rounded bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download .deb
+              </a>
+            </div>
+          </div>
+
+          <div className="bg-[#0b0e11] border border-[#1e252e] rounded px-3.5 py-2.5 font-mono text-[11px] text-[#cbd5e1] overflow-x-auto">
+            sudo apt install ./{debInfo.filename} &amp;&amp; sudo systemctl enable --now korsak-engine &amp;&amp; curl http://127.0.0.1:3001/api/health
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8e99a8]">
+            <span className="font-mono truncate">SHA-256: {debInfo.sha256}</span>
+            <span>{debInfo.opusMode}</span>
+          </div>
+
+          {showDebContents && (
+            <pre className="p-3 bg-[#0b0e11] border border-[#1e252e] rounded font-mono text-[11px] text-[#94a3b8] overflow-auto max-h-[220px]">
+              {debInfo.contents.join('\n')}
+            </pre>
+          )}
+        </section>
+      )}
 
       {/* Downloadable Codebases Browser */}
       <section className="flex flex-col gap-4">
