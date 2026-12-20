@@ -9,8 +9,11 @@ import {
   AlertTriangle,
   Network,
   ExternalLink,
+  Lock,
+  Upload,
+  RefreshCw,
 } from 'lucide-react';
-import type { GeneralSettings, UiThemeId } from '../types/intercom';
+import type { GeneralSettings, PanelTlsInfo, UiThemeId } from '../types/intercom';
 
 interface GeneralOptionsViewProps {
   uiTheme: UiThemeId;
@@ -116,6 +119,20 @@ export function GeneralOptionsView({
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [restartStatus, setRestartStatus] = useState<string | null>(null);
+  const [tlsInfo, setTlsInfo] = useState<PanelTlsInfo | null>(null);
+  const [certPem, setCertPem] = useState('');
+  const [keyPem, setKeyPem] = useState('');
+  const [caPem, setCaPem] = useState('');
+  const [tlsBusy, setTlsBusy] = useState(false);
+  const [tlsMessage, setTlsMessage] = useState<string | null>(null);
+  const [tlsError, setTlsError] = useState<string | null>(null);
+
+  const authHeaders = (json = true): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (json) h['Content-Type'] = 'application/json';
+    if (authToken) h.Authorization = `Bearer ${authToken}`;
+    return h;
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -128,6 +145,7 @@ export function GeneralOptionsView({
         setActiveRuntimePort(Number(data.activeRuntimePort) || 3000);
         setActivePanelPort(Number(data.activePanelPort) || 3080);
         setPanelServerActive(Boolean(data.panelServerActive));
+        if (data.panelTls) setTlsInfo(data.panelTls as PanelTlsInfo);
         if (data.hostIp) setHostIp(String(data.hostIp));
         setActiveWsPath(String(data.activeWsPath || '/ws'));
         setLastRestartAt(data.lastRestartAt || null);
@@ -215,12 +233,129 @@ export function GeneralOptionsView({
   const handleSelectTheme = (id: UiThemeId) => {
     onChangeTheme(id);
     setSettings((prev) => ({ ...prev, uiTheme: id }));
-    // Best-effort sync to server so exported settings stay aligned
     fetch('/api/general-settings', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(true),
       body: JSON.stringify({ uiTheme: id }),
     }).catch(() => {});
+  };
+
+  const handleReadPemFile = (
+    file: File | undefined,
+    setter: (content: string) => void
+  ) => {
+    if (!file) return;
+    if (file.size > 128 * 1024) {
+      setTlsError('Certificate/key file is too large (max 128 KB).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setter(typeof reader.result === 'string' ? reader.result : '');
+      setTlsError(null);
+      setTlsMessage(null);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleImportTls = async () => {
+    setTlsError(null);
+    setTlsMessage(null);
+    if (!certPem.trim() || !keyPem.trim()) {
+      setTlsError('Provide both a certificate PEM and a matching private key PEM.');
+      return;
+    }
+    setTlsBusy(true);
+    try {
+      const res = await fetch('/api/panel-tls/import', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ certPem, keyPem, caPem: caPem.trim() || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTlsError(data.error || 'Could not import TLS certificate.');
+        return;
+      }
+      setTlsInfo(data.info as PanelTlsInfo);
+      setCertPem('');
+      setKeyPem('');
+      setCaPem('');
+      setTlsMessage('Custom HTTPS certificate validated, saved, and applied live to the Virtual Panel port.');
+    } catch {
+      setTlsError('Network error while importing TLS certificate.');
+    } finally {
+      setTlsBusy(false);
+    }
+  };
+
+  const handleRevertDefaultTls = async () => {
+    setTlsBusy(true);
+    setTlsError(null);
+    setTlsMessage(null);
+    try {
+      const res = await fetch('/api/panel-tls/revert-default', {
+        method: 'POST',
+        headers: authHeaders(false),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTlsError(data.error || 'Could not revert certificate.');
+        return;
+      }
+      setTlsInfo(data.info as PanelTlsInfo);
+      setTlsMessage('Switched Virtual Panel port back to the default self-signed certificate.');
+    } catch {
+      setTlsError('Network error while reverting certificate.');
+    } finally {
+      setTlsBusy(false);
+    }
+  };
+
+  const handleRegenerateDefaultTls = async () => {
+    setTlsBusy(true);
+    setTlsError(null);
+    setTlsMessage(null);
+    try {
+      const res = await fetch('/api/panel-tls/regenerate-default', {
+        method: 'POST',
+        headers: authHeaders(false),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setTlsError(data.error || 'Could not regenerate default certificate.');
+        return;
+      }
+      setTlsInfo(data.info as PanelTlsInfo);
+      setTlsMessage('Generated a new default self-signed certificate with current LAN IP and hostname SANs.');
+    } catch {
+      setTlsError('Network error while regenerating default certificate.');
+    } finally {
+      setTlsBusy(false);
+    }
+  };
+
+  const handleDownloadPublicCert = async () => {
+    setTlsError(null);
+    try {
+      const res = await fetch('/api/panel-tls/download-cert', {
+        headers: authHeaders(false),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setTlsError((d as { error?: string }).error || 'Could not download public certificate.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'korsak-virtual-panel.crt';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setTlsError('Network error while downloading certificate.');
+    }
   };
 
   const handleDownloadEnv = () => {
@@ -229,6 +364,9 @@ export function GeneralOptionsView({
       `KORSAK_BIND_INTERFACE=${settings.bindInterface}`,
       `KORSAK_HTTP_PORT=${settings.httpControlPort}`,
       `KORSAK_PANEL_PORT=${settings.panelPort}`,
+      'KORSAK_PANEL_HTTPS=true',
+      'KORSAK_PANEL_TLS_CERT=tls-certs/custom-panel.crt',
+      'KORSAK_PANEL_TLS_KEY=tls-certs/custom-panel.key',
       `KORSAK_WS_PORT=${settings.wsPort}`,
       `KORSAK_WS_PATH=${settings.wsPath}`,
       `KORSAK_AES67_BASE_PORT=${settings.aes67BasePort}`,
@@ -252,7 +390,10 @@ export function GeneralOptionsView({
     setErrorMessage(null);
     setConfirmRestart(false);
     try {
-      const res = await fetch('/api/system/restart', { method: 'POST' });
+      const res = await fetch('/api/system/restart', {
+        method: 'POST',
+        headers: authHeaders(false),
+      });
       const data = await res.json();
       if (!res.ok) {
         setErrorMessage(data.error || 'Restart request was rejected.');
@@ -452,13 +593,13 @@ export function GeneralOptionsView({
           <div className="flex flex-col gap-0.5">
             <div className="text-[#e6ecf2] font-medium">
               End-User Virtual Panel Endpoint:{' '}
-              <span className="font-mono text-[#86efac]">http://{hostIp}:{activePanelPort}</span>
+              <span className="font-mono text-[#86efac]">https://{hostIp}:{activePanelPort}</span>
               <span className="ml-2 font-mono text-[10px] text-[#94a3b8]">
-                ({panelServerActive ? 'listener active' : 'restart standalone host to bind'})
+                ({panelServerActive ? 'HTTPS listener active' : 'restart standalone host to bind'})
               </span>
             </div>
             <div className="text-[11px] text-[#8e99a8]">
-              This dedicated port serves only the Virtual Panel interface and blocks all configuration, matrix, routing, and admin API routes.
+              This dedicated HTTPS/WSS port serves only the Virtual Panel interface, enables browser microphone APIs on Windows Edge/Chrome, and blocks all admin API routes.
             </div>
           </div>
           <a
@@ -468,6 +609,202 @@ export function GeneralOptionsView({
             <ExternalLink className="w-3.5 h-3.5" />
             Open Panel-Only View
           </a>
+        </div>
+      </section>
+
+      {/* Virtual Panel HTTPS / TLS Certificate Management */}
+      <section className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Lock className="w-4 h-4 text-[#f59e0b]" />
+            <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+              Virtual Panel HTTPS Certificate (Port {activePanelPort})
+            </h3>
+            {tlsInfo && (
+              <span
+                className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                  tlsInfo.isExpired
+                    ? 'border-[#ef4444]/50 bg-[#ef4444]/10 text-[#fca5a5]'
+                    : tlsInfo.mode === 'custom'
+                    ? 'border-[#22c55e]/50 bg-[#22c55e]/10 text-[#86efac]'
+                    : 'border-[#f59e0b]/50 bg-[#f59e0b]/10 text-[#fde68a]'
+                }`}
+              >
+                {tlsInfo.isExpired
+                  ? 'EXPIRED'
+                  : tlsInfo.mode === 'custom'
+                  ? 'Custom Imported'
+                  : 'Default Self-Signed'}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadPublicCert}
+              disabled={tlsBusy}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border border-[#2b333e] bg-[#0b0e11] text-[#cbd5e1] hover:border-[#f59e0b] cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Public .crt
+            </button>
+            <button
+              type="button"
+              onClick={handleRegenerateDefaultTls}
+              disabled={tlsBusy}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border border-[#2b333e] bg-[#0b0e11] text-[#cbd5e1] hover:border-[#f59e0b] cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Regenerate Default
+            </button>
+            {tlsInfo?.mode === 'custom' && (
+              <button
+                type="button"
+                onClick={handleRevertDefaultTls}
+                disabled={tlsBusy}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border border-[#2b333e] bg-[#0b0e11] text-[#fde68a] hover:border-[#f59e0b] cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Revert to Default
+              </button>
+            )}
+          </div>
+        </div>
+
+        <p className="text-xs text-[#8e99a8]">
+          Virtual Panels run over HTTPS/WSS so Windows Edge and Chrome expose microphone and system audio devices. Starts with an auto-generated self-signed certificate; import your own CA-signed certificate and private key below to remove browser trust warnings. Changes apply live without restarting.
+        </p>
+
+        {tlsInfo && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-md bg-[#0b0e11] border border-[#232a33] text-xs">
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-[10px] text-[#64748b] uppercase tracking-wider">Subject</span>
+              <span className="font-mono text-[#e6ecf2] truncate" title={tlsInfo.subject}>{tlsInfo.subject}</span>
+            </div>
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-[10px] text-[#64748b] uppercase tracking-wider">Issuer</span>
+              <span className="font-mono text-[#cbd5e1] truncate" title={tlsInfo.issuer}>{tlsInfo.issuer}</span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[10px] text-[#64748b] uppercase tracking-wider">Validity</span>
+              <span className="font-mono text-[#e6ecf2]">
+                {tlsInfo.validTo}{' '}
+                <span className={tlsInfo.daysRemaining < 30 ? 'text-[#f59e0b]' : 'text-[#86efac]'}>
+                  ({tlsInfo.daysRemaining}d left)
+                </span>
+              </span>
+            </div>
+            <div className="flex flex-col gap-0.5 min-w-0">
+              <span className="text-[10px] text-[#64748b] uppercase tracking-wider">SHA-256 Fingerprint</span>
+              <span className="font-mono text-[10px] text-[#94a3b8] truncate" title={tlsInfo.fingerprint256}>
+                {tlsInfo.fingerprint256}
+              </span>
+            </div>
+            {tlsInfo.san.length > 0 && (
+              <div className="md:col-span-2 flex flex-col gap-0.5 min-w-0">
+                <span className="text-[10px] text-[#64748b] uppercase tracking-wider">Subject Alternative Names</span>
+                <span className="font-mono text-[11px] text-[#7dd3fc] break-all">
+                  {tlsInfo.san.join(', ')}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tlsMessage && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-md border border-[#22c55e]/40 bg-[#22c55e]/10 text-xs text-[#86efac]">
+            <Check className="w-4 h-4 shrink-0" />
+            {tlsMessage}
+          </div>
+        )}
+        {tlsError && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 text-xs text-[#fca5a5]">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            {tlsError}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 pt-2 border-t border-[#232a33]">
+          <div className="flex flex-col gap-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[#cbd5e1] font-medium">Certificate PEM (.crt / .pem)</span>
+              <label className="text-[10px] text-[#f59e0b] hover:underline cursor-pointer">
+                Choose file
+                <input
+                  type="file"
+                  accept=".crt,.pem,.cer,.txt"
+                  className="hidden"
+                  onChange={(e) => handleReadPemFile(e.target.files?.[0], setCertPem)}
+                />
+              </label>
+            </div>
+            <textarea
+              rows={4}
+              value={certPem}
+              onChange={(e) => setCertPem(e.target.value)}
+              placeholder="-----BEGIN CERTIFICATE-----&#10;..."
+              className="p-2.5 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono text-[10px] text-[#e6ecf2] focus:outline-none focus:border-[#f59e0b] resize-y"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[#cbd5e1] font-medium">Private Key PEM (.key / .pem)</span>
+              <label className="text-[10px] text-[#f59e0b] hover:underline cursor-pointer">
+                Choose file
+                <input
+                  type="file"
+                  accept=".key,.pem,.txt"
+                  className="hidden"
+                  onChange={(e) => handleReadPemFile(e.target.files?.[0], setKeyPem)}
+                />
+              </label>
+            </div>
+            <textarea
+              rows={4}
+              value={keyPem}
+              onChange={(e) => setKeyPem(e.target.value)}
+              placeholder="-----BEGIN PRIVATE KEY-----&#10;..."
+              className="p-2.5 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono text-[10px] text-[#e6ecf2] focus:outline-none focus:border-[#f59e0b] resize-y"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[#cbd5e1] font-medium">Intermediate CA Chain (optional)</span>
+              <label className="text-[10px] text-[#f59e0b] hover:underline cursor-pointer">
+                Choose file
+                <input
+                  type="file"
+                  accept=".crt,.pem,.ca,.cer,.txt"
+                  className="hidden"
+                  onChange={(e) => handleReadPemFile(e.target.files?.[0], setCaPem)}
+                />
+              </label>
+            </div>
+            <textarea
+              rows={4}
+              value={caPem}
+              onChange={(e) => setCaPem(e.target.value)}
+              placeholder="-----BEGIN CERTIFICATE-----&#10;(optional chain)"
+              className="p-2.5 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono text-[10px] text-[#e6ecf2] focus:outline-none focus:border-[#f59e0b] resize-y"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[11px] text-[#64748b]">
+            Private keys are validated against the certificate on the server, saved with owner-only file permissions, and never sent back to browsers.
+          </span>
+          <button
+            type="button"
+            onClick={handleImportTls}
+            disabled={tlsBusy}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            {tlsBusy ? 'Applying…' : 'Import & Apply Live'}
+          </button>
         </div>
       </section>
 

@@ -1,4 +1,5 @@
 import http from 'http';
+import https from 'https';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -83,6 +84,14 @@ import {
   detectPrimaryIpv4,
   sanitizeMdnsId,
 } from './server/mdnsDiscovery';
+import {
+  ensurePanelTlsMaterial,
+  getActivePublicCertPem,
+  getPanelTlsInfo,
+  importCustomPanelTls,
+  regenerateDefaultPanelTls,
+  revertToDefaultPanelTls,
+} from './server/tlsStore';
 
 const PORT = 3000;
 
@@ -545,6 +554,7 @@ const clients = new Map<string, ClientEntry>();
 let panelServerActive = false;
 let panelServerError: string | null = null;
 let panelServerPortActive = Number(process.env.KORSAK_PANEL_PORT) || 3080;
+let activePanelHttpsServer: https.Server | null = null;
 
 function recomputeDerivedState() {
   const talkCountPerDest = new Map<string, number>();
@@ -2454,16 +2464,89 @@ async function startServer() {
   });
 
   app.get('/api/panel-server/info', (_req, res) => {
+    const ip = detectPrimaryIpv4();
     res.json({
       panelPort: generalSettings.panelPort,
       activePort: panelServerPortActive,
+      protocol: 'https',
       active: panelServerActive,
       error: panelServerError,
-      hostIp: detectPrimaryIpv4(),
+      hostIp: ip,
       controlPort: PORT,
-      lanUrl: `http://${detectPrimaryIpv4()}:${panelServerPortActive}`,
+      lanUrl: `https://${ip}:${panelServerPortActive}`,
       previewUrl: '/?mode=panel',
+      tls: getPanelTlsInfo(),
     });
+  });
+
+  // Virtual Panel HTTPS TLS certificate inspection, download, import & reset (no private key ever returned)
+  app.get('/api/panel-tls', (req, res) => {
+    if (!requirePermission(req, res, 'systemOptions')) return;
+    const ip = detectPrimaryIpv4();
+    res.json({
+      info: getPanelTlsInfo(),
+      panelPort: panelServerPortActive,
+      protocol: 'https',
+      lanUrl: `https://${ip}:${panelServerPortActive}`,
+    });
+  });
+
+  app.get('/api/panel-tls/download-cert', (req, res) => {
+    if (!requirePermission(req, res, 'systemOptions')) return;
+    const certPem = getActivePublicCertPem();
+    res.setHeader('Content-Type', 'application/x-x509-ca-cert');
+    res.setHeader('Content-Disposition', 'attachment; filename="korsak-virtual-panel.crt"');
+    res.send(certPem);
+  });
+
+  app.post('/api/panel-tls/import', (req, res) => {
+    if (!requirePermission(req, res, 'systemOptions')) return;
+    const body = (req.body || {}) as { certPem?: string; keyPem?: string; caPem?: string };
+    const result = importCustomPanelTls({
+      certPem: String(body.certPem || ''),
+      keyPem: String(body.keyPem || ''),
+      caPem: body.caPem ? String(body.caPem) : undefined,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    if (activePanelHttpsServer) {
+      try {
+        activePanelHttpsServer.setSecureContext({
+          cert: result.material.cert,
+          key: result.material.key,
+          ca: result.material.ca,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? `Failed to apply certificate live: ${err.message}` : 'Failed to apply certificate.',
+        });
+        return;
+      }
+    }
+    pushEngineLog('info', 'tls', `Imported custom HTTPS certificate for Virtual Panel port (${result.material.info.subject})`);
+    res.json({ ok: true, info: result.material.info });
+  });
+
+  app.post('/api/panel-tls/revert-default', (req, res) => {
+    if (!requirePermission(req, res, 'systemOptions')) return;
+    const mat = revertToDefaultPanelTls([detectPrimaryIpv4()]);
+    if (activePanelHttpsServer) {
+      activePanelHttpsServer.setSecureContext({ cert: mat.cert, key: mat.key });
+    }
+    pushEngineLog('info', 'tls', 'Reverted Virtual Panel HTTPS port to default self-signed certificate');
+    res.json({ ok: true, info: mat.info });
+  });
+
+  app.post('/api/panel-tls/regenerate-default', (req, res) => {
+    if (!requirePermission(req, res, 'systemOptions')) return;
+    const mat = regenerateDefaultPanelTls([detectPrimaryIpv4()]);
+    if (activePanelHttpsServer) {
+      activePanelHttpsServer.setSecureContext({ cert: mat.cert, key: mat.key });
+    }
+    pushEngineLog('info', 'tls', 'Regenerated default self-signed HTTPS certificate for Virtual Panel port');
+    res.json({ ok: true, info: mat.info });
   });
 
   // Virtual Panel Authentication (Bearer token held in JS memory)
@@ -2638,8 +2721,10 @@ async function startServer() {
       settings: generalSettings,
       activeRuntimePort: PORT,
       activePanelPort: panelServerPortActive,
+      panelProtocol: 'https',
       panelServerActive,
       panelServerError,
+      panelTls: getPanelTlsInfo(),
       hostIp: detectPrimaryIpv4(),
       activeWsPath: '/ws',
       previewLockedToPort3000: true,
@@ -4028,6 +4113,7 @@ async function startServer() {
     res.json({
       panelPort: generalSettings.panelPort,
       activePort: panelServerPortActive,
+      protocol: 'https',
       active: panelServerActive,
       panelOnly: true,
     });
@@ -4154,14 +4240,24 @@ async function startServer() {
     });
   }
 
-  const panelServer = http.createServer(panelApp);
+  const initialTls = ensurePanelTlsMaterial([detectPrimaryIpv4()]);
+  const panelServer = https.createServer(
+    {
+      cert: initialTls.cert,
+      key: initialTls.key,
+      ca: initialTls.ca,
+      minVersion: 'TLSv1.2',
+    },
+    panelApp
+  );
+  activePanelHttpsServer = panelServer;
   const panelWss = new WebSocketServer({ server: panelServer, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
   panelWss.on('connection', (ws) => attachWsClient(ws, true));
 
   panelServer.on('error', (err) => {
     panelServerActive = false;
     panelServerError = err.message;
-    console.warn(`Virtual Panel port ${panelServerPortActive} unavailable: ${err.message}`);
+    console.warn(`Virtual Panel HTTPS port ${panelServerPortActive} unavailable: ${err.message}`);
   });
 
   // Start real 1 Hz host CPU & DSP audio-deadline telemetry loop
@@ -4183,7 +4279,9 @@ async function startServer() {
   panelServer.listen(panelServerPortActive, '0.0.0.0', () => {
     panelServerActive = true;
     panelServerError = null;
-    console.log(`Korsak Virtual Panel server listening on http://0.0.0.0:${panelServerPortActive}`);
+    console.log(
+      `Korsak Virtual Panel HTTPS server listening on https://0.0.0.0:${panelServerPortActive} (${initialTls.info.mode} cert)`
+    );
   });
 }
 

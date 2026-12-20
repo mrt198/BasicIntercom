@@ -18,6 +18,21 @@ export interface GeneralSettings {
   restartRequiresConfirmation: boolean;
 }
 
+export interface PanelTlsInfo {
+  mode: 'default' | 'custom';
+  subject: string;
+  issuer: string;
+  validFrom: string;
+  validTo: string;
+  daysRemaining: number;
+  isExpired: boolean;
+  isSelfSigned: boolean;
+  fingerprint256: string;
+  san: string[];
+  hasCaChain: boolean;
+  updatedAt: number;
+}
+
 export type EqBandType = 'lowshelf' | 'peaking' | 'highshelf';
 
 export interface EqBand {
