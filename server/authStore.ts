@@ -1,11 +1,18 @@
 import crypto from 'crypto';
 import QRCode from 'qrcode';
-import type {
-  AuthSession,
-  InviteRecord,
-  PanelUserSummary,
-  SecuritySettings,
+import {
+  type AuthSession,
+  type InviteRecord,
+  type LdapConfig,
+  type LdapRoleMapping,
+  type PanelUserSummary,
+  type SecuritySettings,
+  type UserPermissions,
+  type UserRole,
+  createEmptyPermissions,
+  createPermissionsForRole,
 } from '../src/types/intercom';
+import { authenticateViaLdap, testLdapConnection, validateLdapUrl } from './ldapClient';
 
 interface StoredPanelUser extends PanelUserSummary {
   passwordSalt: string;
@@ -24,7 +31,9 @@ const SESSION_SECRET =
 const DEFAULT_TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const MAX_USERS = 200;
 const MAX_INVITES = 200;
+const MAX_LDAP_MAPPINGS = 200;
 const MAX_REVOKED_TOKENS = 5000;
+const MAX_LDAP_SESSIONS = 500;
 const LOGIN_WINDOW_MS = 60_000;
 const MAX_LOGIN_ATTEMPTS_PER_WINDOW = 10;
 
@@ -32,6 +41,8 @@ const users = new Map<string, StoredPanelUser>();
 const invites = new Map<string, StoredInvite>();
 const revokedTokens = new Set<string>();
 const loginAttempts = new Map<string, number[]>();
+const ldapSessions = new Map<string, { user: PanelUserSummary; expiresAt: number }>();
+const ldapMappings = new Map<string, LdapRoleMapping>();
 
 let securitySettings: SecuritySettings = {
   requirePanelAuth: false, // Off by default in local preview; operators can enable with 1 click after adding users
@@ -42,6 +53,82 @@ let securitySettings: SecuritySettings = {
   turnServerUrl: process.env.KORSAK_TURN_URL || 'turns:turn.your-studio.example:443?transport=tcp',
   turnTlsPort: 443,
 };
+
+let ldapBindPassword: string = process.env.KORSAK_LDAP_BIND_PASSWORD || '';
+
+let ldapConfig: LdapConfig = {
+  enabled: false,
+  url: '',
+  startTls: false,
+  rejectUnauthorized: true,
+  baseDn: 'dc=studio,dc=example,dc=com',
+  bindDn: '',
+  bindPasswordSet: Boolean(ldapBindPassword),
+  userSearchBase: 'ou=users,dc=studio,dc=example,dc=com',
+  userFilter: '(uid={{username}})',
+  groupSearchBase: 'ou=groups,dc=studio,dc=example,dc=com',
+  groupFilter: '(|(member={{dn}})(memberUid={{username}}))',
+  defaultRole: 'user',
+};
+
+function sanitizeStr(raw: unknown, maxLen: number, fallback = ''): string {
+  if (typeof raw !== 'string') return fallback;
+  return raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLen);
+}
+
+export function normalizeRole(raw: unknown): UserRole {
+  if (raw === 'admin' || raw === 'config' || raw === 'user' || raw === 'custom') return raw;
+  if (raw === 'operator') return 'user';
+  return 'user';
+}
+
+export function sanitizePermissions(raw: unknown, fallbackRole: UserRole = 'user'): UserPermissions {
+  const base =
+    fallbackRole === 'admin' || fallbackRole === 'config' || fallbackRole === 'user'
+      ? createPermissionsForRole(fallbackRole)
+      : createEmptyPermissions();
+  if (!raw || typeof raw !== 'object') return base;
+  const p = raw as Partial<Record<keyof UserPermissions, unknown>>;
+  return {
+    panelOperate: typeof p.panelOperate === 'boolean' ? p.panelOperate : base.panelOperate,
+    panelLayouts: typeof p.panelLayouts === 'boolean' ? p.panelLayouts : base.panelLayouts,
+    panelTypes: typeof p.panelTypes === 'boolean' ? p.panelTypes : base.panelTypes,
+    dsp: typeof p.dsp === 'boolean' ? p.dsp : base.dsp,
+    ifb: typeof p.ifb === 'boolean' ? p.ifb : base.ifb,
+    channels: typeof p.channels === 'boolean' ? p.channels : base.channels,
+    routing: typeof p.routing === 'boolean' ? p.routing : base.routing,
+    aes67: typeof p.aes67 === 'boolean' ? p.aes67 : base.aes67,
+    configs: typeof p.configs === 'boolean' ? p.configs : base.configs,
+    systemOptions: typeof p.systemOptions === 'boolean' ? p.systemOptions : base.systemOptions,
+    accessControl: typeof p.accessControl === 'boolean' ? p.accessControl : base.accessControl,
+  };
+}
+
+export function mergePermissions(a: UserPermissions, b: UserPermissions): UserPermissions {
+  return {
+    panelOperate: a.panelOperate || b.panelOperate,
+    panelLayouts: a.panelLayouts || b.panelLayouts,
+    panelTypes: a.panelTypes || b.panelTypes,
+    dsp: a.dsp || b.dsp,
+    ifb: a.ifb || b.ifb,
+    channels: a.channels || b.channels,
+    routing: a.routing || b.routing,
+    aes67: a.aes67 || b.aes67,
+    configs: a.configs || b.configs,
+    systemOptions: a.systemOptions || b.systemOptions,
+    accessControl: a.accessControl || b.accessControl,
+  };
+}
+
+export function deriveRoleLabel(perms: UserPermissions): UserRole {
+  const presets: Array<'admin' | 'config' | 'user'> = ['admin', 'config', 'user'];
+  for (const r of presets) {
+    const p = createPermissionsForRole(r);
+    const matches = (Object.keys(p) as Array<keyof UserPermissions>).every((k) => p[k] === perms[k]);
+    if (matches) return r;
+  }
+  return 'custom';
+}
 
 function hashPassword(password: string, saltHex: string): string {
   return crypto.scryptSync(password, Buffer.from(saltHex, 'hex'), 64).toString('hex');
@@ -69,6 +156,8 @@ function toSummary(u: StoredPanelUser): PanelUserSummary {
     displayName: u.displayName,
     allowedPanelIds: [...u.allowedPanelIds],
     role: u.role,
+    permissions: { ...u.permissions },
+    source: 'local',
     createdAt: u.createdAt,
     lastLoginAt: u.lastLoginAt,
   };
@@ -139,7 +228,8 @@ export function createPanelUser(params: {
   password: string;
   displayName?: string;
   allowedPanelIds?: string[];
-  role?: 'operator' | 'admin';
+  role?: string;
+  permissions?: Partial<UserPermissions>;
 }): { ok: true; user: PanelUserSummary } | { ok: false; error: string } {
   if (users.size >= MAX_USERS) {
     return { ok: false, error: `Maximum account limit (${MAX_USERS}) reached.` };
@@ -156,15 +246,28 @@ export function createPanelUser(params: {
       return { ok: false, error: `Username "${username}" already exists.` };
     }
   }
+
+  const baseRole = normalizeRole(params.role);
+  const permissions = params.permissions
+    ? sanitizePermissions(params.permissions, baseRole)
+    : baseRole === 'admin' || baseRole === 'config' || baseRole === 'user'
+    ? createPermissionsForRole(baseRole)
+    : createPermissionsForRole('user');
+  const finalRole = deriveRoleLabel(permissions);
+
   const salt = crypto.randomBytes(16).toString('hex');
   const passwordHashHex = hashPassword(params.password, salt);
   const id = crypto.randomUUID();
   const user: StoredPanelUser = {
     id,
     username,
-    displayName: (params.displayName || username).trim().slice(0, 60),
-    allowedPanelIds: Array.isArray(params.allowedPanelIds) ? params.allowedPanelIds.slice(0, 32) : [],
-    role: params.role === 'admin' ? 'admin' : 'operator',
+    displayName: sanitizeStr(params.displayName || username, 60, username),
+    allowedPanelIds: Array.isArray(params.allowedPanelIds)
+      ? params.allowedPanelIds.filter((s) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(s)).slice(0, 64)
+      : [],
+    role: finalRole,
+    permissions,
+    source: 'local',
     createdAt: Date.now(),
     passwordSalt: salt,
     passwordHashHex,
@@ -173,16 +276,230 @@ export function createPanelUser(params: {
   return { ok: true, user: toSummary(user) };
 }
 
+export function updatePanelUser(
+  userId: string,
+  patch: {
+    displayName?: string;
+    password?: string;
+    allowedPanelIds?: string[];
+    role?: string;
+    permissions?: Partial<UserPermissions>;
+  }
+): { ok: true; user: PanelUserSummary } | { ok: false; error: string } {
+  const user = users.get(userId);
+  if (!user) return { ok: false, error: 'User not found.' };
+
+  if (typeof patch.displayName === 'string') {
+    user.displayName = sanitizeStr(patch.displayName, 60, user.username);
+  }
+  if (typeof patch.password === 'string' && patch.password.length > 0) {
+    if (patch.password.length < 8 || patch.password.length > 256) {
+      return { ok: false, error: 'Password must be 8–256 characters long.' };
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    user.passwordSalt = salt;
+    user.passwordHashHex = hashPassword(patch.password, salt);
+  }
+  if (Array.isArray(patch.allowedPanelIds)) {
+    user.allowedPanelIds = patch.allowedPanelIds
+      .filter((s) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(s))
+      .slice(0, 64);
+  }
+  if (patch.permissions) {
+    user.permissions = sanitizePermissions(patch.permissions, patch.role ? normalizeRole(patch.role) : user.role);
+    user.role = deriveRoleLabel(user.permissions);
+  } else if (patch.role) {
+    const nr = normalizeRole(patch.role);
+    if (nr === 'admin' || nr === 'config' || nr === 'user') {
+      user.permissions = createPermissionsForRole(nr);
+      user.role = nr;
+    }
+  }
+  return { ok: true, user: toSummary(user) };
+}
+
 export function deletePanelUser(userId: string): boolean {
   return users.delete(userId);
 }
 
-export function authenticatePanelUser(
+// --- LDAP Configuration & User/Group Role Mappings ---
+
+export function getLdapConfig(): LdapConfig {
+  return {
+    ...ldapConfig,
+    bindPasswordSet: Boolean(ldapBindPassword),
+  };
+}
+
+export function updateLdapConfig(
+  patch: Partial<LdapConfig> & { bindPassword?: string; clearBindPassword?: boolean }
+): { ok: true; config: LdapConfig } | { ok: false; error: string } {
+  const next: LdapConfig = { ...ldapConfig };
+  if (typeof patch.url === 'string') {
+    const trimmed = patch.url.trim();
+    if (trimmed) {
+      const check = validateLdapUrl(trimmed);
+      if (!check.ok) return { ok: false, error: check.error };
+      next.url = check.normalized;
+    } else {
+      next.url = '';
+    }
+  }
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+  if (typeof patch.startTls === 'boolean') next.startTls = patch.startTls;
+  if (typeof patch.rejectUnauthorized === 'boolean') next.rejectUnauthorized = patch.rejectUnauthorized;
+  if (typeof patch.baseDn === 'string') next.baseDn = sanitizeStr(patch.baseDn, 200);
+  if (typeof patch.bindDn === 'string') next.bindDn = sanitizeStr(patch.bindDn, 200);
+  if (typeof patch.userSearchBase === 'string') next.userSearchBase = sanitizeStr(patch.userSearchBase, 200);
+  if (typeof patch.userFilter === 'string') next.userFilter = sanitizeStr(patch.userFilter, 160, '(uid={{username}})');
+  if (typeof patch.groupSearchBase === 'string') next.groupSearchBase = sanitizeStr(patch.groupSearchBase, 200);
+  if (typeof patch.groupFilter === 'string') {
+    next.groupFilter = sanitizeStr(patch.groupFilter, 200, '(|(member={{dn}})(memberUid={{username}}))');
+  }
+  if (
+    patch.defaultRole === 'none' ||
+    patch.defaultRole === 'user' ||
+    patch.defaultRole === 'config' ||
+    patch.defaultRole === 'admin'
+  ) {
+    next.defaultRole = patch.defaultRole;
+  }
+
+  if (patch.clearBindPassword) {
+    ldapBindPassword = '';
+  } else if (typeof patch.bindPassword === 'string' && patch.bindPassword.length > 0) {
+    ldapBindPassword = patch.bindPassword.slice(0, 256);
+  }
+
+  next.bindPasswordSet = Boolean(ldapBindPassword);
+  ldapConfig = next;
+  return { ok: true, config: getLdapConfig() };
+}
+
+export async function runLdapConnectionTest() {
+  return testLdapConnection(getLdapConfig(), ldapBindPassword);
+}
+
+export function listLdapMappings(): LdapRoleMapping[] {
+  return Array.from(ldapMappings.values()).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function createLdapMapping(params: {
+  matchType: 'user' | 'group';
+  identifier: string;
+  label?: string;
+  role?: string;
+  permissions?: Partial<UserPermissions>;
+  allowedPanelIds?: string[];
+}): { ok: true; mapping: LdapRoleMapping } | { ok: false; error: string } {
+  if (ldapMappings.size >= MAX_LDAP_MAPPINGS) {
+    return { ok: false, error: `Maximum of ${MAX_LDAP_MAPPINGS} LDAP mappings reached.` };
+  }
+  const matchType = params.matchType === 'group' ? 'group' : 'user';
+  const identifier = sanitizeStr(params.identifier, 200);
+  if (!identifier) {
+    return { ok: false, error: 'Enter an LDAP username, DN, or group CN/DN.' };
+  }
+  const baseRole = normalizeRole(params.role);
+  const permissions = params.permissions
+    ? sanitizePermissions(params.permissions, baseRole)
+    : baseRole === 'admin' || baseRole === 'config' || baseRole === 'user'
+    ? createPermissionsForRole(baseRole)
+    : createPermissionsForRole('user');
+  const mapping: LdapRoleMapping = {
+    id: crypto.randomUUID(),
+    matchType,
+    identifier,
+    label: sanitizeStr(params.label || identifier, 64, identifier),
+    role: deriveRoleLabel(permissions),
+    permissions,
+    allowedPanelIds: Array.isArray(params.allowedPanelIds)
+      ? params.allowedPanelIds.filter((s) => typeof s === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(s)).slice(0, 64)
+      : [],
+    createdAt: Date.now(),
+  };
+  ldapMappings.set(mapping.id, mapping);
+  return { ok: true, mapping };
+}
+
+export function deleteLdapMapping(id: string): boolean {
+  return ldapMappings.delete(id);
+}
+
+function resolveLdapAccess(username: string, userDn: string, groups: string[]): {
+  role: UserRole;
+  permissions: UserPermissions;
+  allowedPanelIds: string[];
+} | null {
+  const userLower = username.toLowerCase();
+  const dnLower = userDn.toLowerCase();
+  const groupsLower = new Set(groups.map((g) => g.toLowerCase()));
+
+  let matchedAny = false;
+  let merged = createEmptyPermissions();
+  const panelSet = new Set<string>();
+
+  for (const m of ldapMappings.values()) {
+    const idLower = m.identifier.toLowerCase();
+    const isMatch =
+      (m.matchType === 'user' && (idLower === userLower || idLower === dnLower)) ||
+      (m.matchType === 'group' && groupsLower.has(idLower));
+    if (isMatch) {
+      matchedAny = true;
+      merged = mergePermissions(merged, m.permissions);
+      m.allowedPanelIds.forEach((pid) => panelSet.add(pid));
+    }
+  }
+
+  if (matchedAny) {
+    return {
+      role: deriveRoleLabel(merged),
+      permissions: merged,
+      allowedPanelIds: Array.from(panelSet),
+    };
+  }
+
+  if (ldapConfig.defaultRole === 'none') {
+    return null;
+  }
+  const defPerms = createPermissionsForRole(ldapConfig.defaultRole);
+  return {
+    role: ldapConfig.defaultRole,
+    permissions: defPerms,
+    allowedPanelIds: [],
+  };
+}
+
+function issueToken(user: PanelUserSummary, isEncryptedTransport: boolean): AuthSession {
+  const now = Date.now();
+  const expiresAt = now + DEFAULT_TOKEN_TTL_MS;
+  const jti = crypto.randomUUID();
+  const payload = { sub: user.id, u: user.username, src: user.source || 'local', exp: expiresAt, jti };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = signPayload(payloadB64);
+
+  if (user.source === 'ldap') {
+    if (ldapSessions.size >= MAX_LDAP_SESSIONS) {
+      const firstKey = ldapSessions.keys().next().value;
+      if (firstKey) ldapSessions.delete(firstKey);
+    }
+    ldapSessions.set(user.id, { user, expiresAt });
+  }
+
+  return {
+    token: `${payloadB64}.${sig}`,
+    user,
+    expiresAt,
+    encryptedTransport: isEncryptedTransport,
+  };
+}
+
+export async function authenticatePanelUser(
   usernameRaw: string,
   passwordRaw: string,
   isEncryptedTransport: boolean,
   clientKey = 'unknown'
-): { ok: true; session: AuthSession } | { ok: false; error: string } {
+): Promise<{ ok: true; session: AuthSession } | { ok: false; error: string }> {
   const now = Date.now();
   const rateKey = `${clientKey}:${String(usernameRaw || '').trim().toLowerCase().slice(0, 32)}`;
   const recent = (loginAttempts.get(rateKey) || []).filter((ts) => now - ts < LOGIN_WINDOW_MS);
@@ -199,27 +516,42 @@ export function authenticatePanelUser(
       break;
     }
   }
-  if (!matched || !verifyPassword(password, matched.passwordSalt, matched.passwordHashHex)) {
-    recent.push(now);
-    loginAttempts.set(rateKey, recent);
-    if (loginAttempts.size > 1000) loginAttempts.clear();
-    return { ok: false, error: 'Invalid username or password.' };
+  if (matched && verifyPassword(password, matched.passwordSalt, matched.passwordHashHex)) {
+    loginAttempts.delete(rateKey);
+    matched.lastLoginAt = now;
+    return { ok: true, session: issueToken(toSummary(matched), isEncryptedTransport) };
   }
-  loginAttempts.delete(rateKey);
-  matched.lastLoginAt = now;
-  const expiresAt = now + DEFAULT_TOKEN_TTL_MS;
-  const payload = { sub: matched.id, u: matched.username, exp: expiresAt, jti: crypto.randomUUID() };
-  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
-  const sig = signPayload(payloadB64);
-  return {
-    ok: true,
-    session: {
-      token: `${payloadB64}.${sig}`,
-      user: toSummary(matched),
-      expiresAt,
-      encryptedTransport: isEncryptedTransport,
-    },
-  };
+
+  // Fallback to LDAP directory authentication when enabled
+  if (ldapConfig.enabled && ldapConfig.url) {
+    const ldapRes = await authenticateViaLdap(getLdapConfig(), ldapBindPassword, username, password);
+    if (ldapRes.ok) {
+      const access = resolveLdapAccess(username, ldapRes.userDn, ldapRes.groups);
+      if (!access) {
+        return { ok: false, error: 'Your LDAP account is not assigned to any Korsak access role.' };
+      }
+      loginAttempts.delete(rateKey);
+      const summary: PanelUserSummary = {
+        id: `ldap:${crypto.createHash('sha256').update(ldapRes.userDn).digest('hex').slice(0, 20)}`,
+        username,
+        displayName: ldapRes.displayName,
+        allowedPanelIds: access.allowedPanelIds,
+        role: access.role,
+        permissions: access.permissions,
+        source: 'ldap',
+        ldapDn: ldapRes.userDn,
+        ldapGroups: ldapRes.groups,
+        createdAt: now,
+        lastLoginAt: now,
+      };
+      return { ok: true, session: issueToken(summary, isEncryptedTransport) };
+    }
+  }
+
+  recent.push(now);
+  loginAttempts.set(rateKey, recent);
+  if (loginAttempts.size > 1000) loginAttempts.clear();
+  return { ok: false, error: 'Invalid username or password.' };
 }
 
 export function verifySessionToken(token: string | undefined | null): PanelUserSummary | null {
@@ -237,9 +569,15 @@ export function verifySessionToken(token: string | undefined | null): PanelUserS
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
       sub: string;
+      src?: string;
       exp: number;
     };
     if (!parsed.exp || Date.now() > parsed.exp) return null;
+    if (parsed.src === 'ldap') {
+      const entry = ldapSessions.get(parsed.sub);
+      if (!entry || Date.now() > entry.expiresAt) return null;
+      return { ...entry.user, permissions: { ...entry.user.permissions } };
+    }
     const user = users.get(parsed.sub);
     return user ? toSummary(user) : null;
   } catch {
@@ -303,7 +641,7 @@ export async function createInvite(params: {
 
   const record: StoredInvite = {
     id,
-    label: params.label.trim().slice(0, 60) || `Panel ${params.panelId.toUpperCase()}`,
+    label: sanitizeStr(params.label, 60, `Panel ${params.panelId.toUpperCase()}`),
     panelId: params.panelId,
     usernameHint: params.usernameHint?.trim().toLowerCase() || undefined,
     recipientEmail: params.recipientEmail?.trim() || undefined,

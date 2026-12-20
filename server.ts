@@ -27,9 +27,12 @@ import {
   type NmosServerConfig,
   type PanelKeyConfig,
   type PanelProfileId,
+  type PanelUserSummary,
+  type SavedConfigData,
   type ServerMessage,
   type SourceDspConfig,
   type UiThemeId,
+  type UserPermissions,
   buildNmosResourceBundle,
   createDefaultSourceDsp,
   crosspointKey,
@@ -50,17 +53,30 @@ import { CODEBASE_BUNDLES } from './src/data/codebases';
 import {
   authenticatePanelUser,
   createInvite,
+  createLdapMapping,
   createPanelUser,
+  deleteLdapMapping,
   deletePanelUser,
+  getLdapConfig,
   getSecuritySettings,
   listInvites,
+  listLdapMappings,
   listPanelUsers,
   revokeInvite,
   revokeSessionToken,
+  runLdapConnectionTest,
+  updateLdapConfig,
+  updatePanelUser,
   updateSecuritySettings,
   verifyInviteToken,
   verifySessionToken,
 } from './server/authStore';
+import {
+  deleteConfigSnapshot,
+  listSavedConfigs,
+  loadConfigSnapshot,
+  saveConfigSnapshot,
+} from './server/configStore';
 import {
   MdnsDiscoveryService,
   detectPrimaryIpv4,
@@ -483,8 +499,51 @@ function createInitialState(): IntercomState {
   return initial;
 }
 
+function createBlankState(): IntercomState {
+  const now = Date.now();
+  return {
+    graphVersion: 1,
+    sampleRate: 48000,
+    channels: [],
+    crosspoints: {},
+    replyHistory: {},
+    panelLayouts: {},
+    panelProfileLayouts: {},
+    panelAssignedProfile: {},
+    panelEncoderConfigs: {},
+    swapLog: [
+      {
+        version: 1,
+        timestamp: now,
+        action: 'preset_load',
+        summary: 'Started from blank configuration',
+        audioDropoutSamples: 0,
+      },
+    ],
+    peers: [],
+    ptpGrandmaster: {
+      clockId: '00-1B-21-FF-FE-AA-BB-01',
+      domain: 0,
+      offsetNs: 14,
+      syncState: 'LOCKED',
+    },
+    debugLoggingEnabled: false,
+    overloadLog: [],
+    debugLog: [],
+  };
+}
+
 let state: IntercomState = createInitialState();
-const clients = new Map<string, { ws: WebSocket; peer: ConnectedPeer | null }>();
+interface ClientEntry {
+  ws: WebSocket;
+  peer: ConnectedPeer | null;
+  user: PanelUserSummary | null;
+  isPanelOnlyPort: boolean;
+}
+const clients = new Map<string, ClientEntry>();
+let panelServerActive = false;
+let panelServerError: string | null = null;
+let panelServerPortActive = Number(process.env.KORSAK_PANEL_PORT) || 3080;
 
 function recomputeDerivedState() {
   const talkCountPerDest = new Map<string, number>();
@@ -847,6 +906,7 @@ const VALID_EQ_TYPES = new Set<EqBandType>(['lowshelf', 'peaking', 'highshelf'])
 
 let generalSettings: GeneralSettings = {
   httpControlPort: 3000,
+  panelPort: Number(process.env.KORSAK_PANEL_PORT) || 3080,
   wsPort: 3000,
   wsPath: '/ws',
   bindInterface: '0.0.0.0',
@@ -1167,8 +1227,9 @@ function validateGeneralSettingsPatch(raw: unknown): { ok: true; next: GeneralSe
   const b = raw as Record<string, unknown>;
   const next: GeneralSettings = { ...generalSettings };
 
-  const portFields: Array<keyof Pick<GeneralSettings, 'httpControlPort' | 'wsPort' | 'aes67BasePort' | 'sapPort' | 'ravennaRtspPort'>> = [
+  const portFields: Array<keyof Pick<GeneralSettings, 'httpControlPort' | 'panelPort' | 'wsPort' | 'aes67BasePort' | 'sapPort' | 'ravennaRtspPort'>> = [
     'httpControlPort',
+    'panelPort',
     'wsPort',
     'aes67BasePort',
     'sapPort',
@@ -1182,6 +1243,9 @@ function validateGeneralSettingsPatch(raw: unknown): { ok: true; next: GeneralSe
       }
       next[field] = n;
     }
+  }
+  if (next.panelPort === next.httpControlPort) {
+    return { ok: false, error: 'Virtual Panel port must be different from the HTTP Control port.' };
   }
 
   if (b.wsPath !== undefined) {
@@ -1227,7 +1291,75 @@ function clampGain(db: number): number {
   return Math.max(MIN_GAIN_DB, Math.min(MAX_GAIN_DB, Math.round(db * 2) / 2));
 }
 
+const PANEL_PORT_ALLOWED_WS_TYPES = new Set<ClientMessage['type']>([
+  'peer:hello',
+  'auth:token',
+  'crosspoint:talk',
+  'panel:setKey',
+  'panel:setLayout',
+  'panel:resetLayout',
+  'audio:chime',
+  'rtc:signal',
+]);
+
+function requiredPermissionForWs(msgType: ClientMessage['type']): keyof UserPermissions | null {
+  switch (msgType) {
+    case 'channel:create':
+    case 'channel:update':
+    case 'channel:delete':
+      return 'channels';
+    case 'dsp:set':
+    case 'dsp:reset':
+      return 'dsp';
+    case 'ifb:configure':
+      return 'ifb';
+    case 'crosspoint:set':
+    case 'crosspoint:clear':
+      return 'routing';
+    case 'crosspoint:talk':
+      return 'panelOperate';
+    case 'panel:setKey':
+    case 'panel:setLayout':
+    case 'panel:resetLayout':
+      return 'panelLayouts';
+    case 'panel:setProfile':
+      return 'panelTypes';
+    case 'engine:setDebug':
+    case 'engine:clearLogs':
+      return 'systemOptions';
+    case 'preset:reset':
+      return 'configs';
+    default:
+      return null;
+  }
+}
+
 function handleClientMessage(peerId: string, msg: ClientMessage) {
+  const entryRef = clients.get(peerId);
+  if (msg.type === 'auth:token') {
+    if (entryRef) {
+      entryRef.user = msg.token ? verifySessionToken(msg.token) : null;
+    }
+    return;
+  }
+  if (entryRef?.isPanelOnlyPort && !PANEL_PORT_ALLOWED_WS_TYPES.has(msg.type)) {
+    entryRef.ws.send(JSON.stringify({ type: 'error', message: 'Action restricted on Virtual Panel port.' } satisfies ServerMessage));
+    return;
+  }
+  const reqPerm = requiredPermissionForWs(msg.type);
+  if (reqPerm && entryRef) {
+    const sec = getSecuritySettings();
+    if (entryRef.user) {
+      if (!entryRef.user.permissions[reqPerm]) {
+        entryRef.ws.send(JSON.stringify({ type: 'error', message: `Permission denied: "${reqPerm}" access required.` } satisfies ServerMessage));
+        return;
+      }
+    } else if (sec.requirePanelAuth && listPanelUsers().length > 0 && reqPerm !== 'panelOperate') {
+      entryRef.ws.send(JSON.stringify({ type: 'error', message: 'Sign in required for this action.' } satisfies ServerMessage));
+      return;
+    }
+  }
+
   switch (msg.type) {
     case 'peer:hello': {
       const entry = clients.get(peerId);
@@ -1920,7 +2052,28 @@ async function startServer() {
     const token = extractBearerToken(req);
     if (token && verifySessionToken(token)) return true;
     if (isLocalRequest(req)) return true;
-    res.status(401).json({ error: 'Sign in with a valid panel session to modify remote access settings.' });
+    res.status(401).json({ error: 'Sign in with a valid session to modify settings.' });
+    return false;
+  };
+
+  const requirePermission = (
+    req: express.Request,
+    res: express.Response,
+    perm: keyof UserPermissions
+  ): boolean => {
+    const token = extractBearerToken(req);
+    const user = token ? verifySessionToken(token) : null;
+    if (user) {
+      if (user.permissions[perm]) return true;
+      res.status(403).json({ error: `Permission denied: "${perm}" access is required.` });
+      return false;
+    }
+    const settings = getSecuritySettings();
+    if (!settings.requirePanelAuth || (listPanelUsers().length === 0 && !getLdapConfig().enabled)) {
+      return true;
+    }
+    if (isLocalRequest(req)) return true;
+    res.status(401).json({ error: 'Sign in required.' });
     return false;
   };
 
@@ -1960,20 +2113,22 @@ async function startServer() {
   });
 
   app.post('/api/users', (req, res) => {
-    if (!requireConsoleAuth(req, res)) return;
+    if (!requirePermission(req, res, 'accessControl')) return;
     const body = req.body as {
       username?: string;
       password?: string;
       displayName?: string;
       allowedPanelIds?: string[];
-      role?: 'operator' | 'admin';
+      role?: string;
+      permissions?: Partial<UserPermissions>;
     };
     const result = createPanelUser({
       username: String(body.username || ''),
       password: String(body.password || ''),
       displayName: body.displayName ? String(body.displayName) : undefined,
       allowedPanelIds: Array.isArray(body.allowedPanelIds) ? body.allowedPanelIds.map(String) : [],
-      role: body.role === 'admin' ? 'admin' : 'operator',
+      role: body.role ? String(body.role) : 'user',
+      permissions: body.permissions,
     });
     if (!result.ok) {
       res.status(400).json({ error: result.error });
@@ -1982,8 +2137,31 @@ async function startServer() {
     res.status(201).json({ user: result.user });
   });
 
+  app.put('/api/users/:userId', (req, res) => {
+    if (!requirePermission(req, res, 'accessControl')) return;
+    const body = req.body as {
+      displayName?: string;
+      password?: string;
+      allowedPanelIds?: string[];
+      role?: string;
+      permissions?: Partial<UserPermissions>;
+    };
+    const result = updatePanelUser(req.params.userId, {
+      displayName: typeof body.displayName === 'string' ? body.displayName : undefined,
+      password: typeof body.password === 'string' && body.password.length > 0 ? body.password : undefined,
+      allowedPanelIds: Array.isArray(body.allowedPanelIds) ? body.allowedPanelIds.map(String) : undefined,
+      role: body.role ? String(body.role) : undefined,
+      permissions: body.permissions,
+    });
+    if (!result.ok) {
+      res.status(result.error === 'User not found.' ? 404 : 400).json({ error: result.error });
+      return;
+    }
+    res.json({ user: result.user });
+  });
+
   app.delete('/api/users/:userId', (req, res) => {
-    if (!requireConsoleAuth(req, res)) return;
+    if (!requirePermission(req, res, 'accessControl')) return;
     const deleted = deletePanelUser(req.params.userId);
     if (!deleted) {
       res.status(404).json({ error: 'User not found.' });
@@ -1992,8 +2170,264 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // LDAP Directory Configuration, Connection Test & User/Group Role Mappings
+  app.get('/api/ldap/config', (req, res) => {
+    if (!requirePermission(req, res, 'accessControl')) return;
+    res.json({ config: getLdapConfig() });
+  });
+
+  app.put('/api/ldap/config', (req, res) => {
+    if (!requirePermission(req, res, 'accessControl')) return;
+    const result = updateLdapConfig((req.body || {}) as Record<string, unknown>);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    pushEngineLog('info', 'ldap', `Updated LDAP config (${result.config.enabled ? result.config.url || 'no URL' : 'disabled'})`);
+    res.json({ config: result.config });
+  });
+
+  app.post('/api/ldap/test', async (req, res) => {
+    if (!requirePermission(req, res, 'accessControl')) return;
+    const result = await runLdapConnectionTest();
+    res.status(result.ok ? 200 : 502).json(result);
+  });
+
+  app.get('/api/ldap/mappings', (req, res) => {
+    if (!requirePermission(req, res, 'accessControl')) return;
+    res.json({ mappings: listLdapMappings() });
+  });
+
+  app.post('/api/ldap/mappings', (req, res) => {
+    if (!requirePermission(req, res, 'accessControl')) return;
+    const body = (req.body || {}) as {
+      matchType?: 'user' | 'group';
+      identifier?: string;
+      label?: string;
+      role?: string;
+      permissions?: Partial<UserPermissions>;
+      allowedPanelIds?: string[];
+    };
+    const result = createLdapMapping({
+      matchType: body.matchType === 'group' ? 'group' : 'user',
+      identifier: String(body.identifier || ''),
+      label: body.label ? String(body.label) : undefined,
+      role: body.role ? String(body.role) : 'user',
+      permissions: body.permissions,
+      allowedPanelIds: Array.isArray(body.allowedPanelIds) ? body.allowedPanelIds.map(String) : [],
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ mapping: result.mapping });
+  });
+
+  app.delete('/api/ldap/mappings/:id', (req, res) => {
+    if (!requirePermission(req, res, 'accessControl')) return;
+    if (!deleteLdapMapping(req.params.id)) {
+      res.status(404).json({ error: 'LDAP mapping not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Configuration Snapshots: Save, Load, Import, Export & New Blank
+  const buildCurrentConfigData = (): SavedConfigData => ({
+    channels: state.channels.map((c) => ({ ...c })),
+    crosspoints: { ...state.crosspoints },
+    panelLayouts: { ...state.panelLayouts },
+    panelProfileLayouts: { ...state.panelProfileLayouts },
+    panelAssignedProfile: { ...state.panelAssignedProfile },
+    panelEncoderConfigs: { ...state.panelEncoderConfigs },
+    generalSettings: { ...generalSettings },
+    mdnsConfig: { ...mdnsConfig },
+    nmosConfig: {
+      enabled: nmosConfig.enabled,
+      registryUrl: nmosConfig.registryUrl,
+      queryUrl: nmosConfig.queryUrl,
+      nodeLabel: nmosConfig.nodeLabel,
+      apiVersion: nmosConfig.apiVersion,
+      heartbeatIntervalSec: nmosConfig.heartbeatIntervalSec,
+      autoRegister: nmosConfig.autoRegister,
+    },
+  });
+
+  const applyConfigData = (data: SavedConfigData, label: string) => {
+    const currentPeers = state.peers;
+    const safeChannels: IntercomChannel[] = Array.isArray(data.channels)
+      ? data.channels.slice(0, MAX_CHANNELS).filter((c) => c && isValidId(c.id))
+      : [];
+    const safeChannelIds = new Set(safeChannels.map((c) => c.id));
+    const safeCrosspoints: Record<string, Crosspoint> = {};
+    if (data.crosspoints && typeof data.crosspoints === 'object') {
+      for (const [k, xp] of Object.entries(data.crosspoints)) {
+        if (!xp || typeof xp !== 'object') continue;
+        if (!safeChannelIds.has(xp.sourceId) || !safeChannelIds.has(xp.destId)) continue;
+        safeCrosspoints[k] = {
+          ...xp,
+          gainDb: clampGain(clampNum(xp.gainDb, MIN_GAIN_DB, MAX_GAIN_DB, 0)),
+          dimDb: clampGain(clampNum(xp.dimDb, -48, -3, -18)),
+          muted: Boolean(xp.muted),
+          active: xp.mode === 'pgm' ? true : Boolean(xp.active),
+          isDimmed: false,
+          ifbPriority: sanitizePriority(xp.ifbPriority),
+        };
+      }
+    }
+    state = {
+      ...createBlankState(),
+      channels: safeChannels.map((c) => ({
+        ...c,
+        activeTalkerCount: 0,
+        isTransmitting: c.type === 'program' && !c.isMuted,
+        dsp: sanitizeDspConfig(c.dsp) ?? createDefaultSourceDsp(),
+      })),
+      crosspoints: safeCrosspoints,
+      panelLayouts: data.panelLayouts && typeof data.panelLayouts === 'object' ? data.panelLayouts : {},
+      panelProfileLayouts:
+        data.panelProfileLayouts && typeof data.panelProfileLayouts === 'object' ? data.panelProfileLayouts : {},
+      panelAssignedProfile:
+        data.panelAssignedProfile && typeof data.panelAssignedProfile === 'object' ? data.panelAssignedProfile : {},
+      panelEncoderConfigs:
+        data.panelEncoderConfigs && typeof data.panelEncoderConfigs === 'object' ? data.panelEncoderConfigs : {},
+      peers: currentPeers,
+    };
+    if (data.generalSettings) {
+      const check = validateGeneralSettingsPatch(data.generalSettings);
+      if (check.ok) generalSettings = check.next;
+    }
+    if (data.mdnsConfig) {
+      mdnsConfig = {
+        ...mdnsConfig,
+        enabled: typeof data.mdnsConfig.enabled === 'boolean' ? data.mdnsConfig.enabled : mdnsConfig.enabled,
+        autoAddPanels: typeof data.mdnsConfig.autoAddPanels === 'boolean' ? data.mdnsConfig.autoAddPanels : mdnsConfig.autoAddPanels,
+        advertiseServer: typeof data.mdnsConfig.advertiseServer === 'boolean' ? data.mdnsConfig.advertiseServer : mdnsConfig.advertiseServer,
+        serviceName: data.mdnsConfig.serviceName ? sanitizeStr(data.mdnsConfig.serviceName, 40, mdnsConfig.serviceName) : mdnsConfig.serviceName,
+      };
+    }
+    recomputeDerivedState();
+    recordSwap('preset_load', `Loaded configuration "${sanitizeStr(label, 64, 'Saved Config')}"`);
+    pushEngineLog('info', 'config', `Loaded configuration "${sanitizeStr(label, 64, 'Saved Config')}" (${state.channels.length} ch)`);
+    broadcast({ type: 'state:delta', state });
+  };
+
+  app.get('/api/configs', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    res.json({ configs: listSavedConfigs() });
+  });
+
+  app.get('/api/configs/export-current', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    const payload = {
+      name: 'Korsak Active Configuration',
+      description: 'Exported live matrix configuration (excludes user passwords and secrets).',
+      savedAt: Date.now(),
+      graphVersion: state.graphVersion,
+      data: buildCurrentConfigData(),
+    };
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="korsak-config-export.json"');
+    res.send(JSON.stringify(payload, null, 2));
+  });
+
+  app.get('/api/configs/:id/export', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    const snap = loadConfigSnapshot(req.params.id);
+    if (!snap) {
+      res.status(404).json({ error: 'Configuration not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFilename(snap.name)}.json"`);
+    res.send(JSON.stringify(snap, null, 2));
+  });
+
+  app.post('/api/configs/save', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    const body = (req.body || {}) as { name?: string; description?: string };
+    const result = saveConfigSnapshot({
+      name: String(body.name || ''),
+      description: body.description ? String(body.description) : '',
+      graphVersion: state.graphVersion,
+      data: buildCurrentConfigData(),
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    pushEngineLog('info', 'config', `Saved configuration "${result.summary.name}"`);
+    res.status(201).json({ config: result.summary });
+  });
+
+  app.post('/api/configs/load/:id', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    const snap = loadConfigSnapshot(req.params.id);
+    if (!snap) {
+      res.status(404).json({ error: 'Saved configuration not found.' });
+      return;
+    }
+    applyConfigData(snap.data, snap.name);
+    res.json({ ok: true, config: { id: snap.id, name: snap.name }, state });
+  });
+
+  app.post('/api/configs/import', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    const body = (req.body || {}) as { name?: string; description?: string; data?: SavedConfigData; saveToLibrary?: boolean };
+    const data = body.data && typeof body.data === 'object' ? body.data : null;
+    if (!data || !Array.isArray(data.channels)) {
+      res.status(400).json({ error: 'Invalid configuration JSON (missing data.channels array).' });
+      return;
+    }
+    const label = sanitizeStr(body.name, 64, 'Imported Config');
+    applyConfigData(data, label);
+    let savedSummary = undefined;
+    if (body.saveToLibrary) {
+      const saved = saveConfigSnapshot({
+        name: label,
+        description: body.description ? String(body.description) : 'Imported from JSON file',
+        graphVersion: state.graphVersion,
+        data: buildCurrentConfigData(),
+      });
+      if (saved.ok) savedSummary = saved.summary;
+    }
+    res.json({ ok: true, saved: savedSummary, state });
+  });
+
+  app.post('/api/configs/blank', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    const currentPeers = state.peers;
+    state = createBlankState();
+    state.peers = currentPeers;
+    pushEngineLog('info', 'config', 'Started new blank configuration (0 channels, 0 crosspoints)');
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true, state });
+  });
+
+  app.delete('/api/configs/:id', (req, res) => {
+    if (!requirePermission(req, res, 'configs')) return;
+    if (!deleteConfigSnapshot(req.params.id)) {
+      res.status(404).json({ error: 'Configuration not found.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/panel-server/info', (_req, res) => {
+    res.json({
+      panelPort: generalSettings.panelPort,
+      activePort: panelServerPortActive,
+      active: panelServerActive,
+      error: panelServerError,
+      hostIp: detectPrimaryIpv4(),
+      controlPort: PORT,
+      lanUrl: `http://${detectPrimaryIpv4()}:${panelServerPortActive}`,
+      previewUrl: '/?mode=panel',
+    });
+  });
+
   // Virtual Panel Authentication (Bearer token held in JS memory)
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const body = req.body as { username?: string; password?: string };
     const encrypted = isHttpsRequest(req);
     const settings = getSecuritySettings();
@@ -2006,7 +2440,7 @@ async function startServer() {
       return;
     }
 
-    const result = authenticatePanelUser(
+    const result = await authenticatePanelUser(
       String(body.username || ''),
       String(body.password || ''),
       encrypted || isLocalHost,
@@ -2140,6 +2574,10 @@ async function startServer() {
     res.json({
       settings: generalSettings,
       activeRuntimePort: PORT,
+      activePanelPort: panelServerPortActive,
+      panelServerActive,
+      panelServerError,
+      hostIp: detectPrimaryIpv4(),
       activeWsPath: '/ws',
       previewLockedToPort3000: true,
       lastRestartAt: lastRestartAt || null,
@@ -2147,7 +2585,7 @@ async function startServer() {
   });
 
   app.put('/api/general-settings', (req, res) => {
-    if (!requireConsoleAuth(req, res)) return;
+    if (!requirePermission(req, res, 'systemOptions')) return;
     const validated = validateGeneralSettingsPatch(req.body);
     if (!validated.ok) {
       res.status(400).json({ error: validated.error });
@@ -2157,15 +2595,20 @@ async function startServer() {
     pushEngineLog(
       'info',
       'engine',
-      `Updated general options (HTTP ${generalSettings.httpControlPort}, WS ${generalSettings.wsPort}${generalSettings.wsPath}, theme ${generalSettings.uiTheme})`
+      `Updated general options (HTTP ${generalSettings.httpControlPort}, Panel ${generalSettings.panelPort}, WS ${generalSettings.wsPort}${generalSettings.wsPath}, theme ${generalSettings.uiTheme})`
     );
     res.json({
       settings: generalSettings,
       activeRuntimePort: PORT,
+      activePanelPort: panelServerPortActive,
+      panelServerActive,
+      panelServerError,
+      hostIp: detectPrimaryIpv4(),
       activeWsPath: '/ws',
       previewLockedToPort3000: true,
       restartRequiredForPorts:
         generalSettings.httpControlPort !== PORT ||
+        generalSettings.panelPort !== panelServerPortActive ||
         generalSettings.wsPort !== PORT ||
         generalSettings.wsPath !== '/ws',
     });
@@ -3439,12 +3882,9 @@ async function startServer() {
     res.sendFile(debPath);
   });
 
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
-
-  wss.on('connection', (ws) => {
+  const attachWsClient = (ws: WebSocket, isPanelOnlyPort: boolean) => {
     const peerId = crypto.randomUUID();
-    clients.set(peerId, { ws, peer: null });
+    clients.set(peerId, { ws, peer: null, user: null, isPanelOnlyPort });
     let msgWindowStart = Date.now();
     let msgCountInWindow = 0;
 
@@ -3484,20 +3924,156 @@ async function startServer() {
       syncPeersList();
       broadcast({ type: 'state:delta', state });
     });
-  });
+  };
 
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
+  wss.on('connection', (ws) => attachWsClient(ws, false));
+
+  let viteInstance: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
+    viteInstance = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(viteInstance.middlewares);
   } else {
     app.use(express.static(path.resolve(process.cwd(), 'dist')));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(process.cwd(), 'dist/index.html'));
     });
   }
+
+  // Dedicated Virtual Panel Server (separate port so end users ONLY see Virtual Panels)
+  const panelApp = express();
+  panelApp.set('trust proxy', 1);
+  panelApp.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'microphone=(self)');
+    next();
+  });
+  panelApp.use(express.json({ limit: '128kb' }));
+
+  const panelAllowedGet = new Set(['/api/security', '/api/auth/me', '/api/state', '/api/panel-server/info']);
+  const panelAllowedPost = new Set(['/api/auth/login', '/api/auth/logout', '/api/auth/verify-invite']);
+
+  panelApp.get('/api/panel-server/info', (_req, res) => {
+    res.json({
+      panelPort: generalSettings.panelPort,
+      activePort: panelServerPortActive,
+      active: panelServerActive,
+      panelOnly: true,
+    });
+  });
+
+  panelApp.get('/api/security', (req, res) => {
+    res.json({
+      settings: getSecuritySettings(),
+      currentTransportEncrypted: isHttpsRequest(req),
+      userCount: listPanelUsers().length,
+    });
+  });
+
+  panelApp.get('/api/state', (_req, res) => {
+    res.json(state);
+  });
+
+  panelApp.get('/api/auth/me', (req, res) => {
+    const token = extractBearerToken(req);
+    const user = verifySessionToken(token);
+    if (!user) {
+      res.status(401).json({ error: 'Session invalid or expired.' });
+      return;
+    }
+    res.json({ user, encryptedTransport: isHttpsRequest(req) });
+  });
+
+  panelApp.post('/api/auth/login', async (req, res) => {
+    const body = req.body as { username?: string; password?: string };
+    const encrypted = isHttpsRequest(req);
+    const settings = getSecuritySettings();
+    const isLocalHost = isLocalRequest(req);
+    if (settings.requireEncryptedExternal && !encrypted && !isLocalHost) {
+      res.status(403).json({ error: 'Encrypted HTTPS/WSS connection is required for external panel sign-in.' });
+      return;
+    }
+    const result = await authenticatePanelUser(
+      String(body.username || ''),
+      String(body.password || ''),
+      encrypted || isLocalHost,
+      req.ip || 'unknown'
+    );
+    if (!result.ok) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+    res.json(result.session);
+  });
+
+  panelApp.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) revokeSessionToken(token);
+    res.json({ ok: true });
+  });
+
+  panelApp.post('/api/auth/verify-invite', (req, res) => {
+    const body = req.body as { token?: string };
+    const result = verifyInviteToken(String(body.token || ''));
+    if (!result.valid) {
+      res.status(401).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  // Explicitly block all admin/config API routes on the dedicated Virtual Panel port
+  panelApp.all('/api/*', (req, res) => {
+    if (
+      (req.method === 'GET' && panelAllowedGet.has(req.path)) ||
+      (req.method === 'POST' && panelAllowedPost.has(req.path))
+    ) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.status(403).json({ error: 'Configuration endpoints are disabled on the Virtual Panel port.' });
+  });
+
+  const injectPanelFlag = (html: string) =>
+    html.replace('</head>', '<script>window.__KORSAK_PANEL_ONLY__=true;</script></head>');
+
+  if (viteInstance) {
+    panelApp.use(async (req, res, next) => {
+      if (req.method === 'GET' && (req.path === '/' || req.path === '/index.html')) {
+        try {
+          const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+          const transformed = await viteInstance!.transformIndexHtml(req.originalUrl, rawHtml);
+          res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(injectPanelFlag(transformed));
+          return;
+        } catch (err) {
+          next(err);
+          return;
+        }
+      }
+      viteInstance!.middlewares(req, res, next);
+    });
+  } else {
+    panelApp.use(express.static(path.resolve(process.cwd(), 'dist'), { index: false }));
+    panelApp.get('*', (_req, res) => {
+      const distHtml = fs.readFileSync(path.resolve(process.cwd(), 'dist/index.html'), 'utf-8');
+      res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(injectPanelFlag(distHtml));
+    });
+  }
+
+  const panelServer = http.createServer(panelApp);
+  const panelWss = new WebSocketServer({ server: panelServer, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
+  panelWss.on('connection', (ws) => attachWsClient(ws, true));
+
+  panelServer.on('error', (err) => {
+    panelServerActive = false;
+    panelServerError = err.message;
+    console.warn(`Virtual Panel port ${panelServerPortActive} unavailable: ${err.message}`);
+  });
 
   // Start real 1 Hz host CPU & DSP audio-deadline telemetry loop
   collectEngineHealthSnapshot();
@@ -3510,8 +4086,15 @@ async function startServer() {
   }, 1000);
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Korsak Intercom server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Korsak Intercom control console listening on http://0.0.0.0:${PORT}`);
     mdnsService.start();
+  });
+
+  panelServerPortActive = generalSettings.panelPort;
+  panelServer.listen(panelServerPortActive, '0.0.0.0', () => {
+    panelServerActive = true;
+    panelServerError = null;
+    console.log(`Korsak Virtual Panel server listening on http://0.0.0.0:${panelServerPortActive}`);
   });
 }
 

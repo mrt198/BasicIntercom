@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   AlertTriangle,
   Network,
+  ExternalLink,
 } from 'lucide-react';
 import type { GeneralSettings, UiThemeId } from '../types/intercom';
 
@@ -15,6 +16,7 @@ interface GeneralOptionsViewProps {
   uiTheme: UiThemeId;
   onChangeTheme: (theme: UiThemeId) => void;
   connected: boolean;
+  authToken?: string | null;
 }
 
 interface ThemeMeta {
@@ -53,6 +55,7 @@ const THEME_OPTIONS: ThemeMeta[] = [
 
 const DEFAULT_SETTINGS: GeneralSettings = {
   httpControlPort: 3000,
+  panelPort: 3080,
   wsPort: 3000,
   wsPath: '/ws',
   bindInterface: '0.0.0.0',
@@ -94,12 +97,16 @@ export function GeneralOptionsView({
   uiTheme,
   onChangeTheme,
   connected,
+  authToken,
 }: GeneralOptionsViewProps) {
   const [settings, setSettings] = useState<GeneralSettings>({
     ...DEFAULT_SETTINGS,
     uiTheme,
   });
   const [activeRuntimePort, setActiveRuntimePort] = useState(3000);
+  const [activePanelPort, setActivePanelPort] = useState(3080);
+  const [panelServerActive, setPanelServerActive] = useState(false);
+  const [hostIp, setHostIp] = useState('127.0.0.1');
   const [activeWsPath, setActiveWsPath] = useState('/ws');
   const [lastRestartAt, setLastRestartAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -117,8 +124,11 @@ export function GeneralOptionsView({
       .then((data) => {
         if (!mounted) return;
         const serverSettings = data.settings as GeneralSettings;
-        setSettings({ ...serverSettings, uiTheme });
+        setSettings({ ...DEFAULT_SETTINGS, ...serverSettings, uiTheme });
         setActiveRuntimePort(Number(data.activeRuntimePort) || 3000);
+        setActivePanelPort(Number(data.activePanelPort) || 3080);
+        setPanelServerActive(Boolean(data.panelServerActive));
+        if (data.hostIp) setHostIp(String(data.hostIp));
         setActiveWsPath(String(data.activeWsPath || '/ws'));
         setLastRestartAt(data.lastRestartAt || null);
       })
@@ -139,7 +149,7 @@ export function GeneralOptionsView({
   }, [uiTheme]);
 
   const updatePortField = (
-    key: 'httpControlPort' | 'wsPort' | 'aes67BasePort' | 'sapPort' | 'ravennaRtspPort',
+    key: 'httpControlPort' | 'panelPort' | 'wsPort' | 'aes67BasePort' | 'sapPort' | 'ravennaRtspPort',
     raw: string
   ) => {
     const parsed = raw === '' ? 0 : Math.round(Number(raw));
@@ -154,6 +164,7 @@ export function GeneralOptionsView({
 
     const ports: Array<[string, number]> = [
       ['HTTP / Control Port', settings.httpControlPort],
+      ['Virtual Panel Port', settings.panelPort],
       ['WebSocket Port', settings.wsPort],
       ['AES67 Base RTP Port', settings.aes67BasePort],
       ['SAP Multicast Port', settings.sapPort],
@@ -165,6 +176,10 @@ export function GeneralOptionsView({
         return;
       }
     }
+    if (settings.panelPort === settings.httpControlPort) {
+      setErrorMessage('Virtual Panel Port must be different from the HTTP / Control Port.');
+      return;
+    }
     if (!/^\/[a-zA-Z0-9/_-]{1,31}$/.test(settings.wsPath.trim())) {
       setErrorMessage('WebSocket Path must start with "/" and use only letters, numbers, "_", "-", or "/".');
       return;
@@ -172,9 +187,11 @@ export function GeneralOptionsView({
 
     setSaving(true);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch('/api/general-settings', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(settings),
       });
       const data = await res.json();
@@ -211,6 +228,7 @@ export function GeneralOptionsView({
       '# Korsak Intercom — Standalone Linux Runtime Configuration',
       `KORSAK_BIND_INTERFACE=${settings.bindInterface}`,
       `KORSAK_HTTP_PORT=${settings.httpControlPort}`,
+      `KORSAK_PANEL_PORT=${settings.panelPort}`,
       `KORSAK_WS_PORT=${settings.wsPort}`,
       `KORSAK_WS_PATH=${settings.wsPath}`,
       `KORSAK_AES67_BASE_PORT=${settings.aes67BasePort}`,
@@ -338,6 +356,18 @@ export function GeneralOptionsView({
           </label>
 
           <label className="flex flex-col gap-1.5 text-xs">
+            <span className="text-[#94a3b8]">Virtual Panel Dedicated Port</span>
+            <input
+              type="number"
+              min={1024}
+              max={65535}
+              value={settings.panelPort}
+              onChange={(e) => updatePortField('panelPort', e.target.value)}
+              className="px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono tabular-nums text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            />
+          </label>
+
+          <label className="flex flex-col gap-1.5 text-xs">
             <span className="text-[#94a3b8]">WebSocket Control Port</span>
             <input
               type="number"
@@ -416,6 +446,28 @@ export function GeneralOptionsView({
               className="px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono tabular-nums text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
             />
           </label>
+        </div>
+
+        <div className="pt-3 border-t border-[#232a33] flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-col gap-0.5">
+            <div className="text-[#e6ecf2] font-medium">
+              End-User Virtual Panel Endpoint:{' '}
+              <span className="font-mono text-[#86efac]">http://{hostIp}:{activePanelPort}</span>
+              <span className="ml-2 font-mono text-[10px] text-[#94a3b8]">
+                ({panelServerActive ? 'listener active' : 'restart standalone host to bind'})
+              </span>
+            </div>
+            <div className="text-[11px] text-[#8e99a8]">
+              This dedicated port serves only the Virtual Panel interface and blocks all configuration, matrix, routing, and admin API routes.
+            </div>
+          </div>
+          <a
+            href="/?mode=panel"
+            className="flex items-center gap-1.5 px-3 py-2 rounded-md border border-[#2b333e] bg-[#0b0e11] text-xs text-[#f3f6fa] hover:border-[#f59e0b] whitespace-nowrap"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            Open Panel-Only View
+          </a>
         </div>
       </section>
 

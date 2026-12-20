@@ -1,8 +1,12 @@
-import { dbToLinear, type SourceDspConfig } from '../types/intercom';
+import { dbToLinear, type SourceDspConfig, type SystemAudioInputMode } from '../types/intercom';
+
+type SinkAudioContext = AudioContext & { setSinkId?: (sinkId: string) => Promise<void> };
+type SinkAudioElement = HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
 
 /**
- * Lightweight Web Audio engine for local mic/headset testing, IFB ducking preview,
- * and crosspoint auditioning in the Virtual Panel & Hardware Controller simulator.
+ * Web Audio engine supporting USB headsets/microphones, system audio loopback devices
+ * (PipeWire/PulseAudio Monitor, BlackHole, Stereo Mix, Built-in Audio), OS screen/system audio
+ * capture, and selectable system audio output routing (setSinkId).
  */
 class LocalAudioEngine {
   private ctx: AudioContext | null = null;
@@ -20,6 +24,9 @@ class LocalAudioEngine {
   private pgmRunning = false;
   private micLevel = 0;
   private rafId: number | null = null;
+  private currentOutputDeviceId = '';
+  private currentInputMode: SystemAudioInputMode = 'headset';
+  private currentInputLabel = '';
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -27,11 +34,64 @@ class LocalAudioEngine {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx({ sampleRate: 48000 });
+      if (this.currentOutputDeviceId) {
+        void this.applySinkToContext(this.currentOutputDeviceId);
+      }
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  public supportsOutputSelection(): boolean {
+    if (typeof document === 'undefined') return false;
+    const probe = document.createElement('audio') as SinkAudioElement;
+    return typeof probe.setSinkId === 'function';
+  }
+
+  public supportsSystemCapture(): boolean {
+    return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  }
+
+  public getOutputDeviceId(): string {
+    return this.currentOutputDeviceId;
+  }
+
+  public getActiveInputInfo(): { mode: SystemAudioInputMode; label: string } {
+    return { mode: this.currentInputMode, label: this.currentInputLabel };
+  }
+
+  private async applySinkToContext(deviceId: string) {
+    const ctx = this.ctx as SinkAudioContext | null;
+    if (ctx && typeof ctx.setSinkId === 'function') {
+      try {
+        await ctx.setSinkId(deviceId || '');
+      } catch {
+        // Browser or OS rejected output routing switch
+      }
+    }
+  }
+
+  public async setOutputDevice(deviceId: string): Promise<{ ok: boolean; error?: string }> {
+    this.currentOutputDeviceId = deviceId;
+    if (!this.supportsOutputSelection()) {
+      return { ok: false, error: 'This browser uses the OS default output device (setSinkId not supported).' };
+    }
+    await this.applySinkToContext(deviceId);
+    return { ok: true };
+  }
+
+  public async applyOutputToElement(el: HTMLAudioElement, deviceId?: string) {
+    const target = deviceId !== undefined ? deviceId : this.currentOutputDeviceId;
+    const sinkEl = el as SinkAudioElement;
+    if (typeof sinkEl.setSinkId === 'function') {
+      try {
+        await sinkEl.setSinkId(target || '');
+      } catch {
+        // ignore if unsupported or device disconnected
+      }
+    }
   }
 
   public async listAudioDevices(): Promise<{ inputs: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }> {
@@ -45,11 +105,98 @@ class LocalAudioEngine {
     };
   }
 
-  public async startMic(deviceId?: string, dsp?: SourceDspConfig): Promise<MediaStream | null> {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return null;
+  /** Briefly request audio permission so OS-friendly device labels (speakers, loopback, headsets) populate. */
+  public async refreshAudioDevicesWithLabels(): Promise<{ inputs: MediaDeviceInfo[]; outputs: MediaDeviceInfo[] }> {
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const temp = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        temp.getTracks().forEach((t) => t.stop());
+      } catch {
+        // Proceed with whatever enumerateDevices exposes
+      }
+    }
+    return this.listAudioDevices();
+  }
+
+  private wireProcessedStream(rawStream: MediaStream, dsp?: SourceDspConfig): MediaStream {
+    this.micStream = rawStream;
+    const ctx = this.ensureContext();
+    if (ctx) {
+      const src = ctx.createMediaStreamSource(rawStream);
+      this.hpfNode = ctx.createBiquadFilter();
+      this.hpfNode.type = 'highpass';
+      this.lpfNode = ctx.createBiquadFilter();
+      this.lpfNode.type = 'lowpass';
+      this.eqNodes = [0, 1, 2, 3].map(() => ctx.createBiquadFilter());
+      this.compNode = ctx.createDynamicsCompressor();
+      this.makeupGainNode = ctx.createGain();
+      this.limiterNode = ctx.createDynamicsCompressor();
+      this.micAnalyser = ctx.createAnalyser();
+      this.micAnalyser.fftSize = 256;
+      const dest = ctx.createMediaStreamDestination();
+
+      src.connect(this.hpfNode);
+      this.hpfNode.connect(this.lpfNode);
+      let tail: AudioNode = this.lpfNode;
+      for (const eq of this.eqNodes) {
+        tail.connect(eq);
+        tail = eq;
+      }
+      tail.connect(this.compNode);
+      this.compNode.connect(this.makeupGainNode);
+      this.makeupGainNode.connect(this.limiterNode);
+      this.limiterNode.connect(this.micAnalyser);
+      this.limiterNode.connect(dest);
+      this.processedStream = dest.stream;
+
+      if (dsp) this.applyDsp(dsp);
+      this.startMeterLoop();
+    }
+    return this.processedStream || rawStream;
+  }
+
+  public async startMic(
+    deviceId?: string,
+    dsp?: SourceDspConfig,
+    inputMode: SystemAudioInputMode = 'headset'
+  ): Promise<{ stream: MediaStream | null; error?: string; label?: string }> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices) {
+      return { stream: null, error: 'Media devices API unavailable in this browser.' };
+    }
     this.stopMic();
+    this.currentInputMode = inputMode;
+
     try {
-      const aecEnabled = Boolean(dsp?.aec.enabled);
+      if (inputMode === 'system-capture') {
+        if (!this.supportsSystemCapture()) {
+          return { stream: null, error: 'OS system audio capture is not supported in this browser.' };
+        }
+        const displayStream = await navigator.mediaDevices.getDisplayMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            sampleRate: 48000,
+          } as MediaTrackConstraints,
+          video: true,
+        });
+        // Stop video immediately so we only keep system audio capture
+        displayStream.getVideoTracks().forEach((t) => t.stop());
+        const audioTracks = displayStream.getAudioTracks();
+        if (audioTracks.length === 0) {
+          return {
+            stream: null,
+            error: 'No system audio track was shared. Tick "Share system audio" in the picker and try again.',
+          };
+        }
+        const audioOnlyStream = new MediaStream(audioTracks);
+        this.currentInputLabel = audioTracks[0].label || 'System Audio Capture';
+        const processed = this.wireProcessedStream(audioOnlyStream, dsp);
+        return { stream: processed, label: this.currentInputLabel };
+      }
+
+      const isSystemDevice = inputMode === 'system-device';
+      const aecEnabled = isSystemDevice ? false : Boolean(dsp?.aec.enabled);
       const constraints: MediaStreamConstraints = {
         audio: {
           deviceId: deviceId ? { exact: deviceId } : undefined,
@@ -57,46 +204,20 @@ class LocalAudioEngine {
           noiseSuppression: aecEnabled,
           autoGainControl: false,
           sampleRate: 48000,
-          channelCount: 1,
+          channelCount: isSystemDevice ? 2 : 1,
         },
         video: false,
       };
-      this.micStream = await navigator.mediaDevices.getUserMedia(constraints);
-      const ctx = this.ensureContext();
-      if (ctx) {
-        const src = ctx.createMediaStreamSource(this.micStream);
-        this.hpfNode = ctx.createBiquadFilter();
-        this.hpfNode.type = 'highpass';
-        this.lpfNode = ctx.createBiquadFilter();
-        this.lpfNode.type = 'lowpass';
-        this.eqNodes = [0, 1, 2, 3].map(() => ctx.createBiquadFilter());
-        this.compNode = ctx.createDynamicsCompressor();
-        this.makeupGainNode = ctx.createGain();
-        this.limiterNode = ctx.createDynamicsCompressor();
-        this.micAnalyser = ctx.createAnalyser();
-        this.micAnalyser.fftSize = 256;
-        const dest = ctx.createMediaStreamDestination();
-
-        src.connect(this.hpfNode);
-        this.hpfNode.connect(this.lpfNode);
-        let tail: AudioNode = this.lpfNode;
-        for (const eq of this.eqNodes) {
-          tail.connect(eq);
-          tail = eq;
-        }
-        tail.connect(this.compNode);
-        this.compNode.connect(this.makeupGainNode);
-        this.makeupGainNode.connect(this.limiterNode);
-        this.limiterNode.connect(this.micAnalyser);
-        this.limiterNode.connect(dest);
-        this.processedStream = dest.stream;
-
-        if (dsp) this.applyDsp(dsp);
-        this.startMeterLoop();
-      }
-      return this.processedStream || this.micStream;
-    } catch {
-      return null;
+      const raw = await navigator.mediaDevices.getUserMedia(constraints);
+      const track = raw.getAudioTracks()[0];
+      this.currentInputLabel = track?.label || (isSystemDevice ? 'System Audio Input' : 'Default Mic / Headset');
+      const processed = this.wireProcessedStream(raw, dsp);
+      return { stream: processed, label: this.currentInputLabel };
+    } catch (err) {
+      return {
+        stream: null,
+        error: err instanceof Error ? err.message : 'Unable to start selected audio source.',
+      };
     }
   }
 
@@ -160,6 +281,7 @@ class LocalAudioEngine {
     this.makeupGainNode = null;
     this.micAnalyser = null;
     this.micLevel = 0;
+    this.currentInputLabel = '';
   }
 
   public getMicStream(): MediaStream | null {
@@ -246,7 +368,7 @@ class LocalAudioEngine {
       this.pgmGain = ctx.createGain();
       const filter = ctx.createBiquadFilter();
       this.pgmOsc.type = 'sawtooth';
-      this.pgmOsc.frequency.setValueAtTime(146.83, ctx.currentTime); // warm D3 tone
+      this.pgmOsc.frequency.setValueAtTime(146.83, ctx.currentTime);
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(420, ctx.currentTime);
       this.pgmGain.gain.setValueAtTime(0.0001, ctx.currentTime);

@@ -13,7 +13,8 @@ import {
   Headphones,
   Lock,
   LogOut,
-  ShieldCheck,
+  RefreshCw,
+  Speaker,
 } from 'lucide-react';
 import {
   type AuthSession,
@@ -22,6 +23,7 @@ import {
   type PanelKeyConfig,
   type PanelProfileId,
   type SecuritySettings,
+  type SystemAudioInputMode,
   crosspointKey,
   formatGainDb,
   isPanelPort,
@@ -49,10 +51,17 @@ interface VirtualPanelProps {
   opusBitrateKbps: number;
   setOpusBitrateKbps: (v: number) => void;
   micActive: boolean;
-  onToggleMic: (deviceId?: string) => Promise<void>;
+  onToggleMic: (deviceId?: string, inputMode?: SystemAudioInputMode) => Promise<void>;
+  activeInputLabel?: string;
+  outputDeviceId?: string;
+  onSetOutputDevice?: (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
+  audioError?: string | null;
   connectedAudioPeers: number;
   detectedLocalProfile?: EndpointDetectionResult;
   onOpenPanelConfig?: () => void;
+  externalAuthSession?: AuthSession | null;
+  onAuthSessionChange?: (session: AuthSession | null) => void;
+  panelOnly?: boolean;
 }
 
 export function VirtualPanel({
@@ -68,9 +77,16 @@ export function VirtualPanel({
   setOpusBitrateKbps,
   micActive,
   onToggleMic,
+  activeInputLabel,
+  outputDeviceId = '',
+  onSetOutputDevice,
+  audioError,
   connectedAudioPeers,
   detectedLocalProfile,
   onOpenPanelConfig,
+  externalAuthSession,
+  onAuthSessionChange,
+  panelOnly = false,
 }: VirtualPanelProps) {
   const [formFactor, setFormFactor] = useState<'desktop' | 'mobile'>(
     detectedLocalProfile?.profileId === 'virtual-mobile' ? 'mobile' : 'desktop'
@@ -78,7 +94,10 @@ export function VirtualPanel({
   const [levelMode, setLevelMode] = useState(false);
   const [latchedTargets, setLatchedTargets] = useState<Set<string>>(new Set());
   const [inputs, setInputs] = useState<MediaDeviceInfo[]>([]);
+  const [outputs, setOutputs] = useState<MediaDeviceInfo[]>([]);
   const [selectedInput, setSelectedInput] = useState<string>('');
+  const [inputMode, setInputMode] = useState<SystemAudioInputMode>('headset');
+  const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [pgmAudition, setPgmAudition] = useState(false);
   const [assignTargetId, setAssignTargetId] = useState<string>('');
@@ -94,7 +113,12 @@ export function VirtualPanel({
   // Panel Authentication & Encryption state (Bearer token kept strictly in React memory)
   const [security, setSecurity] = useState<SecuritySettings | null>(null);
   const [transportEncrypted, setTransportEncrypted] = useState(false);
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [localAuthSession, setLocalAuthSession] = useState<AuthSession | null>(null);
+  const authSession = externalAuthSession !== undefined ? externalAuthSession : localAuthSession;
+  const setAuthSession = (s: AuthSession | null) => {
+    setLocalAuthSession(s);
+    onAuthSessionChange?.(s);
+  };
   const [showSignIn, setShowSignIn] = useState(false);
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
@@ -200,8 +224,22 @@ export function VirtualPanel({
   }, []);
 
   useEffect(() => {
-    void audioEngine.listAudioDevices().then((d) => setInputs(d.inputs));
+    void audioEngine.listAudioDevices().then((d) => {
+      setInputs(d.inputs);
+      setOutputs(d.outputs);
+    });
   }, [micActive]);
+
+  const handleRefreshAudioDevices = async () => {
+    setRefreshingDevices(true);
+    try {
+      const d = await audioEngine.refreshAudioDevicesWithLabels();
+      setInputs(d.inputs);
+      setOutputs(d.outputs);
+    } finally {
+      setRefreshingDevices(false);
+    }
+  };
 
   useEffect(() => {
     if (!micActive) {
@@ -484,7 +522,7 @@ export function VirtualPanel({
             Audio Cue
           </button>
 
-          {onOpenPanelConfig && (
+          {onOpenPanelConfig && !panelOnly && (
             <button
               onClick={onOpenPanelConfig}
               className="px-3 py-2 text-xs font-medium rounded-md border border-[#2b333e] bg-[#12161b] text-[#cbd5e1] hover:border-[#f59e0b] hover:text-[#f8fafc] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -508,8 +546,9 @@ export function VirtualPanel({
             <span aria-hidden="true" className="text-[#334155]">·</span>
             {authSession ? (
               <span className="inline-flex items-center gap-1.5 text-[#cbd5e1]">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#22c55e]" />
+                <Lock className="w-3.5 h-3.5 text-[#22c55e]" />
                 Signed in as <strong className="font-mono text-[#f8fafc]">{authSession.user.username}</strong>
+                <span className="font-mono text-[10px] uppercase text-[#fde047]">({authSession.user.role})</span>
               </span>
             ) : (
               <span className="text-[#94a3b8]">
@@ -585,83 +624,159 @@ export function VirtualPanel({
         </div>
       ) : (
         <>
-      {/* Audio / Opus Configuration Bar */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr_auto] gap-4 bg-[#12161b] border border-[#232a33] rounded-lg p-4 items-center">
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={() => void onToggleMic(selectedInput || undefined)}
-            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              micActive
-                ? 'bg-[#ef4444]/15 border-[#ef4444] text-[#fca5a5]'
-                : 'bg-[#181d24] border-[#2b333e] text-[#e6ecf2] hover:border-[#4b5563]'
-            }`}
-          >
-            {micActive ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-            {micActive ? 'Live Opus Mic On' : 'Enable Mic / Headset'}
-          </button>
-
-          <select
-            value={selectedInput}
-            onChange={(e) => setSelectedInput(e.target.value)}
-            className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-2.5 py-2 text-xs text-[#cbd5e1] max-w-[220px] truncate focus:outline-none focus:border-[#f59e0b]"
-          >
-            <option value="">Default Mic / USB Headset</option>
-            {inputs.map((dev, idx) => (
-              <option key={dev.deviceId || idx} value={dev.deviceId}>
-                {dev.label || `Audio Input ${idx + 1}`}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-2 min-w-[90px]">
-            <div className="w-20 h-2 bg-[#0b0e11] border border-[#232a33] rounded-sm overflow-hidden">
-              <div
-                className="h-full bg-[#22c55e] transition-all duration-75"
-                style={{ width: `${Math.round(micLevel * 100)}%` }}
-              />
-            </div>
-            <span className="font-mono text-[10px] text-[#8e99a8] tabular-nums">
-              {micActive ? `${connectedAudioPeers} peers` : 'Idle'}
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-4 text-xs">
-          <div className="flex items-center gap-2">
-            <Headphones className="w-3.5 h-3.5 text-[#38bdf8]" />
-            <span className="text-[#8e99a8]">Opus Bitrate</span>
-            <select
-              value={opusBitrateKbps}
-              onChange={(e) => setOpusBitrateKbps(Number(e.target.value))}
-              className="bg-[#0b0e11] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#e6ecf2]"
+      {/* System Audio / Headset & Opus Configuration Bar */}
+      <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-4 flex flex-col gap-3.5">
+        <div className="grid grid-cols-1 xl:grid-cols-[1.3fr_1fr_auto] gap-3.5 items-center">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              onClick={() => void onToggleMic(selectedInput || undefined, inputMode)}
+              className={`flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                micActive
+                  ? 'bg-[#ef4444]/15 border-[#ef4444] text-[#fca5a5]'
+                  : 'bg-[#181d24] border-[#2b333e] text-[#e6ecf2] hover:border-[#4b5563]'
+              }`}
             >
-              <option value={16}>16 kbps (Low BW)</option>
-              <option value={24}>24 kbps (Mobile)</option>
-              <option value={32}>32 kbps (Broadcast)</option>
-              <option value={64}>64 kbps (Wideband)</option>
-            </select>
+              {micActive ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+              {micActive
+                ? inputMode === 'system-capture'
+                  ? 'System Audio Live'
+                  : inputMode === 'system-device'
+                  ? 'System Device Live'
+                  : 'Live Opus Mic On'
+                : inputMode === 'system-capture'
+                ? 'Capture System Audio'
+                : inputMode === 'system-device'
+                ? 'Enable System Audio'
+                : 'Enable Mic / Headset'}
+            </button>
+
+            <div className="flex items-center gap-2 min-w-[110px]">
+              <div className="w-20 h-2 bg-[#0b0e11] border border-[#232a33] rounded-sm overflow-hidden">
+                <div
+                  className="h-full bg-[#22c55e] transition-all duration-75"
+                  style={{ width: `${Math.round(micLevel * 100)}%` }}
+                />
+              </div>
+              <span className="font-mono text-[10px] text-[#8e99a8] tabular-nums truncate max-w-[150px]">
+                {micActive ? (activeInputLabel || `${connectedAudioPeers} peers`) : 'Idle'}
+              </span>
+            </div>
           </div>
 
-          <button
-            onClick={handleTogglePgmBed}
-            className={`px-3 py-1.5 rounded border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              pgmAudition
-                ? ifbDimmed
-                  ? 'bg-[#38bdf8]/15 border-[#38bdf8] text-[#7dd3fc]'
-                  : 'bg-[#a78bfa]/15 border-[#a78bfa] text-[#ddd6fe]'
-                : 'bg-[#0b0e11] border-[#2b333e] text-[#94a3b8] hover:text-[#e6ecf2]'
-            }`}
-          >
-            {pgmAudition ? (ifbDimmed ? 'PGM Audition (Dimmed -18 dB)' : 'PGM Audition On') : 'Audition IFB Ducking'}
-          </button>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex items-center gap-2">
+              <Headphones className="w-3.5 h-3.5 text-[#38bdf8]" />
+              <span className="text-[#8e99a8]">Opus</span>
+              <select
+                value={opusBitrateKbps}
+                onChange={(e) => setOpusBitrateKbps(Number(e.target.value))}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#e6ecf2]"
+              >
+                <option value={16}>16 kbps (Low BW)</option>
+                <option value={24}>24 kbps (Mobile)</option>
+                <option value={32}>32 kbps (Broadcast)</option>
+                <option value={64}>64 kbps (Wideband)</option>
+              </select>
+            </div>
+
+            <button
+              onClick={handleTogglePgmBed}
+              className={`px-3 py-1.5 rounded border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                pgmAudition
+                  ? ifbDimmed
+                    ? 'bg-[#38bdf8]/15 border-[#38bdf8] text-[#7dd3fc]'
+                    : 'bg-[#a78bfa]/15 border-[#a78bfa] text-[#ddd6fe]'
+                  : 'bg-[#0b0e11] border-[#2b333e] text-[#94a3b8] hover:text-[#e6ecf2]'
+              }`}
+            >
+              {pgmAudition ? (ifbDimmed ? 'PGM (Dimmed -18 dB)' : 'PGM Audition On') : 'Audition IFB'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleRefreshAudioDevices()}
+              disabled={refreshingDevices}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-[#cbd5e1] border border-[#2b333e] bg-[#0b0e11] hover:border-[#f59e0b] rounded-md whitespace-nowrap cursor-pointer"
+              title="Refresh available PC/Mac/Linux audio inputs and outputs"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingDevices ? 'animate-spin' : ''}`} />
+              Refresh Audio
+            </button>
+            <button
+              onClick={handleSimulateIncomingCall}
+              className="px-3 py-1.5 text-xs text-[#cbd5e1] border border-[#2b333e] bg-[#0b0e11] hover:border-[#f43f5e]/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+            >
+              Test Call
+            </button>
+          </div>
         </div>
 
-        <button
-          onClick={handleSimulateIncomingCall}
-          className="px-3 py-1.5 text-xs text-[#cbd5e1] border border-[#2b333e] bg-[#0b0e11] hover:border-[#f43f5e]/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-        >
-          Test Incoming Call
-        </button>
+        {/* PC / Mac / Linux System Audio Input & Output Device Selection */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-[#1e252e] text-xs">
+          <label className="flex flex-col gap-1 text-[#94a3b8]">
+            <span>Audio Input Mode (PC/Mac/Linux)</span>
+            <select
+              value={inputMode}
+              onChange={(e) => setInputMode(e.target.value as SystemAudioInputMode)}
+              className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-2.5 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            >
+              <option value="headset">USB Headset / Microphone (AEC optional)</option>
+              <option value="system-device">System Audio Device (Line-In / Loopback / Monitor)</option>
+              <option value="system-capture">OS System Audio Capture (App / Desktop Audio)</option>
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[#94a3b8]">
+            <span>{inputMode === 'system-capture' ? 'System Capture Source' : 'Input Device Selection'}</span>
+            {inputMode === 'system-capture' ? (
+              <div className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-2.5 py-2 text-[11px] text-[#7dd3fc]">
+                Uses browser OS audio picker (tick “Share system audio”)
+              </div>
+            ) : (
+              <select
+                value={selectedInput}
+                onChange={(e) => setSelectedInput(e.target.value)}
+                className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-2.5 py-2 text-xs text-[#f3f6fa] truncate focus:outline-none focus:border-[#f59e0b]"
+              >
+                <option value="">
+                  {inputMode === 'system-device' ? 'Default System Audio Input' : 'Default Mic / USB Headset'}
+                </option>
+                {inputs.map((dev, idx) => (
+                  <option key={dev.deviceId || idx} value={dev.deviceId}>
+                    {dev.label || `Audio Input ${idx + 1} (click Refresh Audio)`}
+                  </option>
+                ))}
+              </select>
+            )}
+          </label>
+
+          <label className="flex flex-col gap-1 text-[#94a3b8]">
+            <span className="flex items-center gap-1.5">
+              <Speaker className="w-3.5 h-3.5 text-[#22c55e]" />
+              System Audio Output (Speakers / Headset)
+            </span>
+            <select
+              value={outputDeviceId}
+              onChange={(e) => void onSetOutputDevice?.(e.target.value)}
+              className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-2.5 py-2 text-xs text-[#f3f6fa] truncate focus:outline-none focus:border-[#f59e0b]"
+            >
+              <option value="">System Default Output</option>
+              {outputs.map((dev, idx) => (
+                <option key={dev.deviceId || idx} value={dev.deviceId}>
+                  {dev.label || `Audio Output ${idx + 1} (click Refresh Audio)`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {audioError && (
+          <div className="text-[11px] text-[#fca5a5] bg-[#2a1518] border border-[#7f1d1d] rounded px-3 py-2">
+            {audioError}
+          </div>
+        )}
       </div>
 
       {/* Hardware-Inspired Panel Chassis */}

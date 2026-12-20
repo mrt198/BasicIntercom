@@ -13,6 +13,7 @@ import type {
   PanelProfileId,
   ServerMessage,
   SourceDspConfig,
+  SystemAudioInputMode,
 } from '../types/intercom';
 import { audioEngine } from '../utils/audioUtils';
 import { detectLocalBrowserPanel } from '../utils/panelDetect';
@@ -67,7 +68,13 @@ export interface IntercomClient {
   opusBitrateKbps: number;
   setOpusBitrateKbps: (v: number) => void;
   micActive: boolean;
-  toggleMic: (deviceId?: string) => Promise<void>;
+  toggleMic: (deviceId?: string, inputMode?: SystemAudioInputMode) => Promise<void>;
+  activeInputLabel: string;
+  outputDeviceId: string;
+  setOutputDevice: (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
+  audioError: string | null;
+  sendAuthToken: (token: string | null) => void;
+  lastError: string | null;
   connectedAudioPeers: number;
 }
 
@@ -84,6 +91,10 @@ export function useIntercomClient(): IntercomClient {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [opusBitrateKbps, setOpusBitrateKbps] = useState(32);
   const [micActive, setMicActive] = useState(false);
+  const [activeInputLabel, setActiveInputLabel] = useState('');
+  const [outputDeviceId, setOutputDeviceId] = useState('');
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [lastError, setLastError] = useState<string | null>(null);
   const [connectedAudioPeers, setConnectedAudioPeers] = useState(0);
   const [detectedLocalProfile, setDetectedLocalProfile] = useState(() => detectLocalBrowserPanel());
   const [engineHealth, setEngineHealth] = useState<EngineHealthSnapshot | null>(null);
@@ -145,6 +156,7 @@ export function useIntercomClient(): IntercomClient {
           remoteAudiosRef.current.set(remotePeerId, audio);
         }
         audio.srcObject = e.streams[0];
+        void audioEngine.applyOutputToElement(audio);
         setConnectedAudioPeers(remoteAudiosRef.current.size);
       };
 
@@ -245,6 +257,9 @@ export function useIntercomClient(): IntercomClient {
             } else if (payload.candidate) {
               await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
             }
+          } else if (msg.type === 'error') {
+            setLastError(msg.message);
+            window.setTimeout(() => setLastError(null), 4000);
           }
         } catch {
           // ignore malformed messages
@@ -297,28 +312,46 @@ export function useIntercomClient(): IntercomClient {
   }, [activePanelId, micActive, state]);
 
   const toggleMic = useCallback(
-    async (deviceId?: string) => {
+    async (deviceId?: string, inputMode: SystemAudioInputMode = 'headset') => {
+      setAudioError(null);
       if (micActive) {
         audioEngine.stopMic();
         setMicActive(false);
+        setActiveInputLabel('');
         rtcPeersRef.current.forEach((pc) => pc.close());
         rtcPeersRef.current.clear();
         return;
       }
       const chDsp = state?.channels.find((c) => c.id === activePanelId)?.dsp;
-      const stream = await audioEngine.startMic(deviceId, chDsp);
-      if (stream) {
+      const result = await audioEngine.startMic(deviceId, chDsp, inputMode);
+      if (result.stream) {
         setMicActive(true);
-        // Offer Opus audio to all other connected peers
+        setActiveInputLabel(result.label || 'Active Audio Input');
         if (state && peerId) {
           state.peers
             .filter((p) => p.id !== peerId && p.transport === 'opus-webrtc')
             .forEach((p) => ensureRtcConnection(p.id, true));
         }
+      } else if (result.error) {
+        setAudioError(result.error);
       }
     },
     [activePanelId, ensureRtcConnection, micActive, peerId, state]
   );
+
+  const setOutputDevice = useCallback(async (deviceId: string) => {
+    setOutputDeviceId(deviceId);
+    const res = await audioEngine.setOutputDevice(deviceId);
+    for (const el of remoteAudiosRef.current.values()) {
+      await audioEngine.applyOutputToElement(el, deviceId);
+    }
+    if (!res.ok && res.error) setAudioError(res.error);
+    return res;
+  }, []);
+
+  const sendAuthToken = useCallback((token: string | null) => {
+    send({ type: 'auth:token', token });
+  }, [send]);
 
   return {
     state,
@@ -382,6 +415,12 @@ export function useIntercomClient(): IntercomClient {
     setOpusBitrateKbps,
     micActive,
     toggleMic,
+    activeInputLabel,
+    outputDeviceId,
+    setOutputDevice,
+    audioError,
+    sendAuthToken,
+    lastError,
     connectedAudioPeers,
   };
 }

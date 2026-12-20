@@ -17,8 +17,14 @@ import {
   Plus,
   Menu,
   X,
+  FolderOpen,
+  Users,
+  LogIn,
+  LogOut,
+  AlertTriangle,
+  ExternalLink,
 } from 'lucide-react';
-import type { UiThemeId } from './types/intercom';
+import type { AuthSession, UiThemeId, UserPermissions } from './types/intercom';
 import { useIntercomClient } from './hooks/useIntercomClient';
 import { CrosspointMatrix } from './components/CrosspointMatrix';
 import { VirtualPanel } from './components/VirtualPanel';
@@ -34,6 +40,8 @@ import { DocsView } from './components/DocsView';
 import { GeneralOptionsView } from './components/GeneralOptionsView';
 import { NetworkRoutingView } from './components/NetworkRoutingView';
 import { RemoteAccessView } from './components/RemoteAccessView';
+import { AccessControlView } from './components/AccessControlView';
+import { ConfigurationsView } from './components/ConfigurationsView';
 import { AddChannelModal } from './components/AddChannelModal';
 
 type TabId =
@@ -49,25 +57,34 @@ type TabId =
   | 'remote'
   | 'controllers'
   | 'benchmark'
+  | 'configs'
+  | 'access'
   | 'options'
   | 'docs';
 
 const VALID_THEMES: UiThemeId[] = ['slate', 'obsidian', 'amber', 'daylight'];
 
-const NAV_ITEMS: Array<{ id: TabId; label: string; icon: typeof Grid3X3 }> = [
-  { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3 },
-  { id: 'panel', label: 'Virtual Panel', icon: Headphones },
-  { id: 'panel-config', label: 'Panel Config', icon: SlidersHorizontal },
-  { id: 'dsp', label: 'Source DSP', icon: AudioWaveform },
-  { id: 'engine-health', label: 'Engine Health', icon: Activity },
-  { id: 'channels', label: 'Channels & 4-Wire', icon: Layers },
-  { id: 'ifb', label: 'IFB Config', icon: GitBranch },
-  { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio },
-  { id: 'routing', label: 'Network Routing', icon: ArrowLeftRight },
-  { id: 'remote', label: 'Remote Access', icon: ShieldCheck },
-  { id: 'controllers', label: 'Hardware & Code', icon: Cpu },
-  { id: 'benchmark', label: 'System Test', icon: Gauge },
-  { id: 'options', label: 'General Options', icon: Settings },
+const NAV_ITEMS: Array<{
+  id: TabId;
+  label: string;
+  icon: typeof Grid3X3;
+  perm?: keyof UserPermissions;
+}> = [
+  { id: 'matrix', label: 'Crosspoint Matrix', icon: Grid3X3, perm: 'routing' },
+  { id: 'panel', label: 'Virtual Panel', icon: Headphones, perm: 'panelOperate' },
+  { id: 'panel-config', label: 'Panel Config', icon: SlidersHorizontal, perm: 'panelLayouts' },
+  { id: 'dsp', label: 'Source DSP', icon: AudioWaveform, perm: 'dsp' },
+  { id: 'engine-health', label: 'Engine Health', icon: Activity, perm: 'systemOptions' },
+  { id: 'channels', label: 'Channels & 4-Wire', icon: Layers, perm: 'channels' },
+  { id: 'ifb', label: 'IFB Config', icon: GitBranch, perm: 'ifb' },
+  { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio, perm: 'aes67' },
+  { id: 'routing', label: 'Network Routing', icon: ArrowLeftRight, perm: 'routing' },
+  { id: 'remote', label: 'Remote Access', icon: ShieldCheck, perm: 'systemOptions' },
+  { id: 'controllers', label: 'Hardware & Code', icon: Cpu, perm: 'systemOptions' },
+  { id: 'benchmark', label: 'System Test', icon: Gauge, perm: 'systemOptions' },
+  { id: 'configs', label: 'Configurations', icon: FolderOpen, perm: 'configs' },
+  { id: 'access', label: 'Access Control', icon: Users, perm: 'accessControl' },
+  { id: 'options', label: 'General Options', icon: Settings, perm: 'systemOptions' },
   { id: 'docs', label: 'Docs & README', icon: BookOpen },
 ];
 
@@ -76,6 +93,13 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('matrix');
   const [addOpen, setAddOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginUsername, setLoginUsername] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [uiTheme, setUiTheme] = useState<UiThemeId>(() => {
     try {
       const saved = window.localStorage.getItem('korsak.uiTheme') as UiThemeId | null;
@@ -84,6 +108,14 @@ export default function App() {
       return 'slate';
     }
   });
+
+  const panelOnly = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    const w = window as unknown as { __KORSAK_PANEL_ONLY__?: boolean };
+    if (w.__KORSAK_PANEL_ONLY__ === true) return true;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('mode') === 'panel';
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', uiTheme);
@@ -101,6 +133,38 @@ export default function App() {
     }
   }, []);
 
+  // Keep WebSocket connection synchronized with the current in-memory Bearer token
+  useEffect(() => {
+    client.sendAuthToken(authSession?.token ?? null);
+  }, [authSession, client.connected, client.sendAuthToken]);
+
+  // Reset dismissed state when a new error arrives from the engine
+  useEffect(() => {
+    if (client.lastError && client.lastError !== dismissedError) {
+      setDismissedError(null);
+    }
+  }, [client.lastError, dismissedError]);
+
+  const visibleNavItems = useMemo(() => {
+    if (!authSession) return NAV_ITEMS;
+    return NAV_ITEMS.filter((item) => {
+      if (!item.perm) return true;
+      return Boolean(authSession.user.permissions[item.perm]);
+    });
+  }, [authSession]);
+
+  // If the signed-in user loses permission for the active tab, switch to the first allowed tab
+  useEffect(() => {
+    if (!authSession) return;
+    const isAllowed = visibleNavItems.some((item) => item.id === activeTab);
+    if (!isAllowed && visibleNavItems.length > 0) {
+      setActiveTab(visibleNavItems[0].id);
+    }
+  }, [authSession, visibleNavItems, activeTab]);
+
+  const canAddChannel = !authSession || Boolean(authSession.user.permissions.channels);
+  const canEditPanelTypes = !authSession || Boolean(authSession.user.permissions.panelTypes);
+
   const stats = useMemo(() => {
     if (!client.state) {
       return { channels: 0, crosspoints: 0, talks: 0, peers: 0 };
@@ -114,12 +178,129 @@ export default function App() {
     };
   }, [client.state]);
 
-  const currentNav = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
+  const currentNav = visibleNavItems.find((n) => n.id === activeTab) || visibleNavItems[0] || NAV_ITEMS[0];
 
   const handleNavClick = (id: TabId) => {
     setActiveTab(id);
     setSidebarOpen(false);
   };
+
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: loginUsername.trim(), password: loginPassword }),
+      });
+      const data = (await res.json()) as Partial<AuthSession> & { error?: string };
+      if (!res.ok || !data.token || !data.user) {
+        setLoginError(data.error || 'Sign-in failed.');
+        return;
+      }
+      setAuthSession({
+        token: data.token,
+        user: data.user,
+        expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : Date.now() + 12 * 3600 * 1000,
+        encryptedTransport: Boolean(data.encryptedTransport),
+      });
+      setLoginOpen(false);
+      setLoginPassword('');
+      setLoginUsername('');
+    } catch {
+      setLoginError('Unable to reach authentication server.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    const token = authSession?.token;
+    setAuthSession(null);
+    if (token) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // ignore network errors during logout
+      }
+    }
+  };
+
+  // Dedicated Virtual Panel-Only interface (served on panelPort or via ?mode=panel)
+  if (panelOnly) {
+    return (
+      <div className="min-h-screen flex flex-col bg-[#0b0e11] text-[#e6ecf2]">
+        <header className="sticky top-0 z-20 h-[56px] bg-[#0e1216] border-b border-[#232a33] px-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Headphones className="w-4 h-4 text-[#f59e0b]" />
+            <span className="font-display text-sm font-bold tracking-tight text-[#f8fafc] whitespace-nowrap">
+              Korsak Intercom — Virtual Panel
+            </span>
+          </div>
+          <div className="flex items-center gap-3 text-[11px]">
+            <span className={`font-mono font-medium ${client.connected ? 'text-[#22c55e]' : 'text-[#f59e0b]'}`}>
+              {client.connected ? 'Connected' : 'Reconnecting'}
+            </span>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {client.lastError && client.lastError !== dismissedError && (
+            <div className="mb-4 px-3.5 py-2.5 rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 text-xs text-[#fca5a5] flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                {client.lastError}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDismissedError(client.lastError)}
+                className="text-[#fca5a5] hover:text-white cursor-pointer"
+                aria-label="Dismiss message"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {!client.state ? (
+            <div className="flex flex-col items-center justify-center py-24 text-center gap-2">
+              <div className="text-sm font-medium text-[#e6ecf2]">Connecting to Korsak intercom panel service</div>
+              <div className="text-xs text-[#8e99a8]">Loading assigned panel keys and audio routes…</div>
+            </div>
+          ) : (
+            <VirtualPanel
+              state={client.state}
+              activePanelId={client.activePanelId}
+              setActivePanelId={client.setActivePanelId}
+              onSetTalk={client.setTalk}
+              onSetCrosspoint={client.setCrosspoint}
+              onSetPanelKey={client.setPanelKey}
+              soundEnabled={client.soundEnabled}
+              setSoundEnabled={client.setSoundEnabled}
+              opusBitrateKbps={client.opusBitrateKbps}
+              setOpusBitrateKbps={client.setOpusBitrateKbps}
+              micActive={client.micActive}
+              onToggleMic={client.toggleMic}
+              activeInputLabel={client.activeInputLabel}
+              outputDeviceId={client.outputDeviceId}
+              onSetOutputDevice={client.setOutputDevice}
+              audioError={client.audioError}
+              connectedAudioPeers={client.connectedAudioPeers}
+              detectedLocalProfile={client.detectedLocalProfile}
+              externalAuthSession={authSession}
+              onAuthSessionChange={setAuthSession}
+              panelOnly
+            />
+          )}
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-[#0b0e11] text-[#e6ecf2]">
@@ -133,48 +314,79 @@ export default function App() {
 
       {/* Console Sidebar */}
       <aside
-        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-[232px] shrink-0 bg-[#0e1216] border-r border-[#232a33] flex flex-col justify-between transition-transform duration-150 lg:translate-x-0 ${
+        className={`fixed lg:sticky top-0 left-0 z-40 h-screen w-[232px] shrink-0 bg-[#0e1216] border-r border-[#232a33] flex flex-col transition-transform duration-150 lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex flex-col">
-          <div className="h-[60px] px-5 border-b border-[#232a33] flex items-center justify-between">
-            <span className="font-display text-base font-bold tracking-tight text-[#f8fafc] whitespace-nowrap">
-              Korsak Intercom
-            </span>
-            <button
-              className="lg:hidden p-1 text-[#8e99a8] hover:text-[#f8fafc] cursor-pointer"
-              onClick={() => setSidebarOpen(false)}
-              aria-label="Close navigation"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <nav className="p-3 flex flex-col gap-1">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => handleNavClick(item.id)}
-                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-md text-xs font-medium transition-colors text-left whitespace-nowrap cursor-pointer ${
-                    active
-                      ? 'bg-[#1a212a] text-[#f8fafc]'
-                      : 'text-[#8e99a8] hover:bg-[#141920] hover:text-[#e6ecf2]'
-                  }`}
-                >
-                  <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#f59e0b]' : 'text-[#64748b]'}`} />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
+        <div className="h-[60px] shrink-0 px-5 border-b border-[#232a33] flex items-center justify-between">
+          <span className="font-display text-base font-bold tracking-tight text-[#f8fafc] whitespace-nowrap">
+            Korsak Intercom
+          </span>
+          <button
+            className="lg:hidden p-1 text-[#8e99a8] hover:text-[#f8fafc] cursor-pointer"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close navigation"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        {/* Live Engine Connection Summary (real WS state only) */}
-        <div className="p-4 border-t border-[#232a33] text-[11px] flex flex-col gap-2">
+        <nav className="flex-1 overflow-y-auto p-3 flex flex-col gap-1">
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => handleNavClick(item.id)}
+                className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors text-left whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'bg-[#1a212a] text-[#f8fafc]'
+                    : 'text-[#8e99a8] hover:bg-[#141920] hover:text-[#e6ecf2]'
+                }`}
+              >
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#f59e0b]' : 'text-[#64748b]'}`} />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Auth Session & Live Engine Summary */}
+        <div className="shrink-0 p-4 border-t border-[#232a33] text-[11px] flex flex-col gap-2">
+          {authSession ? (
+            <div className="pb-2 mb-1 border-b border-[#1e252e] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[#f8fafc] font-medium truncate">{authSession.user.displayName}</div>
+                <div className="text-[10px] text-[#f59e0b] uppercase tracking-wider font-mono">
+                  {authSession.user.role}
+                  {authSession.user.source === 'ldap' ? ' · LDAP' : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="p-1.5 rounded hover:bg-[#1a212a] text-[#94a3b8] hover:text-[#f8fafc] cursor-pointer"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setLoginError(null);
+                setLoginOpen(true);
+              }}
+              className="mb-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#2a3340] bg-[#141920] text-[#e6ecf2] hover:border-[#f59e0b]/60 hover:text-[#f8fafc] transition-colors cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5 text-[#f59e0b]" />
+              Sign In
+            </button>
+          )}
+
           <div className="flex items-center justify-between text-[#94a3b8]">
             <span>Matrix Sync</span>
             <span className={`font-mono font-medium ${client.connected ? 'text-[#22c55e]' : 'text-[#f59e0b]'}`}>
@@ -186,10 +398,6 @@ export default function App() {
               <div className="flex items-center justify-between text-[#94a3b8]">
                 <span>Graph Revision</span>
                 <span className="font-mono tabular-nums text-[#e6ecf2]">v{client.state.graphVersion}</span>
-              </div>
-              <div className="flex items-center justify-between text-[#94a3b8]">
-                <span>Sample Clock</span>
-                <span className="font-mono tabular-nums text-[#e6ecf2]">48 kHz</span>
               </div>
               <div className="flex items-center justify-between text-[#94a3b8]">
                 <span>Connected Panels</span>
@@ -256,7 +464,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumb + 1 primary action */}
+        {/* Top Bar Contract: Breadcrumb + primary action */}
         <header className="sticky top-0 z-20 h-[60px] bg-[#0b0e11]/95 backdrop-blur-sm border-b border-[#232a33] px-5 lg:px-7 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -273,16 +481,47 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            onClick={() => setAddOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[#f59e0b] text-[#0b0e11] hover:bg-[#fbbf24] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Add Channel
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href="/?mode=panel"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden sm:flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-[#2a3340] text-[#cbd5e1] hover:border-[#f59e0b]/60 hover:text-[#f8fafc] transition-colors whitespace-nowrap"
+              title="Open the stripped-down Virtual Panel-only view"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Panel-Only View
+            </a>
+            {canAddChannel && (
+              <button
+                onClick={() => setAddOpen(true)}
+                className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md bg-[#f59e0b] text-[#0b0e11] hover:bg-[#fbbf24] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Channel
+              </button>
+            )}
+          </div>
         </header>
 
         <main className="flex-1 p-5 lg:p-7 max-w-[1600px] w-full mx-auto">
+          {client.lastError && client.lastError !== dismissedError && (
+            <div className="mb-5 px-4 py-2.5 rounded-md border border-[#ef4444]/40 bg-[#ef4444]/10 text-xs text-[#fca5a5] flex items-center justify-between gap-3">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                {client.lastError}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDismissedError(client.lastError)}
+                className="text-[#fca5a5] hover:text-white cursor-pointer"
+                aria-label="Dismiss message"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {!client.state ? (
             <div className="flex flex-col items-center justify-center py-24 text-center gap-2">
               <div className="text-sm font-medium text-[#e6ecf2]">Connecting to Korsak intercom matrix</div>
@@ -346,9 +585,15 @@ export default function App() {
                   setOpusBitrateKbps={client.setOpusBitrateKbps}
                   micActive={client.micActive}
                   onToggleMic={client.toggleMic}
+                  activeInputLabel={client.activeInputLabel}
+                  outputDeviceId={client.outputDeviceId}
+                  onSetOutputDevice={client.setOutputDevice}
+                  audioError={client.audioError}
                   connectedAudioPeers={client.connectedAudioPeers}
                   detectedLocalProfile={client.detectedLocalProfile}
                   onOpenPanelConfig={() => setActiveTab('panel-config')}
+                  externalAuthSession={authSession}
+                  onAuthSessionChange={setAuthSession}
                 />
               )}
 
@@ -359,7 +604,7 @@ export default function App() {
                   setActivePanelId={client.setActivePanelId}
                   onSetPanelKey={client.setPanelKey}
                   onSetPanelLayout={client.setPanelLayout}
-                  onSetPanelProfile={client.setPanelProfile}
+                  onSetPanelProfile={canEditPanelTypes ? client.setPanelProfile : () => {}}
                   onResetPanelLayout={client.resetPanelLayout}
                   onReportEndpointDetection={client.reportEndpointDetection}
                   detectedLocalProfile={client.detectedLocalProfile}
@@ -431,11 +676,27 @@ export default function App() {
 
               {activeTab === 'benchmark' && <SystemTestView />}
 
+              {activeTab === 'configs' && (
+                <ConfigurationsView
+                  state={client.state}
+                  onResetPreset={client.resetPreset}
+                  authToken={authSession?.token ?? null}
+                />
+              )}
+
+              {activeTab === 'access' && (
+                <AccessControlView
+                  state={client.state}
+                  authToken={authSession?.token ?? null}
+                />
+              )}
+
               {activeTab === 'options' && (
                 <GeneralOptionsView
                   uiTheme={uiTheme}
                   onChangeTheme={setUiTheme}
                   connected={client.connected}
+                  authToken={authSession?.token ?? null}
                 />
               )}
 
@@ -445,7 +706,83 @@ export default function App() {
         </main>
       </div>
 
-      {client.state && (
+      {/* Sign-In Modal */}
+      {loginOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setLoginOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-[#12161b] border border-[#2a3340] rounded-lg shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-[#232a33] flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#f8fafc]">
+                <LogIn className="w-4 h-4 text-[#f59e0b]" />
+                Sign In to Korsak
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoginOpen(false)}
+                className="text-[#8e99a8] hover:text-[#f8fafc] cursor-pointer"
+                aria-label="Close sign-in dialog"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSignIn} className="p-5 flex flex-col gap-3.5">
+              <div className="text-[11px] text-[#8e99a8]">
+                Sign in with a local Korsak account or an LDAP directory account. Session tokens are stored only in browser memory.
+              </div>
+              {loginError && (
+                <div className="px-3 py-2 rounded border border-[#ef4444]/40 bg-[#ef4444]/10 text-xs text-[#fca5a5]">
+                  {loginError}
+                </div>
+              )}
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="text-[#cbd5e1]">Username</span>
+                <input
+                  type="text"
+                  autoComplete="username"
+                  value={loginUsername}
+                  onChange={(e) => setLoginUsername(e.target.value)}
+                  required
+                  className="px-3 py-2 rounded bg-[#0b0e11] border border-[#2a3340] text-[#f8fafc] focus:outline-none focus:border-[#f59e0b]"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="text-[#cbd5e1]">Password</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  required
+                  className="px-3 py-2 rounded bg-[#0b0e11] border border-[#2a3340] text-[#f8fafc] focus:outline-none focus:border-[#f59e0b]"
+                />
+              </label>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLoginOpen(false)}
+                  className="px-3 py-1.5 text-xs rounded border border-[#2a3340] text-[#cbd5e1] hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loginBusy}
+                  className="px-4 py-1.5 text-xs font-semibold rounded bg-[#f59e0b] text-[#0b0e11] hover:bg-[#fbbf24] disabled:opacity-50 cursor-pointer"
+                >
+                  {loginBusy ? 'Signing in…' : 'Sign In'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {client.state && canAddChannel && (
         <AddChannelModal
           open={addOpen}
           onClose={() => setAddOpen(false)}

@@ -7,6 +7,7 @@ export type UiThemeId = 'slate' | 'obsidian' | 'amber' | 'daylight';
 
 export interface GeneralSettings {
   httpControlPort: number;
+  panelPort: number;
   wsPort: number;
   wsPath: string;
   bindInterface: string;
@@ -286,15 +287,171 @@ export interface SecuritySettings {
   turnTlsPort: number;
 }
 
+export type UserRole = 'admin' | 'config' | 'user' | 'custom';
+
+export interface UserPermissions {
+  panelOperate: boolean;
+  panelLayouts: boolean;
+  panelTypes: boolean;
+  dsp: boolean;
+  ifb: boolean;
+  channels: boolean;
+  routing: boolean;
+  aes67: boolean;
+  configs: boolean;
+  systemOptions: boolean;
+  accessControl: boolean;
+}
+
+export const PERMISSION_META: Array<{
+  key: keyof UserPermissions;
+  label: string;
+  description: string;
+  category: 'Panels' | 'Audio' | 'Routing' | 'System';
+}> = [
+  { key: 'panelOperate', label: 'Operate Virtual Panel', description: 'Talk, listen, latch, reply, and choose local audio devices', category: 'Panels' },
+  { key: 'panelLayouts', label: 'Panel Layouts', description: 'Edit button labels, targets, modes, and encoder assignments', category: 'Panels' },
+  { key: 'panelTypes', label: 'Panel Types & Profiles', description: 'Change hardware/virtual panel profile types and auto-detection', category: 'Panels' },
+  { key: 'dsp', label: 'Source DSP', description: 'Configure HPF, LPF, EQ, compressor, limiter, and AEC per source', category: 'Audio' },
+  { key: 'ifb', label: 'IFB Config', description: 'Configure IFB default feeds, dim levels, and 4-level ducking priority', category: 'Audio' },
+  { key: 'channels', label: 'Channels & 4-Wire', description: 'Add, edit, and remove panel ports, 4-wires, groups, and partylines', category: 'Audio' },
+  { key: 'routing', label: 'Routing & Crosspoints', description: 'Edit crosspoint matrix levels, mutes, and network flow patching', category: 'Routing' },
+  { key: 'aes67', label: 'AES67, SAP & Ravenna', description: 'Manage multicast flows, announcements, and aes67-linux-daemon sync', category: 'Routing' },
+  { key: 'configs', label: 'Configurations', description: 'Save, load, import, export, and create blank show configurations', category: 'System' },
+  { key: 'systemOptions', label: 'General & Remote Options', description: 'Ports, themes, restart, engine logs, and remote access invites', category: 'System' },
+  { key: 'accessControl', label: 'Access Control & LDAP', description: 'Manage local users, permission tick boxes, and LDAP directory mappings', category: 'System' },
+];
+
+export const ROLE_PRESETS: Record<'admin' | 'config' | 'user', UserPermissions> = {
+  admin: {
+    panelOperate: true,
+    panelLayouts: true,
+    panelTypes: true,
+    dsp: true,
+    ifb: true,
+    channels: true,
+    routing: true,
+    aes67: true,
+    configs: true,
+    systemOptions: true,
+    accessControl: true,
+  },
+  config: {
+    panelOperate: true,
+    panelLayouts: true,
+    panelTypes: true,
+    dsp: true,
+    ifb: true,
+    channels: true,
+    routing: false,
+    aes67: false,
+    configs: false,
+    systemOptions: false,
+    accessControl: false,
+  },
+  user: {
+    panelOperate: true,
+    panelLayouts: true,
+    panelTypes: false,
+    dsp: false,
+    ifb: false,
+    channels: false,
+    routing: false,
+    aes67: false,
+    configs: false,
+    systemOptions: false,
+    accessControl: false,
+  },
+};
+
+export function createPermissionsForRole(role: 'admin' | 'config' | 'user'): UserPermissions {
+  return { ...ROLE_PRESETS[role] };
+}
+
+export function createEmptyPermissions(): UserPermissions {
+  return {
+    panelOperate: false,
+    panelLayouts: false,
+    panelTypes: false,
+    dsp: false,
+    ifb: false,
+    channels: false,
+    routing: false,
+    aes67: false,
+    configs: false,
+    systemOptions: false,
+    accessControl: false,
+  };
+}
+
 export interface PanelUserSummary {
   id: string;
   username: string;
   displayName: string;
   allowedPanelIds: string[];
-  role: 'operator' | 'admin';
+  role: UserRole;
+  permissions: UserPermissions;
+  source?: 'local' | 'ldap';
+  ldapDn?: string;
+  ldapGroups?: string[];
   createdAt: number;
   lastLoginAt?: number;
 }
+
+export interface LdapConfig {
+  enabled: boolean;
+  url: string;
+  startTls: boolean;
+  rejectUnauthorized: boolean;
+  baseDn: string;
+  bindDn: string;
+  bindPasswordSet: boolean;
+  userSearchBase: string;
+  userFilter: string;
+  groupSearchBase: string;
+  groupFilter: string;
+  defaultRole: 'none' | 'user' | 'config' | 'admin';
+}
+
+export interface LdapRoleMapping {
+  id: string;
+  matchType: 'user' | 'group';
+  identifier: string;
+  label: string;
+  role: UserRole;
+  permissions: UserPermissions;
+  allowedPanelIds: string[];
+  createdAt: number;
+}
+
+export interface SavedConfigSummary {
+  id: string;
+  name: string;
+  description: string;
+  savedAt: number;
+  channelCount: number;
+  crosspointCount: number;
+  panelCount: number;
+  graphVersion: number;
+}
+
+export interface SavedConfigData {
+  channels: IntercomChannel[];
+  crosspoints: Record<string, Crosspoint>;
+  panelLayouts: Record<string, PanelKeyConfig[]>;
+  panelProfileLayouts: Record<string, Partial<Record<PanelProfileId, PanelKeyConfig[]>>>;
+  panelAssignedProfile: Record<string, PanelProfileId>;
+  panelEncoderConfigs: Record<string, Partial<Record<PanelProfileId, Record<string, string>>>>;
+  generalSettings?: Partial<GeneralSettings>;
+  mdnsConfig?: Partial<MdnsDiscoveryConfig>;
+  nmosConfig?: Partial<Pick<NmosServerConfig, 'enabled' | 'registryUrl' | 'queryUrl' | 'nodeLabel' | 'apiVersion' | 'heartbeatIntervalSec' | 'autoRegister'>>;
+}
+
+export interface SavedConfigSnapshot extends SavedConfigSummary {
+  data: SavedConfigData;
+}
+
+export type SystemAudioInputMode = 'headset' | 'system-device' | 'system-capture';
 
 export interface InviteRecord {
   id: string;
@@ -418,6 +575,7 @@ export type ClientMessage =
   | { type: 'panel:setLayout'; panelId: string; profileId: PanelProfileId; keys: PanelKeyConfig[]; encoderConfig?: Record<string, string> }
   | { type: 'panel:setProfile'; panelId: string; profileId: PanelProfileId }
   | { type: 'panel:resetLayout'; panelId: string; profileId: PanelProfileId }
+  | { type: 'auth:token'; token: string | null }
   | { type: 'audio:chime'; sourceId: string; destId: string; freqHz?: number }
   | { type: 'rtc:signal'; toPeerId: string; payload: unknown }
   | { type: 'preset:reset' };
