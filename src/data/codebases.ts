@@ -394,28 +394,71 @@ context.modules = [
 """
 Korsak Intercom — Elgato Stream Deck (Studio 1U / XL / MK.2) Controller
 Supports:
-  - Dynamic OLED labels with tally & dB level bars
+  - Incoming talk tally (emerald pulsing border + RX caller) & outgoing red tally
+  - On-button crosspoint/signal level meter bar (LCD keycaps have space)
+  - Smart button mode: single tap = Latch, double tap = Listen toggle, hold >1s = Momentary
   - Level Mode toggle + rotary encoder or +/- keys for variable crosspoints
   - Reply button (automatically targets last caller on this channel)
-  - Local microphone/speaker OR USB headset via sounddevice + Opus/WS
+  - mDNS/DNS-SD discovery: finds _korsak-ctrl._tcp.local & advertises _korsak-panel._tcp.local
+  - Local microphone/speaker OR USB headset via sounddevice
 Install:
-  pip install streamdeck websockets pillow sounddevice numpy
+  pip install streamdeck websockets pillow sounddevice numpy zeroconf
 """
 import asyncio
 import json
 import os
+import socket
 import sys
-from typing import Dict, Optional
+import time
+from typing import Dict, Optional, Set, Tuple
 import sounddevice as sd
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 from StreamDeck.DeviceManager import DeviceManager
 from StreamDeck.ImageHelpers import PILHelper
 import websockets
 
-SERVER_WS = os.environ.get("KORSAK_WS_URL", "ws://127.0.0.1:3000/ws")
+try:
+    from zeroconf import ServiceBrowser, ServiceInfo, Zeroconf
+except ImportError:
+    Zeroconf = None  # optional fallback to KORSAK_WS_URL
+
+SERVER_WS = os.environ.get("KORSAK_WS_URL", "")
 MY_CHANNEL_ID = os.environ.get("KORSAK_CHANNEL_ID", "dir")
-AUDIO_INPUT = os.environ.get("KORSAK_AUDIO_IN", "")   # e.g. "USB Headset"
+PANEL_PROFILE = os.environ.get("KORSAK_PANEL_PROFILE", "streamdeck-studio-1u")
+PANEL_LABEL = os.environ.get("KORSAK_PANEL_LABEL", MY_CHANNEL_ID.upper()[:10])
+AUDIO_INPUT = os.environ.get("KORSAK_AUDIO_IN", "")
 AUDIO_OUTPUT = os.environ.get("KORSAK_AUDIO_OUT", "")
+HOLD_MOMENTARY_SEC = 1.0
+DOUBLE_TAP_WINDOW_SEC = 0.28
+
+def discover_korsak_ws(timeout_sec: float = 3.0) -> str:
+    if SERVER_WS:
+        return SERVER_WS
+    if Zeroconf is None:
+        return "ws://127.0.0.1:3000/ws"
+    found: Dict[str, str] = {}
+    class Listener:
+        def add_service(self, zc, stype, name):
+            info = zc.get_service_info(stype, name)
+            if not info or not info.addresses:
+                return
+            ip = socket.inet_ntoa(info.addresses[0])
+            props = {k.decode(): (v.decode() if v else "") for k, v in info.properties.items()}
+            ws_port = props.get("wsport", str(info.port))
+            ws_path = props.get("ws", "/ws")
+            scheme = "wss" if props.get("tls") == "1" else "ws"
+            found["url"] = f"{scheme}://{ip}:{ws_port}{ws_path}"
+        def remove_service(self, *args): pass
+        def update_service(self, *args): pass
+    zc = Zeroconf()
+    try:
+        ServiceBrowser(zc, "_korsak-ctrl._tcp.local.", Listener())
+        deadline = time.monotonic() + timeout_sec
+        while time.monotonic() < deadline and "url" not in found:
+            time.sleep(0.1)
+    finally:
+        zc.close()
+    return found.get("url", "ws://127.0.0.1:3000/ws")
 
 class KorsakStreamDeck:
     def __init__(self, deck):
@@ -424,9 +467,40 @@ class KorsakStreamDeck:
         self.state = {"channels": [], "crosspoints": {}, "replyHistory": {}, "panelLayouts": {}}
         self.level_mode = False
         self.selected_target: Optional[str] = None
+        self.latched: Set[str] = set()
+        self.press_started: Dict[str, float] = {}
+        self.pending_tap_tasks: Dict[str, asyncio.Task] = {}
+        self.was_latched_before_press: Dict[str, bool] = {}
         self.key_count = deck.key_count()
         self.reply_slot = self.key_count - 1
         self.level_slot = self.key_count - 2
+        self.zc = None
+        self.svc_info = None
+
+    def register_mdns_panel(self):
+        if Zeroconf is None:
+            return
+        try:
+            host_ip = socket.gethostbyname(socket.gethostname())
+            self.zc = Zeroconf()
+            self.svc_info = ServiceInfo(
+                "_korsak-panel._tcp.local.",
+                f"korsak-{MY_CHANNEL_ID}._korsak-panel._tcp.local.",
+                addresses=[socket.inet_aton(host_ip)],
+                port=8089,
+                properties={
+                    "txtvers": "1",
+                    "id": MY_CHANNEL_ID,
+                    "label": PANEL_LABEL,
+                    "name": f"StreamDeck {PANEL_LABEL}",
+                    "profile": PANEL_PROFILE,
+                    "transport": "usb-headset",
+                },
+            )
+            self.zc.register_service(self.svc_info)
+            print(f"[mdns] advertised _korsak-panel._tcp.local as {MY_CHANNEL_ID}")
+        except Exception as exc:
+            print(f"[mdns] advertise skipped: {exc}", file=sys.stderr)
 
     def _find_audio_device(self, name_hint: str, kind: str):
         if not name_hint:
@@ -440,23 +514,38 @@ class KorsakStreamDeck:
     def configure_audio(self):
         in_idx = self._find_audio_device(AUDIO_INPUT, "input")
         out_idx = self._find_audio_device(AUDIO_OUTPUT, "output")
-        print(f"[audio] input={in_idx} output={out_idx} (48kHz mono)")
-        # Bind to PipeWire / ALSA USB headset or local mic/speaker
         if in_idx is not None or out_idx is not None:
             sd.default.device = (in_idx, out_idx)
         sd.default.samplerate = 48000
 
-    def render_key(self, title: str, subtitle: str, bg: str, border: str = "#2a313b", meter: float = 0.0):
+    def incoming_tally(self, target_id: str) -> Tuple[bool, str]:
+        xps = self.state.get("crosspoints", {})
+        ch_map = {c["id"]: c for c in self.state.get("channels", [])}
+        direct = xps.get(f"{target_id}::{MY_CHANNEL_ID}", {})
+        if direct.get("active") and not direct.get("muted") and direct.get("mode") != "pgm":
+            return True, ch_map.get(target_id, {}).get("label", target_id.upper())
+        target = ch_map.get(target_id, {})
+        if target.get("type") in ("partyline", "group"):
+            for xp in xps.values():
+                if xp.get("destId") == target_id and xp.get("sourceId") != MY_CHANNEL_ID and xp.get("active") and not xp.get("muted"):
+                    c_lbl = ch_map.get(xp["sourceId"], {}).get("label", xp["sourceId"].upper())
+                    return True, c_lbl
+        return False, ""
+
+    def render_key(self, title: str, subtitle: str, bg: str, border: str = "#2a313b", meter: float = 0.0, meter_color: str = "#22C55E", rx_dot: bool = False):
         img = PILHelper.create_image(self.deck)
         draw = ImageDraw.Draw(img)
         w, h = img.size
-        draw.rectangle((0, 0, w, h), fill=bg, outline=border, width=4)
-        draw.text((8, int(h * 0.18)), title[:8], fill="#FFFFFF")
-        draw.text((8, int(h * 0.50)), subtitle[:12], fill="#D8DEE9")
-        if meter > 0:
-            bar_w = int((w - 16) * max(0.0, min(1.0, meter)))
-            draw.rectangle((8, h - 14, w - 8, h - 6), fill="#1b222a")
-            draw.rectangle((8, h - 14, 8 + bar_w, h - 6), fill="#EAB308" if self.level_mode else "#22C55E")
+        draw.rectangle((0, 0, w, h), fill=bg, outline=border, width=5 if rx_dot else 3)
+        if rx_dot:
+            draw.ellipse((w - 16, 6, w - 6, 16), fill="#22C55E")
+        draw.text((8, int(h * 0.16)), title[:8], fill="#FFFFFF")
+        draw.text((8, int(h * 0.46)), subtitle[:12], fill="#86EFAC" if rx_dot else "#D8DEE9")
+        # Always draw level bar when LCD key space allows
+        bar_w = int((w - 16) * max(0.0, min(1.0, meter)))
+        draw.rectangle((8, h - 14, w - 8, h - 6), fill="#1b222a")
+        if bar_w > 0:
+            draw.rectangle((8, h - 14, 8 + bar_w, h - 6), fill=meter_color)
         return PILHelper.to_native_format(self.deck, img)
 
     def refresh_keys(self):
@@ -469,85 +558,135 @@ class KorsakStreamDeck:
             if slot == self.level_slot:
                 self.deck.set_key_image(
                     slot,
-                    self.render_key(
-                        "LEVEL",
-                        "ACTIVE" if self.level_mode else "OFF",
-                        "#854d0e" if self.level_mode else "#161b22",
-                        "#eab308" if self.level_mode else "#2b333e",
-                    ),
+                    self.render_key("LEVEL", "ACTIVE" if self.level_mode else "OFF",
+                                    "#854d0e" if self.level_mode else "#161b22",
+                                    "#eab308" if self.level_mode else "#2b333e",
+                                    1.0 if self.level_mode else 0.0, "#eab308"),
                 )
             elif slot == self.reply_slot:
                 label = reply["lastCallerLabel"] if reply else "NONE"
                 self.deck.set_key_image(
                     slot,
-                    self.render_key(
-                        "REPLY",
-                        label,
-                        "#881337" if reply else "#161b22",
-                        "#f43f5e" if reply else "#2b333e",
-                    ),
+                    self.render_key("REPLY", label, "#881337" if reply else "#161b22",
+                                    "#f43f5e" if reply else "#2b333e",
+                                    1.0 if reply else 0.0, "#f43f5e", bool(reply)),
                 )
             elif slot < len(keys):
                 cfg = keys[slot]
-                target = ch_map.get(cfg["targetId"])
+                target = ch_map.get(cfg.get("targetId", ""))
                 if not target:
                     continue
-                xp = xps.get(f"{MY_CHANNEL_ID}::{target['id']}", {})
-                gain_db = xp.get("gainDb", 0)
-                active = xp.get("active", False)
-                bg = "#991b1b" if active else ("#422006" if self.level_mode else "#131920")
-                meter = (gain_db + 60.0) / 72.0
-                sub = f"{gain_db:+.1f} dB" if self.level_mode else ("TALK" if active else target["type"].upper())
-                self.deck.set_key_image(
-                    slot,
-                    self.render_key(target["label"], sub, bg, "#f59e0b" if self.selected_target == target["id"] else "#2b333e", meter),
-                )
+                tid = target["id"]
+                xp = xps.get(f"{MY_CHANNEL_ID}::{tid}", {})
+                gain_db = float(xp.get("gainDb", 0.0))
+                tx_active = bool(xp.get("active", False))
+                rx_active, rx_caller = self.incoming_tally(tid)
+                meter = 0.0 if xp.get("muted") else (max(0.75, (gain_db + 60.0) / 72.0) if (tx_active or rx_active) else (gain_db + 60.0) / 72.0)
+                if tx_active:
+                    bg, border, mcol = "#991b1b", ("#22c55e" if rx_active else "#ef4444"), "#ef4444"
+                elif rx_active:
+                    bg, border, mcol = "#064e3b", "#22c55e", "#22c55e"
+                elif self.level_mode:
+                    bg, border, mcol = "#422006", "#eab308", "#eab308"
+                else:
+                    bg, border, mcol = "#131920", ("#f59e0b" if self.selected_target == tid else "#2b333e"), "#22c55e"
+                sub = f"{gain_db:+.1f} dB" if self.level_mode else (f"RX {rx_caller}" if rx_active else ("TALK" if tx_active else cfg.get("mode", "both").upper()[:6]))
+                self.deck.set_key_image(slot, self.render_key(target["label"], sub, bg, border, meter, mcol, rx_active))
             else:
-                self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#0b0e11"))
+                self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#0b0e11", 0.0))
 
     async def send(self, payload: dict):
         if self.ws:
             await self.ws.send(json.dumps(payload))
+
+    async def _commit_single_tap_latch(self, target_id: str, was_latched: bool):
+        await asyncio.sleep(DOUBLE_TAP_WINDOW_SEC)
+        self.pending_tap_tasks.pop(target_id, None)
+        if was_latched:
+            self.latched.discard(target_id)
+            await self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": target_id, "active": False})
+        else:
+            self.latched.add(target_id)
+            await self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": target_id, "active": True})
+        self.refresh_keys()
+
+    def _handle_smart_key(self, loop, cfg: dict, pressed: bool):
+        tid = cfg["targetId"]
+        if pressed:
+            self.press_started[tid] = time.monotonic()
+            self.was_latched_before_press[tid] = tid in self.latched
+            if tid not in self.latched:
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": tid, "active": True}), loop
+                )
+            return
+
+        started = self.press_started.pop(tid, time.monotonic())
+        duration = time.monotonic() - started
+        if duration >= HOLD_MOMENTARY_SEC:
+            # Hold > 1s => Momentary talk: stop on release
+            self.latched.discard(tid)
+            asyncio.run_coroutine_threadsafe(
+                self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": tid, "active": False}), loop
+            )
+            return
+
+        # Double tap => toggle Listen
+        pending = self.pending_tap_tasks.pop(tid, None)
+        if pending and not pending.done():
+            pending.cancel()
+            self.latched.discard(tid)
+            new_listen = not bool(cfg.get("listenActive", True))
+            cfg["listenActive"] = new_listen
+            asyncio.run_coroutine_threadsafe(
+                self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": tid, "active": False}), loop
+            )
+            asyncio.run_coroutine_threadsafe(
+                self.send({"type": "crosspoint:set", "sourceId": tid, "destId": MY_CHANNEL_ID, "muted": not new_listen}), loop
+            )
+            return
+
+        # Single tap => latch toggle after double-tap window
+        was_latched = self.was_latched_before_press.get(tid, False)
+        self.pending_tap_tasks[tid] = asyncio.run_coroutine_threadsafe(
+            self._commit_single_tap_latch(tid, was_latched), loop
+        )
 
     def on_key_change(self, loop, _deck, key: int, pressed: bool):
         if key == self.level_slot and pressed:
             self.level_mode = not self.level_mode
             self.refresh_keys()
             return
-
         if key == self.reply_slot:
             reply = self.state.get("replyHistory", {}).get(MY_CHANNEL_ID)
             if reply:
                 asyncio.run_coroutine_threadsafe(
-                    self.send({
-                        "type": "crosspoint:talk",
-                        "sourceId": MY_CHANNEL_ID,
-                        "destId": reply["lastCallerId"],
-                        "active": pressed,
-                    }),
-                    loop,
+                    self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": reply["lastCallerId"], "active": pressed}), loop
                 )
             return
-
         keys = self.state.get("panelLayouts", {}).get(MY_CHANNEL_ID, [])
         if key >= len(keys):
             return
-        target_id = keys[key]["targetId"]
-
+        cfg = keys[key]
+        target_id = cfg["targetId"]
         if self.level_mode:
             if pressed:
                 self.selected_target = target_id
                 self.refresh_keys()
             return
-
+        if cfg.get("mode") == "smart":
+            self._handle_smart_key(loop, cfg, pressed)
+            return
+        if cfg.get("mode") == "latch":
+            if pressed:
+                on = target_id not in self.latched
+                self.latched.add(target_id) if on else self.latched.discard(target_id)
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": target_id, "active": on}), loop
+                )
+            return
         asyncio.run_coroutine_threadsafe(
-            self.send({
-                "type": "crosspoint:talk",
-                "sourceId": MY_CHANNEL_ID,
-                "destId": target_id,
-                "active": pressed,
-            }),
-            loop,
+            self.send({"type": "crosspoint:talk", "sourceId": MY_CHANNEL_ID, "destId": target_id, "active": pressed}), loop
         )
 
     def adjust_selected_gain(self, loop, delta_db: float):
@@ -556,30 +695,24 @@ class KorsakStreamDeck:
         xp = self.state.get("crosspoints", {}).get(f"{MY_CHANNEL_ID}::{self.selected_target}", {})
         new_db = max(-60.0, min(12.0, float(xp.get("gainDb", 0.0)) + delta_db))
         asyncio.run_coroutine_threadsafe(
-            self.send({
-                "type": "crosspoint:set",
-                "sourceId": MY_CHANNEL_ID,
-                "destId": self.selected_target,
-                "gainDb": round(new_db, 1),
-            }),
-            loop,
+            self.send({"type": "crosspoint:set", "sourceId": MY_CHANNEL_ID, "destId": self.selected_target, "gainDb": round(new_db, 1)}), loop
         )
 
     async def run(self):
         self.configure_audio()
+        self.register_mdns_panel()
+        ws_url = discover_korsak_ws()
+        print(f"[ws] connecting to {ws_url}")
         loop = asyncio.get_running_loop()
         self.deck.set_key_callback(lambda d, k, s: self.on_key_change(loop, d, k, s))
-
-        # Stream Deck Studio 1U / Plus rotary dial support
         if hasattr(self.deck, "set_dial_callback"):
             def on_dial(_d, dial, event, value):
                 if dial == 0 and event.name == "TURN":
                     self.adjust_selected_gain(loop, value * 1.5)
             self.deck.set_dial_callback(on_dial)
-
         while True:
             try:
-                async with websockets.connect(SERVER_WS) as ws:
+                async with websockets.connect(ws_url) as ws:
                     self.ws = ws
                     await self.send({
                         "type": "peer:hello",
@@ -587,6 +720,7 @@ class KorsakStreamDeck:
                         "channelId": MY_CHANNEL_ID,
                         "clientType": "streamdeck",
                         "transport": "ws-control",
+                        "panelProfileId": PANEL_PROFILE,
                     })
                     async for raw in ws:
                         msg = json.loads(raw)
@@ -659,24 +793,71 @@ WantedBy=multi-user.target
         content: `#!/usr/bin/env python3
 """
 Korsak Intercom — Novation Launchpad / USB MIDI Controller Bridge
-Install: pip install mido python-rtmidi websockets
+Features:
+  - Incoming talk tally (green), outgoing talk (red), duplex (amber), listen (cyan)
+  - Note: RGB pads have no screen space for a level bar; brightness encodes idle vs active
+  - Smart button mode: single tap = Latch, double tap = Listen toggle, hold >1s = Momentary
+  - mDNS/DNS-SD discovery (_korsak-ctrl._tcp.local & _korsak-panel._tcp.local)
+Install: pip install mido python-rtmidi websockets zeroconf
 """
 import asyncio
 import json
 import os
+import socket
+import time
 import mido
 import websockets
 
-WS_URL = os.environ.get("KORSAK_WS_URL", "ws://127.0.0.1:3000/ws")
+try:
+    from zeroconf import ServiceBrowser, ServiceInfo, Zeroconf
+except ImportError:
+    Zeroconf = None
+
+WS_URL = os.environ.get("KORSAK_WS_URL", "")
 MY_CHANNEL = os.environ.get("KORSAK_CHANNEL_ID", "prod")
 
 # Launchpad Mini MK3 color palette indices
 CLR_OFF = 0
 CLR_IDLE = 3       # dim white
-CLR_LISTEN = 21    # green
-CLR_TALK = 5       # red
+CLR_LISTEN = 45    # blue/cyan
+CLR_RX = 21        # bright emerald (incoming talk tally)
+CLR_TALK = 5       # red (outgoing talk tally)
+CLR_DUPLEX = 9     # amber (both TX & RX)
 CLR_LEVEL = 13     # yellow
 CLR_REPLY = 72     # bright crimson
+
+def find_server_ws() -> str:
+    if WS_URL:
+        return WS_URL
+    if Zeroconf is None:
+        return "ws://127.0.0.1:3000/ws"
+    found = {}
+    class L:
+        def add_service(self, zc, stype, name):
+            info = zc.get_service_info(stype, name)
+            if info and info.addresses:
+                ip = socket.inet_ntoa(info.addresses[0])
+                props = {k.decode(): (v.decode() if v else "") for k, v in info.properties.items()}
+                found["url"] = f"ws://{ip}:{props.get('wsport', info.port)}{props.get('ws', '/ws')}"
+        def remove_service(self, *a): pass
+        def update_service(self, *a): pass
+    zc = Zeroconf()
+    ServiceBrowser(zc, "_korsak-ctrl._tcp.local.", L())
+    t_end = time.monotonic() + 3.0
+    while time.monotonic() < t_end and "url" not in found:
+        time.sleep(0.1)
+    zc.close()
+    return found.get("url", "ws://127.0.0.1:3000/ws")
+
+def has_incoming_tally(state: dict, target_id: str) -> bool:
+    xps = state.get("crosspoints", {})
+    direct = xps.get(f"{target_id}::{MY_CHANNEL}", {})
+    if direct.get("active") and not direct.get("muted"):
+        return True
+    ch = next((c for c in state.get("channels", []) if c["id"] == target_id), {})
+    if ch.get("type") in ("partyline", "group"):
+        return any(xp.get("destId") == target_id and xp.get("sourceId") != MY_CHANNEL and xp.get("active") and not xp.get("muted") for xp in xps.values())
+    return False
 
 async def main():
     in_name = next((n for n in mido.get_input_names() if "Launchpad" in n or "APC" in n), None)
@@ -687,29 +868,47 @@ async def main():
     out_port = mido.open_output(out_name)
     in_port = mido.open_input(in_name)
     level_mode = False
-    state = {"panelLayouts": {}, "crosspoints": {}, "replyHistory": {}}
+    latched = set()
+    press_ts = {}
+    last_tap_ts = {}
+    state = {"channels": [], "panelLayouts": {}, "crosspoints": {}, "replyHistory": {}}
+
+    # Advertise panel via mDNS for server auto-discovery
+    zc = None
+    if Zeroconf is not None:
+        zc = Zeroconf()
+        zc.register_service(ServiceInfo(
+            "_korsak-panel._tcp.local.",
+            f"korsak-{MY_CHANNEL}._korsak-panel._tcp.local.",
+            addresses=[socket.inet_aton(socket.gethostbyname(socket.gethostname()))],
+            port=8090,
+            properties={"txtvers": "1", "id": MY_CHANNEL, "label": MY_CHANNEL.upper()[:10], "profile": "launchpad-mini-mk3", "transport": "usb-headset"},
+        ))
 
     def paint():
         keys = state.get("panelLayouts", {}).get(MY_CHANNEL, [])
         xps = state.get("crosspoints", {})
         for idx, k in enumerate(keys[:8]):
-            note = 81 + idx  # top programmable row
-            xp = xps.get(f"{MY_CHANNEL}::{k['targetId']}", {})
-            vel = CLR_TALK if xp.get("active") else (CLR_LEVEL if level_mode else (CLR_LISTEN if k.get("listenActive") else CLR_IDLE))
+            note = 81 + idx
+            tid = k["targetId"]
+            xp = xps.get(f"{MY_CHANNEL}::{tid}", {})
+            tx = bool(xp.get("active"))
+            rx = has_incoming_tally(state, tid)
+            vel = CLR_DUPLEX if (tx and rx) else (CLR_TALK if tx else (CLR_RX if rx else (CLR_LEVEL if level_mode else (CLR_LISTEN if k.get("listenActive") else CLR_IDLE))))
             out_port.send(mido.Message("note_on", note=note, velocity=vel))
-        # Reply pad at note 19
         has_reply = MY_CHANNEL in state.get("replyHistory", {})
         out_port.send(mido.Message("note_on", note=19, velocity=CLR_REPLY if has_reply else CLR_OFF))
-        # Level mode toggle at note 29
         out_port.send(mido.Message("note_on", note=29, velocity=CLR_LEVEL if level_mode else CLR_IDLE))
 
-    async with websockets.connect(WS_URL) as ws:
+    ws_url = find_server_ws()
+    async with websockets.connect(ws_url) as ws:
         await ws.send(json.dumps({
             "type": "peer:hello",
             "name": f"Launchpad ({MY_CHANNEL})",
             "channelId": MY_CHANNEL,
             "clientType": "streamdeck",
             "transport": "ws-control",
+            "panelProfileId": "launchpad-mini-mk3",
         }))
 
         async def recv_loop():
@@ -733,22 +932,37 @@ async def main():
                     elif msg.note == 19:
                         rec = state.get("replyHistory", {}).get(MY_CHANNEL)
                         if rec:
-                            await ws.send(json.dumps({
-                                "type": "crosspoint:talk",
-                                "sourceId": MY_CHANNEL,
-                                "destId": rec["lastCallerId"],
-                                "active": pressed,
-                            }))
+                            await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": rec["lastCallerId"], "active": pressed}))
                     elif 81 <= msg.note <= 88:
                         keys = state.get("panelLayouts", {}).get(MY_CHANNEL, [])
                         idx = msg.note - 81
-                        if idx < len(keys):
-                            await ws.send(json.dumps({
-                                "type": "crosspoint:talk",
-                                "sourceId": MY_CHANNEL,
-                                "destId": keys[idx]["targetId"],
-                                "active": pressed,
-                            }))
+                        if idx >= len(keys):
+                            continue
+                        k = keys[idx]
+                        tid = k["targetId"]
+                        if k.get("mode") == "smart":
+                            now = time.monotonic()
+                            if pressed:
+                                press_ts[tid] = now
+                                await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": True}))
+                            else:
+                                dur = now - press_ts.pop(tid, now)
+                                if dur >= 1.0:
+                                    latched.discard(tid)
+                                    await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": False}))
+                                elif now - last_tap_ts.get(tid, 0) < 0.28:
+                                    last_tap_ts.pop(tid, None)
+                                    latched.discard(tid)
+                                    k["listenActive"] = not k.get("listenActive", True)
+                                    await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": False}))
+                                    await ws.send(json.dumps({"type": "crosspoint:set", "sourceId": tid, "destId": MY_CHANNEL, "muted": not k["listenActive"]}))
+                                else:
+                                    last_tap_ts[tid] = now
+                                    on = tid not in latched
+                                    latched.add(tid) if on else latched.discard(tid)
+                                    await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": on}))
+                        else:
+                            await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": pressed}))
                 await asyncio.sleep(0.01)
 
         await asyncio.gather(recv_loop(), midi_loop())
@@ -781,40 +995,98 @@ if __name__ == "__main__":
         content: `#!/usr/bin/env python3
 """
 Korsak Intercom — X-Keys XK-24 HID Broadcast Keypad Driver
-Install: pip install hidapi websockets
+Features:
+  - Dual Red/Blue LED tally: Blue = incoming call (RX), Red = talking (TX), Purple = duplex
+  - No OLED bargraph space on physical keycaps
+  - Smart key mode: single tap = Latch, double tap = Listen toggle, hold >1s = Momentary
+  - mDNS/DNS-SD discovery (_korsak-ctrl._tcp.local & _korsak-panel._tcp.local)
+Install: pip install hidapi websockets zeroconf
 """
 import asyncio
 import json
 import os
+import socket
+import time
 import hid
 import websockets
 
+try:
+    from zeroconf import ServiceBrowser, ServiceInfo, Zeroconf
+except ImportError:
+    Zeroconf = None
+
 XK_VENDOR = 0x05F3
 XK_PID_24 = 0x0405
-WS_URL = os.environ.get("KORSAK_WS_URL", "ws://127.0.0.1:3000/ws")
+WS_URL = os.environ.get("KORSAK_WS_URL", "")
 MY_CHANNEL = os.environ.get("KORSAK_CHANNEL_ID", "dir")
 
 def set_led(dev, key_idx: int, color: str):
-    # XK-24 HID report: [0, 181, index, state] (blue=idx, red=idx+32)
     blue_on = 1 if color in ("blue", "purple") else 0
     red_on = 1 if color in ("red", "purple") else 0
     dev.write([0, 181, key_idx, blue_on])
     dev.write([0, 181, key_idx + 32, red_on])
+
+def discover_ws() -> str:
+    if WS_URL:
+        return WS_URL
+    if Zeroconf is None:
+        return "ws://127.0.0.1:3000/ws"
+    found = {}
+    class L:
+        def add_service(self, zc, stype, name):
+            info = zc.get_service_info(stype, name)
+            if info and info.addresses:
+                ip = socket.inet_ntoa(info.addresses[0])
+                props = {k.decode(): (v.decode() if v else "") for k, v in info.properties.items()}
+                found["url"] = f"ws://{ip}:{props.get('wsport', info.port)}{props.get('ws', '/ws')}"
+        def remove_service(self, *a): pass
+        def update_service(self, *a): pass
+    zc = Zeroconf()
+    ServiceBrowser(zc, "_korsak-ctrl._tcp.local.", L())
+    t_end = time.monotonic() + 3.0
+    while time.monotonic() < t_end and "url" not in found:
+        time.sleep(0.1)
+    zc.close()
+    return found.get("url", "ws://127.0.0.1:3000/ws")
+
+def has_incoming(state: dict, target_id: str) -> bool:
+    xps = state.get("crosspoints", {})
+    direct = xps.get(f"{target_id}::{MY_CHANNEL}", {})
+    if direct.get("active") and not direct.get("muted"):
+        return True
+    ch = next((c for c in state.get("channels", []) if c["id"] == target_id), {})
+    if ch.get("type") in ("partyline", "group"):
+        return any(xp.get("destId") == target_id and xp.get("sourceId") != MY_CHANNEL and xp.get("active") and not xp.get("muted") for xp in xps.values())
+    return False
 
 async def main():
     dev = hid.device()
     dev.open(XK_VENDOR, XK_PID_24)
     dev.set_nonblocking(True)
     prev_bits = 0
-    state = {"panelLayouts": {}, "crosspoints": {}, "replyHistory": {}}
+    press_ts = {}
+    last_tap = {}
+    latched = set()
+    state = {"channels": [], "panelLayouts": {}, "crosspoints": {}, "replyHistory": {}}
 
-    async with websockets.connect(WS_URL) as ws:
+    if Zeroconf is not None:
+        zc = Zeroconf()
+        zc.register_service(ServiceInfo(
+            "_korsak-panel._tcp.local.",
+            f"korsak-{MY_CHANNEL}._korsak-panel._tcp.local.",
+            addresses=[socket.inet_aton(socket.gethostbyname(socket.gethostname()))],
+            port=8091,
+            properties={"txtvers": "1", "id": MY_CHANNEL, "label": MY_CHANNEL.upper()[:10], "profile": "xkeys-xk24", "transport": "usb-headset"},
+        ))
+
+    async with websockets.connect(discover_ws()) as ws:
         await ws.send(json.dumps({
             "type": "peer:hello",
             "name": f"X-Keys XK-24 ({MY_CHANNEL})",
             "channelId": MY_CHANNEL,
             "clientType": "streamdeck",
             "transport": "ws-control",
+            "panelProfileId": "xkeys-xk24",
         }))
 
         async def poll_hid():
@@ -832,19 +1104,33 @@ async def main():
                             if idx == 23:
                                 rec = state.get("replyHistory", {}).get(MY_CHANNEL)
                                 if rec:
-                                    await ws.send(json.dumps({
-                                        "type": "crosspoint:talk",
-                                        "sourceId": MY_CHANNEL,
-                                        "destId": rec["lastCallerId"],
-                                        "active": pressed,
-                                    }))
+                                    await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": rec["lastCallerId"], "active": pressed}))
                             elif idx < len(keys):
-                                await ws.send(json.dumps({
-                                    "type": "crosspoint:talk",
-                                    "sourceId": MY_CHANNEL,
-                                    "destId": keys[idx]["targetId"],
-                                    "active": pressed,
-                                }))
+                                k = keys[idx]
+                                tid = k["targetId"]
+                                if k.get("mode") == "smart":
+                                    now = time.monotonic()
+                                    if pressed:
+                                        press_ts[tid] = now
+                                        await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": True}))
+                                    else:
+                                        dur = now - press_ts.pop(tid, now)
+                                        if dur >= 1.0:
+                                            latched.discard(tid)
+                                            await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": False}))
+                                        elif now - last_tap.get(tid, 0) < 0.28:
+                                            last_tap.pop(tid, None)
+                                            latched.discard(tid)
+                                            k["listenActive"] = not k.get("listenActive", True)
+                                            await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": False}))
+                                            await ws.send(json.dumps({"type": "crosspoint:set", "sourceId": tid, "destId": MY_CHANNEL, "muted": not k["listenActive"]}))
+                                        else:
+                                            last_tap[tid] = now
+                                            on = tid not in latched
+                                            latched.add(tid) if on else latched.discard(tid)
+                                            await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": on}))
+                                else:
+                                    await ws.send(json.dumps({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": tid, "active": pressed}))
                 await asyncio.sleep(0.008)
 
         async def recv_state():
@@ -855,8 +1141,11 @@ async def main():
                     state = msg["state"]
                     keys = state.get("panelLayouts", {}).get(MY_CHANNEL, [])
                     for i, k in enumerate(keys[:22]):
-                        xp = state["crosspoints"].get(f"{MY_CHANNEL}::{k['targetId']}", {})
-                        set_led(dev, i, "red" if xp.get("active") else "blue")
+                        tid = k["targetId"]
+                        xp = state["crosspoints"].get(f"{MY_CHANNEL}::{tid}", {})
+                        tx = bool(xp.get("active"))
+                        rx = has_incoming(state, tid)
+                        set_led(dev, i, "purple" if (tx and rx) else ("red" if tx else ("blue" if rx else "off")))
                     set_led(dev, 23, "red" if MY_CHANNEL in state["replyHistory"] else "off")
 
         await asyncio.gather(poll_hid(), recv_state())
@@ -887,29 +1176,39 @@ if __name__ == "__main__":
         language: 'cpp',
         description: 'PlatformIO / Arduino ESP32-S3 firmware with EC11 rotary Level Mode, Reply button, I2S audio, and WebSocket sync.',
         content: `// Korsak Intercom — ESP32-S3 Standalone Panel Firmware (PlatformIO / Arduino)
+// Supports mDNS/DNS-SD discovery (_korsak-ctrl._tcp & _korsak-panel._tcp),
+// incoming talk tally LEDs, SSD1306 level bar placeholder, and Smart key gesture
+// (single tap = Latch, double tap = Listen toggle, hold >1000ms = Momentary).
 #include <Arduino.h>
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include <WebSocketsClient.h>
 #include <ArduinoJson.h>
 
 const char* WIFI_SSID = "BROADCAST_COMMS";
 const char* WIFI_PASS = "CHANGE_ME";
-const char* KORSAK_HOST = "10.20.0.10";
-const uint16_t KORSAK_PORT = 3000;
+String korsakHost = "10.20.0.10";
+uint16_t korsakPort = 3000;
 const char* MY_CHANNEL = "cam1";
 
-constexpr int BTN_PINS[4]   = {4, 5, 6, 7};   // Talk keys
-constexpr int BTN_REPLY     = 15;             // Last-caller Reply
-constexpr int BTN_LEVEL     = 16;             // Rotary encoder push
-constexpr int ENC_A         = 17;
-constexpr int ENC_B         = 18;
-constexpr int LED_REPLY     = 2;
+constexpr int BTN_PINS[4]    = {4, 5, 6, 7};
+constexpr int TALLY_LED[4]   = {38, 39, 40, 41}; // Incoming RX tally LEDs
+constexpr int BTN_REPLY      = 15;
+constexpr int BTN_LEVEL      = 16;
+constexpr int ENC_A          = 17;
+constexpr int ENC_B          = 18;
+constexpr int LED_REPLY      = 2;
+constexpr unsigned long HOLD_MOMENTARY_MS = 1000;
+constexpr unsigned long DOUBLE_TAP_MS     = 280;
 
 const char* TARGET_IDS[4] = {"dir", "prod", "pl-a", "ifb-1"};
 bool prevBtn[4] = {false};
-bool prevReply = false;
-bool prevLevel = false;
-bool levelMode = false;
+bool latched[4] = {false};
+bool listenOn[4] = {true, true, true, true};
+bool smartMode[4] = {true, true, true, true};
+unsigned long pressAtMs[4] = {0};
+unsigned long lastTapMs[4] = {0};
+bool prevReply = false, prevLevel = false, levelMode = false;
 int selectedIdx = 0;
 float currentGainDb[4] = {0, 0, -3, 0};
 String lastCallerId = "";
@@ -923,9 +1222,7 @@ void sendTalk(const char* destId, bool active) {
   doc["sourceId"] = MY_CHANNEL;
   doc["destId"] = destId;
   doc["active"] = active;
-  String out;
-  serializeJson(doc, out);
-  ws.sendTXT(out);
+  String out; serializeJson(doc, out); ws.sendTXT(out);
 }
 
 void sendGain(const char* destId, float gainDb) {
@@ -934,29 +1231,42 @@ void sendGain(const char* destId, float gainDb) {
   doc["sourceId"] = MY_CHANNEL;
   doc["destId"] = destId;
   doc["gainDb"] = gainDb;
-  String out;
-  serializeJson(doc, out);
-  ws.sendTXT(out);
+  String out; serializeJson(doc, out); ws.sendTXT(out);
+}
+
+void sendListen(const char* srcId, bool enabled) {
+  StaticJsonDocument<192> doc;
+  doc["type"] = "crosspoint:set";
+  doc["sourceId"] = srcId;
+  doc["destId"] = MY_CHANNEL;
+  doc["muted"] = !enabled;
+  String out; serializeJson(doc, out); ws.sendTXT(out);
 }
 
 void onWsEvent(WStype_t type, uint8_t* payload, size_t len) {
   if (type == WStype_CONNECTED) {
-    StaticJsonDocument<192> hello;
+    StaticJsonDocument<256> hello;
     hello["type"] = "peer:hello";
     hello["name"] = "ESP32-S3 CAM1";
     hello["channelId"] = MY_CHANNEL;
     hello["clientType"] = "streamdeck";
     hello["transport"] = "ws-control";
-    String out;
-    serializeJson(hello, out);
-    ws.sendTXT(out);
+    hello["panelProfileId"] = "esp32-s3";
+    String out; serializeJson(hello, out); ws.sendTXT(out);
   } else if (type == WStype_TEXT) {
-    DynamicJsonDocument doc(8192);
+    DynamicJsonDocument doc(12288);
     if (deserializeJson(doc, payload, len) == DeserializationError::Ok) {
       JsonVariant rec = doc["state"]["replyHistory"][MY_CHANNEL];
       if (!rec.isNull()) {
         lastCallerId = rec["lastCallerId"].as<String>();
         digitalWrite(LED_REPLY, HIGH);
+      }
+      // Update per-key incoming talk tally LEDs
+      JsonObject xps = doc["state"]["crosspoints"];
+      for (int i = 0; i < 4; i++) {
+        String key = String(TARGET_IDS[i]) + "::" + MY_CHANNEL;
+        bool rx = xps[key]["active"].as<bool>() && !xps[key]["muted"].as<bool>();
+        digitalWrite(TALLY_LED[i], rx ? HIGH : LOW);
       }
     }
   }
@@ -964,7 +1274,10 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t len) {
 
 void setup() {
   Serial.begin(115200);
-  for (int p : BTN_PINS) pinMode(p, INPUT_PULLUP);
+  for (int i = 0; i < 4; i++) {
+    pinMode(BTN_PINS[i], INPUT_PULLUP);
+    pinMode(TALLY_LED[i], OUTPUT);
+  }
   pinMode(BTN_REPLY, INPUT_PULLUP);
   pinMode(BTN_LEVEL, INPUT_PULLUP);
   pinMode(ENC_A, INPUT_PULLUP);
@@ -974,13 +1287,28 @@ void setup() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   while (WiFi.status() != WL_CONNECTED) delay(200);
 
-  ws.begin(KORSAK_HOST, KORSAK_PORT, "/ws");
+  // Advertise panel & discover Korsak server over mDNS/DNS-SD
+  if (MDNS.begin("korsak-cam1")) {
+    MDNS.addService("korsak-panel", "tcp", 80);
+    MDNS.addServiceTxt("korsak-panel", "tcp", "id", MY_CHANNEL);
+    MDNS.addServiceTxt("korsak-panel", "tcp", "label", "CAM-1");
+    MDNS.addServiceTxt("korsak-panel", "tcp", "profile", "esp32-s3");
+    int n = MDNS.queryService("korsak-ctrl", "tcp");
+    if (n > 0) {
+      korsakHost = MDNS.IP(0).toString();
+      korsakPort = MDNS.port(0);
+      Serial.printf("mDNS found Korsak server at %s:%u\\n", korsakHost.c_str(), korsakPort);
+    }
+  }
+
+  ws.begin(korsakHost.c_str(), korsakPort, "/ws");
   ws.onEvent(onWsEvent);
   ws.setReconnectInterval(2000);
 }
 
 void loop() {
   ws.loop();
+  unsigned long now = millis();
 
   bool lvl = !digitalRead(BTN_LEVEL);
   if (lvl && !prevLevel) levelMode = !levelMode;
@@ -1000,6 +1328,27 @@ void loop() {
       prevBtn[i] = pressed;
       if (levelMode) {
         if (pressed) selectedIdx = i;
+      } else if (smartMode[i]) {
+        if (pressed) {
+          pressAtMs[i] = now;
+          sendTalk(TARGET_IDS[i], true);
+        } else {
+          unsigned long dur = now - pressAtMs[i];
+          if (dur >= HOLD_MOMENTARY_MS) {
+            latched[i] = false;
+            sendTalk(TARGET_IDS[i], false);
+          } else if (now - lastTapMs[i] < DOUBLE_TAP_MS) {
+            lastTapMs[i] = 0;
+            latched[i] = false;
+            listenOn[i] = !listenOn[i];
+            sendTalk(TARGET_IDS[i], false);
+            sendListen(TARGET_IDS[i], listenOn[i]);
+          } else {
+            lastTapMs[i] = now;
+            latched[i] = !latched[i];
+            sendTalk(TARGET_IDS[i], latched[i]);
+          }
+        }
       } else {
         sendTalk(TARGET_IDS[i], pressed);
       }
@@ -1038,66 +1387,123 @@ void loop() {
         content: `#!/usr/bin/env python3
 """
 Korsak Intercom — Raspberry Pi GPIO + USB Headset Station
-Install: pip install gpiozero websockets
+Features:
+  - Incoming talk tally LED (per-key blink when someone calls you)
+  - Smart button mode: single tap = Latch, double tap = Listen toggle, hold >1s = Momentary
+  - mDNS/DNS-SD discovery (_korsak-ctrl._tcp.local & _korsak-panel._tcp.local)
+  - Note: Illuminated arcade buttons have no screen space for a level bar
+Install: pip install gpiozero websockets zeroconf
 """
 import asyncio
 import json
 import os
+import socket
+import time
 from gpiozero import Button, LED
 import websockets
 
-WS_URL = os.environ.get("KORSAK_WS_URL", "ws://127.0.0.1:3000/ws")
+try:
+    from zeroconf import ServiceBrowser, ServiceInfo, Zeroconf
+except ImportError:
+    Zeroconf = None
+
+WS_URL = os.environ.get("KORSAK_WS_URL", "")
 MY_CHANNEL = os.environ.get("KORSAK_CHANNEL_ID", "stage")
 
-# Map GPIO pins -> target channel IDs
-TALK_BUTTONS = {
-    17: "dir",
-    27: "prod",
-    22: "pl-a",
-    23: "grp-crew",
-}
+TALK_BUTTONS = {17: "dir", 27: "prod", 22: "pl-a", 23: "grp-crew"}
+TALLY_LEDS = {"dir": 5, "prod": 6, "pl-a": 13, "grp-crew": 19}
 REPLY_PIN = 24
 REPLY_LED_PIN = 25
+
+def discover_ws() -> str:
+    if WS_URL:
+        return WS_URL
+    if Zeroconf is None:
+        return "ws://127.0.0.1:3000/ws"
+    found = {}
+    class L:
+        def add_service(self, zc, stype, name):
+            info = zc.get_service_info(stype, name)
+            if info and info.addresses:
+                ip = socket.inet_ntoa(info.addresses[0])
+                props = {k.decode(): (v.decode() if v else "") for k, v in info.properties.items()}
+                found["url"] = f"ws://{ip}:{props.get('wsport', info.port)}{props.get('ws', '/ws')}"
+        def remove_service(self, *a): pass
+        def update_service(self, *a): pass
+    zc = Zeroconf()
+    ServiceBrowser(zc, "_korsak-ctrl._tcp.local.", L())
+    t_end = time.monotonic() + 3.0
+    while time.monotonic() < t_end and "url" not in found:
+        time.sleep(0.1)
+    zc.close()
+    return found.get("url", "ws://127.0.0.1:3000/ws")
 
 async def main():
     loop = asyncio.get_running_loop()
     reply_led = LED(REPLY_LED_PIN)
-    state = {"replyHistory": {}}
+    tally_leds = {tid: LED(pin) for tid, pin in TALLY_LEDS.items()}
+    state = {"channels": [], "crosspoints": {}, "replyHistory": {}}
+    latched, press_ts, last_tap, listen_on = set(), {}, {}, {tid: True for tid in TALK_BUTTONS.values()}
 
-    async with websockets.connect(WS_URL) as ws:
+    if Zeroconf is not None:
+        zc = Zeroconf()
+        zc.register_service(ServiceInfo(
+            "_korsak-panel._tcp.local.",
+            f"korsak-{MY_CHANNEL}._korsak-panel._tcp.local.",
+            addresses=[socket.inet_aton(socket.gethostbyname(socket.gethostname()))],
+            port=8092,
+            properties={"txtvers": "1", "id": MY_CHANNEL, "label": MY_CHANNEL.upper()[:10], "profile": "rpi-gpio", "transport": "usb-headset"},
+        ))
+
+    async with websockets.connect(discover_ws()) as ws:
         await ws.send(json.dumps({
             "type": "peer:hello",
             "name": f"RPi GPIO ({MY_CHANNEL})",
             "channelId": MY_CHANNEL,
             "clientType": "streamdeck",
             "transport": "ws-control",
+            "panelProfileId": "rpi-gpio",
         }))
 
-        def send_talk(dest_id: str, active: bool):
-            asyncio.run_coroutine_threadsafe(
-                ws.send(json.dumps({
-                    "type": "crosspoint:talk",
-                    "sourceId": MY_CHANNEL,
-                    "destId": dest_id,
-                    "active": active,
-                })),
-                loop,
-            )
+        def send_json(payload: dict):
+            asyncio.run_coroutine_threadsafe(ws.send(json.dumps(payload)), loop)
+
+        def on_smart_press(target: str):
+            press_ts[target] = time.monotonic()
+            send_json({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": target, "active": True})
+
+        def on_smart_release(target: str):
+            now = time.monotonic()
+            dur = now - press_ts.pop(target, now)
+            if dur >= 1.0:
+                latched.discard(target)
+                send_json({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": target, "active": False})
+            elif now - last_tap.get(target, 0) < 0.28:
+                last_tap.pop(target, None)
+                latched.discard(target)
+                listen_on[target] = not listen_on[target]
+                send_json({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": target, "active": False})
+                send_json({"type": "crosspoint:set", "sourceId": target, "destId": MY_CHANNEL, "muted": not listen_on[target]})
+            else:
+                last_tap[target] = now
+                on = target not in latched
+                latched.add(target) if on else latched.discard(target)
+                send_json({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": target, "active": on})
 
         buttons = []
         for pin, target in TALK_BUTTONS.items():
             btn = Button(pin, bounce_time=0.02)
-            btn.when_pressed = lambda t=target: send_talk(t, True)
-            btn.when_released = lambda t=target: send_talk(t, False)
+            btn.when_pressed = lambda t=target: on_smart_press(t)
+            btn.when_released = lambda t=target: on_smart_release(t)
             buttons.append(btn)
 
         reply_btn = Button(REPLY_PIN, bounce_time=0.02)
         reply_btn.when_pressed = lambda: (
-            send_talk(state["replyHistory"][MY_CHANNEL]["lastCallerId"], True)
+            send_json({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": state["replyHistory"][MY_CHANNEL]["lastCallerId"], "active": True})
             if MY_CHANNEL in state["replyHistory"] else None
         )
         reply_btn.when_released = lambda: (
-            send_talk(state["replyHistory"][MY_CHANNEL]["lastCallerId"], False)
+            send_json({"type": "crosspoint:talk", "sourceId": MY_CHANNEL, "destId": state["replyHistory"][MY_CHANNEL]["lastCallerId"], "active": False})
             if MY_CHANNEL in state["replyHistory"] else None
         )
 
@@ -1105,6 +1511,13 @@ async def main():
             msg = json.loads(raw)
             if msg["type"] in ("state:init", "state:delta"):
                 state = msg["state"]
+                xps = state.get("crosspoints", {})
+                for tid, led in tally_leds.items():
+                    rx = bool(xps.get(f"{tid}::{MY_CHANNEL}", {}).get("active"))
+                    if rx:
+                        led.blink(on_time=0.2, off_time=0.2, background=True)
+                    else:
+                        led.off()
                 if MY_CHANNEL in state["replyHistory"]:
                     reply_led.blink(on_time=0.25, off_time=0.25, background=True)
                 else:

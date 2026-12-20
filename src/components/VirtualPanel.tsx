@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Mic,
   MicOff,
@@ -82,6 +82,14 @@ export function VirtualPanel({
   const [micLevel, setMicLevel] = useState(0);
   const [pgmAudition, setPgmAudition] = useState(false);
   const [assignTargetId, setAssignTargetId] = useState<string>('');
+  const [smartHoldingId, setSmartHoldingId] = useState<string | null>(null);
+  const [smartMomentaryIds, setSmartMomentaryIds] = useState<Set<string>>(new Set());
+  const [smartStatusToast, setSmartStatusToast] = useState<Record<string, string>>({});
+  const smartDownAtRef = useRef<Record<string, number>>({});
+  const smartHoldTimerRef = useRef<Record<string, number>>({});
+  const smartTapTimerRef = useRef<Record<string, number>>({});
+  const smartLatchedBeforeDownRef = useRef<Record<string, boolean>>({});
+  const smartIgnoreNextUpRef = useRef<Record<string, boolean>>({});
 
   // Panel Authentication & Encryption state (Bearer token kept strictly in React memory)
   const [security, setSecurity] = useState<SecuritySettings | null>(null);
@@ -236,6 +244,148 @@ export function VirtualPanel({
     }
     setLatchedTargets(next);
   };
+
+  const flashSmartStatus = (targetId: string, label: string) => {
+    setSmartStatusToast((prev) => ({ ...prev, [targetId]: label }));
+    window.setTimeout(() => {
+      setSmartStatusToast((prev) => {
+        if (prev[targetId] !== label) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+    }, 1100);
+  };
+
+  const toggleListenOnKey = (k: PanelKeyConfig, targetId: string) => {
+    if (!activePanel) return;
+    const revXp = state.crosspoints[crosspointKey(targetId, activePanel.id)];
+    const currentlyMuted = revXp ? revXp.muted : !k.listenActive;
+    const nextMuted = !currentlyMuted;
+    onSetCrosspoint({
+      sourceId: targetId,
+      destId: activePanel.id,
+      muted: nextMuted,
+    });
+    onSetPanelKey(
+      activePanel.id,
+      { ...k, listenActive: !nextMuted },
+      activeProfileId
+    );
+    flashSmartStatus(targetId, nextMuted ? 'Listen Off' : 'Listen On');
+  };
+
+  const getIncomingTally = (targetId: string): { active: boolean; callers: string[] } => {
+    if (!activePanel) return { active: false, callers: [] };
+    const callers: string[] = [];
+    const directXp = state.crosspoints[crosspointKey(targetId, activePanel.id)];
+    const targetCh = state.channels.find((c) => c.id === targetId);
+    if (directXp?.active && !directXp.muted && directXp.mode !== 'pgm') {
+      callers.push(targetCh?.label || targetId.toUpperCase());
+    }
+    if (targetCh && (targetCh.type === 'partyline' || targetCh.type === 'group')) {
+      for (const xp of Object.values(state.crosspoints)) {
+        if (xp.destId === targetId && xp.sourceId !== activePanel.id && xp.active && !xp.muted && xp.mode !== 'pgm') {
+          const caller = state.channels.find((c) => c.id === xp.sourceId);
+          const lbl = caller?.label || xp.sourceId.toUpperCase();
+          if (!callers.includes(lbl)) callers.push(lbl);
+        }
+      }
+    }
+    return { active: callers.length > 0, callers };
+  };
+
+  const handleSmartDown = (targetId: string) => {
+    if (!activePanel) return;
+    if (smartDownAtRef.current[targetId]) return; // guard duplicate touch/mouse events
+    const isAlreadyLatched = latchedTargets.has(targetId);
+    smartDownAtRef.current[targetId] = Date.now();
+    smartLatchedBeforeDownRef.current[targetId] = isAlreadyLatched;
+    smartIgnoreNextUpRef.current[targetId] = false;
+    setSmartHoldingId(targetId);
+
+    // Start talking immediately for zero-lag momentary response
+    if (!isAlreadyLatched) {
+      onSetTalk(activePanel.id, targetId, true);
+    }
+
+    // Mark >1s threshold as momentary talk
+    if (smartHoldTimerRef.current[targetId]) clearTimeout(smartHoldTimerRef.current[targetId]);
+    smartHoldTimerRef.current[targetId] = window.setTimeout(() => {
+      setSmartMomentaryIds((prev) => new Set(prev).add(targetId));
+      flashSmartStatus(targetId, 'Momentary');
+    }, 1000);
+  };
+
+  const handleSmartUp = (k: PanelKeyConfig, targetId: string) => {
+    if (!activePanel) return;
+    const downAt = smartDownAtRef.current[targetId];
+    if (!downAt || smartIgnoreNextUpRef.current[targetId]) return;
+    delete smartDownAtRef.current[targetId];
+    setSmartHoldingId((cur) => (cur === targetId ? null : cur));
+    if (smartHoldTimerRef.current[targetId]) {
+      clearTimeout(smartHoldTimerRef.current[targetId]);
+      delete smartHoldTimerRef.current[targetId];
+    }
+
+    const durationMs = Date.now() - downAt;
+    if (durationMs >= 1000) {
+      // Hold > 1s -> Momentary: release stops talking & clears latch
+      setSmartMomentaryIds((prev) => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+      setLatchedTargets((prev) => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+      onSetTalk(activePanel.id, targetId, false);
+      return;
+    }
+
+    // Short tap (< 1s): detect double-tap (280 ms window) vs single-tap
+    if (smartTapTimerRef.current[targetId]) {
+      clearTimeout(smartTapTimerRef.current[targetId]);
+      delete smartTapTimerRef.current[targetId];
+      // Double tap -> toggle LISTEN, cancel talk/latch
+      setLatchedTargets((prev) => {
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+      onSetTalk(activePanel.id, targetId, false);
+      toggleListenOnKey(k, targetId);
+      return;
+    }
+
+    // First tap: wait 280ms to see if a second tap arrives
+    const wasLatched = Boolean(smartLatchedBeforeDownRef.current[targetId]);
+    smartTapTimerRef.current[targetId] = window.setTimeout(() => {
+      delete smartTapTimerRef.current[targetId];
+      if (wasLatched) {
+        setLatchedTargets((prev) => {
+          const next = new Set(prev);
+          next.delete(targetId);
+          return next;
+        });
+        onSetTalk(activePanel.id, targetId, false);
+        flashSmartStatus(targetId, 'Unlatched');
+      } else {
+        setLatchedTargets((prev) => new Set(prev).add(targetId));
+        onSetTalk(activePanel.id, targetId, true);
+        flashSmartStatus(targetId, 'Latched');
+      }
+    }, 280);
+  };
+
+  useEffect(() => {
+    return () => {
+      Object.values(smartHoldTimerRef.current).forEach((t) => clearTimeout(t));
+      Object.values(smartTapTimerRef.current).forEach((t) => clearTimeout(t));
+    };
+  }, []);
 
   const handleAddKeyToPanel = () => {
     if (!activePanel || !assignTargetId) return;
@@ -568,54 +718,99 @@ export function VirtualPanel({
               const target = state.channels.find((c) => c.id === k.targetId);
               if (!target) return null;
               const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
+              const revXp = state.crosspoints[crosspointKey(target.id, activePanel.id)];
+              const incoming = getIncomingTally(target.id);
               const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
               const isLatched = latchedTargets.has(target.id);
+              const isSmartHolding = smartHoldingId === target.id;
+              const isSmartMomentary = smartMomentaryIds.has(target.id);
+              const smartToast = smartStatusToast[target.id];
+              const isListening = revXp ? !revXp.muted : k.listenActive;
               const gainDb = xp ? xp.gainDb : 0;
               const pct = Math.max(0, Math.min(100, ((gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100));
+              const signalPct = xp?.muted ? 0 : isTalking || incoming.active ? Math.max(pct, 68) : pct;
 
               return (
                 <div
                   key={`${k.slot}-${k.targetId}`}
-                  className={`flex flex-col justify-between rounded-md border p-3.5 transition-colors ${
-                    isTalking
+                  className={`flex flex-col justify-between rounded-md border p-3.5 transition-colors relative overflow-hidden ${
+                    isTalking && incoming.active
+                      ? 'bg-[#361113] border-[#ef4444] ring-1 ring-[#22c55e]'
+                      : isTalking
                       ? 'bg-[#361113] border-[#ef4444]'
+                      : incoming.active
+                      ? 'bg-[#0c2317] border-[#22c55e]'
                       : levelMode
                       ? 'bg-[#281f07] border-[#eab308]'
                       : 'bg-[#0b0e11] border-[#262e39]'
                   }`}
                 >
-                  {/* OLED Readout */}
-                  <div className="flex items-start justify-between gap-2 mb-3">
+                  {/* OLED Readout + Incoming/Outgoing Tally */}
+                  <div className="flex items-start justify-between gap-2 mb-2.5">
                     <div className="min-w-0">
                       <div className="font-mono text-sm font-semibold text-[#f8fafc] truncate flex items-center gap-1.5">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            incoming.active
+                              ? 'bg-[#22c55e] animate-pulse'
+                              : isTalking
+                              ? 'bg-[#ef4444]'
+                              : isListening
+                              ? 'bg-[#38bdf8]'
+                              : 'bg-[#334155]'
+                          }`}
+                          title={
+                            incoming.active
+                              ? `Incoming talk from ${incoming.callers.join(', ')}`
+                              : isTalking
+                              ? 'Transmitting'
+                              : isListening
+                              ? 'Listen active'
+                              : 'Idle'
+                          }
+                        />
                         {k.customColor && (
                           <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: k.customColor }} />
                         )}
                         {k.customLabel || target.label}
                       </div>
-                      <div className="text-[11px] text-[#94a3b8] truncate">
-                        {target.name}
+                      <div className="text-[11px] truncate flex items-center gap-1.5 mt-0.5">
+                        {incoming.active ? (
+                          <span className="font-mono text-[10px] font-semibold text-[#86efac] truncate">
+                            RX {incoming.callers.join(', ')}
+                          </span>
+                        ) : (
+                          <span className="text-[#94a3b8] truncate">{target.name}</span>
+                        )}
                       </div>
                     </div>
                     <div className="font-mono text-[11px] tabular-nums shrink-0 text-right">
                       <div className={levelMode ? 'text-[#fde047] font-semibold' : 'text-[#8e99a8]'}>
                         {formatGainDb(gainDb, xp?.muted)} dB
                       </div>
-                      <div className="text-[10px] text-[#64748b] capitalize">{target.type}</div>
+                      <div className="text-[10px] text-[#64748b] capitalize">
+                        {smartToast || (k.mode === 'smart' ? 'Smart Key' : target.type)}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Gain Level Meter */}
+                  {/* On-Button Gain & Live Tally Level Meter */}
                   <div className="w-full h-1.5 bg-[#1a2028] rounded-sm overflow-hidden mb-3">
                     <div
                       className={`h-full transition-all duration-100 ${
-                        isTalking ? 'bg-[#ef4444]' : levelMode ? 'bg-[#eab308]' : 'bg-[#22c55e]'
+                        isTalking
+                          ? 'bg-[#ef4444]'
+                          : incoming.active
+                          ? 'bg-[#22c55e] animate-pulse'
+                          : levelMode
+                          ? 'bg-[#eab308]'
+                          : 'bg-[#22c55e]/70'
                       }`}
-                      style={{ width: `${xp?.muted ? 0 : pct}%` }}
+                      style={{ width: `${signalPct}%` }}
                     />
                   </div>
 
-                  {/* Action Controls: Normal Talk/Latch vs Level Mode Rotary Step */}
+                  {/* Action Controls: Normal Talk/Latch/Smart vs Level Mode Rotary Step */}
                   {levelMode ? (
                     <div className="flex flex-col gap-2">
                       <input
@@ -654,16 +849,45 @@ export function VirtualPanel({
                     <div className="grid grid-cols-2 gap-1.5">
                       {k.mode === 'listen-only' ? (
                         <button
-                          onClick={() =>
-                            onSetCrosspoint({
-                              sourceId: target.id,
-                              destId: activePanel.id,
-                              muted: !(state.crosspoints[crosspointKey(target.id, activePanel.id)]?.muted ?? false),
-                            })
-                          }
-                          className="col-span-2 py-2.5 rounded border border-[#2b333e] bg-[#151a22] text-xs font-medium text-[#7dd3fc] hover:border-[#38bdf8] cursor-pointer"
+                          onClick={() => toggleListenOnKey(k, target.id)}
+                          className={`col-span-2 py-2.5 rounded border text-xs font-medium cursor-pointer ${
+                            isListening
+                              ? 'border-[#38bdf8] bg-[#0d2a3d] text-[#bae6fd]'
+                              : 'border-[#2b333e] bg-[#151a22] text-[#7dd3fc] hover:border-[#38bdf8]'
+                          }`}
                         >
-                          Listen Monitor
+                          {isListening ? 'Listening' : 'Listen Monitor'}
+                        </button>
+                      ) : k.mode === 'smart' ? (
+                        <button
+                          type="button"
+                          onPointerDown={() => handleSmartDown(target.id)}
+                          onPointerUp={() => handleSmartUp(k, target.id)}
+                          onPointerLeave={() => {
+                            if (smartDownAtRef.current[target.id]) handleSmartUp(k, target.id);
+                          }}
+                          className={`col-span-2 relative py-2.5 px-2 rounded border text-xs font-semibold transition-colors cursor-pointer select-none overflow-hidden ${
+                            isTalking
+                              ? isSmartMomentary
+                                ? 'bg-[#ef4444] border-[#ef4444] text-white'
+                                : 'bg-[#f59e0b] border-[#f59e0b] text-[#0b0e11]'
+                              : isListening
+                              ? 'bg-[#0e2636] border-[#38bdf8]/70 text-[#bae6fd]'
+                              : 'bg-[#181d24] border-[#334155] text-[#f3f6fa] hover:border-[#f59e0b]'
+                          }`}
+                          title="Single tap: Latch · Double tap: Listen · Hold >1s: Momentary"
+                        >
+                          <span className="relative z-10">
+                            {isSmartHolding && !isSmartMomentary
+                              ? 'Hold >1s Mom…'
+                              : isSmartMomentary
+                              ? 'Momentary Talk'
+                              : isLatched
+                              ? 'Latched (Tap Off)'
+                              : isListening
+                              ? 'Smart · Listen On'
+                              : 'Tap Latch · 2× Lsn'}
+                          </span>
                         </button>
                       ) : (
                         <>
@@ -758,41 +982,113 @@ export function VirtualPanel({
                 const target = state.channels.find((c) => c.id === k.targetId);
                 if (!target) return null;
                 const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
+                const revXp = state.crosspoints[crosspointKey(target.id, activePanel.id)];
+                const incoming = getIncomingTally(target.id);
                 const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
+                const isLatched = latchedTargets.has(target.id);
+                const isListening = revXp ? !revXp.muted : k.listenActive;
                 const gainDb = xp ? xp.gainDb : 0;
+                const pct = Math.max(0, Math.min(100, ((gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100));
+                const signalPct = xp?.muted ? 0 : isTalking || incoming.active ? Math.max(pct, 68) : pct;
+                const smartToast = smartStatusToast[target.id];
 
                 return (
                   <div
                     key={k.slot}
-                    className={`rounded-lg border p-3 ${
-                      isTalking
+                    className={`rounded-lg border p-3 transition-colors ${
+                      isTalking && incoming.active
+                        ? 'bg-[#361113] border-[#ef4444] ring-1 ring-[#22c55e]'
+                        : isTalking
                         ? 'bg-[#361113] border-[#ef4444]'
+                        : incoming.active
+                        ? 'bg-[#0c2317] border-[#22c55e]'
                         : levelMode
                         ? 'bg-[#281f07] border-[#eab308]'
                         : 'bg-[#0b0e11] border-[#232a33]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <div className="font-mono text-sm font-semibold text-[#f8fafc] flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              incoming.active
+                                ? 'bg-[#22c55e] animate-pulse'
+                                : isTalking
+                                ? 'bg-[#ef4444]'
+                                : isListening
+                                ? 'bg-[#38bdf8]'
+                                : 'bg-[#334155]'
+                            }`}
+                          />
                           {k.customColor && (
                             <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: k.customColor }} />
                           )}
-                          {k.customLabel || target.label}
+                          <span className="truncate">{k.customLabel || target.label}</span>
                         </div>
-                        <div className="text-[11px] text-[#8e99a8]">{target.name}</div>
+                        <div className="text-[11px] truncate">
+                          {incoming.active ? (
+                            <span className="font-mono text-[10px] font-semibold text-[#86efac]">
+                              RX {incoming.callers.join(', ')}
+                            </span>
+                          ) : (
+                            <span className="text-[#8e99a8]">{smartToast || target.name}</span>
+                          )}
+                        </div>
                       </div>
                       {levelMode ? (
-                        <span className="font-mono text-xs tabular-nums text-[#fde047]">
+                        <span className="font-mono text-xs tabular-nums text-[#fde047] shrink-0">
                           {formatGainDb(gainDb, xp?.muted)} dB
                         </span>
+                      ) : k.mode === 'smart' ? (
+                        <button
+                          type="button"
+                          onPointerDown={() => handleSmartDown(target.id)}
+                          onPointerUp={() => handleSmartUp(k, target.id)}
+                          onPointerLeave={() => {
+                            if (smartDownAtRef.current[target.id]) handleSmartUp(k, target.id);
+                          }}
+                          className={`min-w-[104px] min-h-[44px] px-2.5 rounded-md font-semibold text-[11px] border cursor-pointer select-none shrink-0 ${
+                            isTalking
+                              ? smartMomentaryIds.has(target.id)
+                                ? 'bg-[#ef4444] border-[#ef4444] text-white'
+                                : 'bg-[#f59e0b] border-[#f59e0b] text-[#0b0e11]'
+                              : isListening
+                              ? 'bg-[#0e2636] border-[#38bdf8]/70 text-[#bae6fd]'
+                              : 'bg-[#181d24] border-[#334155] text-[#f3f6fa]'
+                          }`}
+                        >
+                          {isLatched ? 'Latched' : smartMomentaryIds.has(target.id) ? 'Momentary' : 'Smart Key'}
+                        </button>
+                      ) : k.mode === 'latch' ? (
+                        <button
+                          onClick={() => handleLatchToggle(target.id)}
+                          className={`min-w-[92px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer shrink-0 ${
+                            isLatched
+                              ? 'bg-[#f59e0b] border-[#f59e0b] text-[#0b0e11]'
+                              : 'bg-[#181d24] border-[#334155] text-[#f3f6fa]'
+                          }`}
+                        >
+                          {isLatched ? 'Latched' : 'Tap Latch'}
+                        </button>
+                      ) : k.mode === 'listen-only' ? (
+                        <button
+                          onClick={() => toggleListenOnKey(k, target.id)}
+                          className={`min-w-[92px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer shrink-0 ${
+                            isListening
+                              ? 'bg-[#0d2a3d] border-[#38bdf8] text-[#bae6fd]'
+                              : 'bg-[#181d24] border-[#334155] text-[#7dd3fc]'
+                          }`}
+                        >
+                          {isListening ? 'Listening' : 'Listen'}
+                        </button>
                       ) : (
                         <button
                           onMouseDown={() => onSetTalk(activePanel.id, target.id, true)}
                           onMouseUp={() => onSetTalk(activePanel.id, target.id, false)}
                           onTouchStart={() => onSetTalk(activePanel.id, target.id, true)}
                           onTouchEnd={() => onSetTalk(activePanel.id, target.id, false)}
-                          className={`min-w-[88px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer ${
+                          className={`min-w-[88px] min-h-[44px] rounded-md font-semibold text-xs border cursor-pointer shrink-0 ${
                             isTalking
                               ? 'bg-[#ef4444] border-[#ef4444] text-white'
                               : 'bg-[#181d24] border-[#334155] text-[#f3f6fa]'
@@ -802,6 +1098,23 @@ export function VirtualPanel({
                         </button>
                       )}
                     </div>
+
+                    {/* Compact inline level bar on mobile button */}
+                    <div className="w-full h-1 bg-[#1a2028] rounded-sm overflow-hidden mt-2.5">
+                      <div
+                        className={`h-full transition-all duration-100 ${
+                          isTalking
+                            ? 'bg-[#ef4444]'
+                            : incoming.active
+                            ? 'bg-[#22c55e] animate-pulse'
+                            : levelMode
+                            ? 'bg-[#eab308]'
+                            : 'bg-[#22c55e]/70'
+                        }`}
+                        style={{ width: `${signalPct}%` }}
+                      />
+                    </div>
+
                     {levelMode && (
                       <input
                         type="range"

@@ -13,6 +13,7 @@ import {
   type ConnectedPeer,
   type Crosspoint,
   type DiscoveredNetworkFlow,
+  type DiscoveredPanel,
   type EngineHealthSnapshot,
   type EngineLogEntry,
   type EngineTelemetryPoint,
@@ -21,6 +22,7 @@ import {
   type IfbPriority,
   type IntercomChannel,
   type IntercomState,
+  type MdnsDiscoveryConfig,
   type NetworkFlowProtocol,
   type NmosServerConfig,
   type PanelKeyConfig,
@@ -59,6 +61,11 @@ import {
   verifyInviteToken,
   verifySessionToken,
 } from './server/authStore';
+import {
+  MdnsDiscoveryService,
+  detectPrimaryIpv4,
+  sanitizeMdnsId,
+} from './server/mdnsDiscovery';
 
 const PORT = 3000;
 
@@ -826,7 +833,7 @@ const VALID_CHANNEL_TYPES = new Set<IntercomChannel['type']>(['panel', 'partylin
 const VALID_PORT_CLASSES = new Set<NonNullable<IntercomChannel['portClass']>>(['panel-port', 'four-wire', 'bus']);
 const VALID_TRANSPORTS = new Set<IntercomChannel['transport']>(['opus-webrtc', 'aes67', 'usb-headset', 'local-io', 'internal']);
 const VALID_CROSSPOINT_MODES = new Set<Crosspoint['mode']>(['p2p', 'group', 'partyline', 'ifb', 'pgm']);
-const VALID_KEY_MODES = new Set<PanelKeyConfig['mode']>(['momentary', 'latch', 'both', 'listen-only']);
+const VALID_KEY_MODES = new Set<PanelKeyConfig['mode']>(['momentary', 'latch', 'both', 'listen-only', 'smart']);
 const VALID_KEY_ACTIONS = new Set<NonNullable<PanelKeyConfig['action']>>([
   'channel',
   'level-mode',
@@ -848,6 +855,13 @@ let generalSettings: GeneralSettings = {
   ravennaRtspPort: 8080,
   uiTheme: 'slate',
   restartRequiresConfirmation: true,
+};
+let mdnsConfig: MdnsDiscoveryConfig = {
+  enabled: true,
+  autoAddPanels: true,
+  advertiseServer: true,
+  serviceName: 'Korsak Intercom Core',
+  browseIntervalSec: 30,
 };
 let lastRestartAt = 0;
 let telemetryTimer: NodeJS.Timeout | null = null;
@@ -2299,6 +2313,154 @@ async function startServer() {
     res.send(ann.avahiServiceXml);
   });
 
+  // mDNS / DNS-SD Panel Auto-Discovery APIs (_korsak-ctrl._tcp.local & _korsak-panel._tcp.local)
+  const ensurePanelChannelFromDiscovery = (panel: DiscoveredPanel, autoAdded: boolean): IntercomChannel | null => {
+    const baseId = sanitizeMdnsId(panel.id);
+    if (!baseId) return null;
+    const existing = state.channels.find((c) => c.id === baseId);
+    if (existing) {
+      mdnsService.markPanelLinked(panel.id, existing.id, false);
+      return existing;
+    }
+    if (state.channels.length >= MAX_CHANNELS) return null;
+
+    const profileId: PanelProfileId = panel.profileId in PANEL_PROFILE_MAP ? panel.profileId : 'streamdeck-mk2';
+    const profile = getPanelProfile(profileId);
+    const ch: IntercomChannel = {
+      id: baseId,
+      label: sanitizeStr(panel.label, 10, baseId.toUpperCase()).toUpperCase(),
+      name: sanitizeStr(panel.name, 48, `Discovered ${baseId}`),
+      type: 'panel',
+      portClass: 'panel-port',
+      transport: VALID_TRANSPORTS.has(panel.transport) ? panel.transport : 'opus-webrtc',
+      description: `${autoAdded ? 'Auto-added via mDNS/DNS-SD' : 'Added via mDNS/DNS-SD'} — ${profile.shortName} @ ${panel.host}:${panel.port}`,
+      opusBitrateKbps: 32,
+      opusFrameMs: 20,
+      activeTalkerCount: 0,
+      isTransmitting: false,
+      isMuted: false,
+      outputGainDb: 0,
+      inputGainDb: 0,
+      dsp: createDefaultSourceDsp(),
+      createdAt: Date.now(),
+      color: '#22c55e',
+    };
+
+    state.channels.push(ch);
+    const availableTargets = state.channels.filter((c) => c.id !== ch.id).map((c) => c.id);
+    const layout = buildDefaultLayoutForProfile(profileId, availableTargets);
+    state.panelAssignedProfile[ch.id] = profileId;
+    state.panelProfileLayouts[ch.id] = { [profileId]: layout };
+    state.panelLayouts[ch.id] = layout;
+    recomputeDerivedState();
+    recordSwap('channel_add', `${autoAdded ? 'Auto-added' : 'Added'} discovered panel ${ch.label} (${profile.shortName})`);
+    pushEngineLog('info', 'mdns', `${autoAdded ? 'Auto-added' : 'Added'} panel ${ch.label} (${panel.host}:${panel.port})`);
+    mdnsService.markPanelLinked(panel.id, ch.id, autoAdded);
+    broadcast({ type: 'state:delta', state });
+    return ch;
+  };
+
+  const mdnsService = new MdnsDiscoveryService(
+    () => mdnsConfig,
+    () => ({
+      hostIp: detectPrimaryIpv4(),
+      httpPort: generalSettings.httpControlPort,
+      wsPort: generalSettings.wsPort,
+      wsPath: generalSettings.wsPath,
+      tlsEnabled: getSecuritySettings().requireEncryptedExternal,
+    }),
+    (panel) => {
+      if (mdnsConfig.autoAddPanels && panel.status === 'discovered') {
+        ensurePanelChannelFromDiscovery(panel, true);
+      }
+    }
+  );
+
+  app.get('/api/mdns/config', (_req, res) => {
+    res.json(mdnsService.getStatus());
+  });
+
+  app.put('/api/mdns/config', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = (req.body || {}) as Partial<MdnsDiscoveryConfig>;
+    mdnsConfig = {
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : mdnsConfig.enabled,
+      autoAddPanels: typeof body.autoAddPanels === 'boolean' ? body.autoAddPanels : mdnsConfig.autoAddPanels,
+      advertiseServer: typeof body.advertiseServer === 'boolean' ? body.advertiseServer : mdnsConfig.advertiseServer,
+      serviceName:
+        typeof body.serviceName === 'string' ? sanitizeStr(body.serviceName, 40, 'Korsak Intercom Core') : mdnsConfig.serviceName,
+      browseIntervalSec: clampNum(body.browseIntervalSec, 5, 300, mdnsConfig.browseIntervalSec),
+    };
+    mdnsService.start();
+    res.json(mdnsService.getStatus());
+  });
+
+  app.post('/api/mdns/scan', (_req, res) => {
+    mdnsService.queryPanels();
+    res.json(mdnsService.getStatus());
+  });
+
+  app.post('/api/mdns/announce-panel', (req, res) => {
+    const body = (req.body || {}) as Partial<DiscoveredPanel>;
+    const rawId = typeof body.id === 'string' ? sanitizeMdnsId(body.id) : '';
+    if (!rawId) {
+      res.status(400).json({ error: 'Valid panel id is required.' });
+      return;
+    }
+    const profileId: PanelProfileId =
+      body.profileId && body.profileId in PANEL_PROFILE_MAP ? body.profileId : 'streamdeck-mk2';
+    const recorded = mdnsService.recordPanel({
+      id: rawId,
+      instanceName: sanitizeStr(body.instanceName || rawId, 48, rawId),
+      label: sanitizeStr(body.label || rawId.toUpperCase(), 10, rawId.toUpperCase().slice(0, 10)).toUpperCase(),
+      name: sanitizeStr(body.name || `Panel ${rawId.toUpperCase()}`, 48, `Panel ${rawId.toUpperCase()}`),
+      profileId,
+      host: sanitizeStr(body.host || req.socket.remoteAddress?.replace(/^::ffff:/, '') || '127.0.0.1', 45, '127.0.0.1'),
+      port: clampNum(body.port, 1, 65535, 80),
+      transport: body.transport && VALID_TRANSPORTS.has(body.transport) ? body.transport : 'opus-webrtc',
+      source: 'announce',
+      status: 'discovered',
+      lastSeenAt: Date.now(),
+    });
+    res.json({ panel: recorded, status: mdnsService.getStatus() });
+  });
+
+  app.post('/api/mdns/add-panel', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = (req.body || {}) as Partial<DiscoveredPanel>;
+    const rawId = typeof body.id === 'string' ? sanitizeMdnsId(body.id) : '';
+    if (!rawId) {
+      res.status(400).json({ error: 'Valid panel id is required.' });
+      return;
+    }
+    const existingDiscovered = mdnsService.getDiscoveredPanels().find((p) => p.id === rawId);
+    const panel: DiscoveredPanel = existingDiscovered || {
+      id: rawId,
+      instanceName: sanitizeStr(body.instanceName || rawId, 48, rawId),
+      label: sanitizeStr(body.label || rawId.toUpperCase(), 10, rawId.toUpperCase().slice(0, 10)).toUpperCase(),
+      name: sanitizeStr(body.name || `Panel ${rawId.toUpperCase()}`, 48, `Panel ${rawId.toUpperCase()}`),
+      profileId: body.profileId && body.profileId in PANEL_PROFILE_MAP ? body.profileId : 'streamdeck-mk2',
+      host: sanitizeStr(body.host || '127.0.0.1', 45, '127.0.0.1'),
+      port: clampNum(body.port, 1, 65535, 80),
+      transport: body.transport && VALID_TRANSPORTS.has(body.transport) ? body.transport : 'opus-webrtc',
+      source: 'announce',
+      status: 'discovered',
+      lastSeenAt: Date.now(),
+    };
+    const ch = ensurePanelChannelFromDiscovery(panel, false);
+    if (!ch) {
+      res.status(400).json({ error: 'Could not add panel (limit reached or invalid ID).' });
+      return;
+    }
+    res.json({ channel: ch, status: mdnsService.getStatus() });
+  });
+
+  app.get('/api/mdns/avahi-server', (_req, res) => {
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="korsak-server.service"');
+    res.send(mdnsService.buildAvahiServerXml());
+  });
+
   // AMWA NMOS IS-04 Registration & Resource Bundle APIs
   app.get('/api/nmos/config', (_req, res) => {
     res.json({
@@ -3316,6 +3478,7 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Korsak Intercom server listening on http://0.0.0.0:${PORT}`);
+    mdnsService.start();
   });
 }
 

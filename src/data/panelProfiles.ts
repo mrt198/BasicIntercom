@@ -38,6 +38,7 @@ export interface PanelProfile {
   hasOledStrip?: boolean;
   hasTopCircleRow?: boolean;
   hasRightCircleCol?: boolean;
+  hasLevelBar: boolean;
   description: string;
 }
 
@@ -57,6 +58,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     encoders: [
       { id: 'master', label: 'VOL', position: 'right', defaultFunction: 'master-volume' },
     ],
+    hasLevelBar: true,
     description: 'Horizontal broadcast keypanel layout for desktop browsers and Electron clients running Opus over WebRTC.',
   },
   {
@@ -72,6 +74,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     keyStyle: 'touch-mobile',
     detectionHint: 'Auto-detected via mobile OS User-Agent & coarse touch pointer',
     encoders: [],
+    hasLevelBar: true,
     description: 'Thumb-friendly portrait intercom panel with large hold-to-talk targets and bottom Reply / Level Mode rail.',
   },
   {
@@ -91,6 +94,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
       { id: 'enc-left', label: 'ENC L', position: 'left', defaultFunction: 'selected-gain' },
       { id: 'enc-right', label: 'ENC R', position: 'right', defaultFunction: 'master-volume' },
     ],
+    hasLevelBar: true,
     description: '19-inch 1U rack intercom panel with 32 full-color LCD keys in a 16×2 bank flanked by two dual-detent rotary encoders.',
   },
   {
@@ -107,6 +111,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     detectionHint: 'USB VID 0x0FD9 · PID 0x0080 (SBC daemon)',
     usbVendorIds: [0x0fd9],
     encoders: [],
+    hasLevelBar: true,
     description: 'Compact 5×3 angled desktop LCD keypad paired with a Raspberry Pi or mini-PC and USB headset.',
   },
   {
@@ -123,6 +128,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     detectionHint: 'USB VID 0x0FD9 · PID 0x006C (SBC daemon)',
     usbVendorIds: [0x0fd9],
     encoders: [],
+    hasLevelBar: true,
     description: 'High-density 8×4 LCD keypanel for gallery producers, directors, and technical directors.',
   },
   {
@@ -141,6 +147,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     encoders: [],
     hasTopCircleRow: true,
     hasRightCircleCol: true,
+    hasLevelBar: false,
     description: '64-pad 8×8 RGB MIDI matrix with circular top function row and right scene rail for low-cost multi-channel intercom.',
   },
   {
@@ -157,6 +164,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     detectionHint: 'USB VID 0x05F3 (HID keypad)',
     usbVendorIds: [0x05f3],
     encoders: [],
+    hasLevelBar: false,
     description: 'Broadcast-grade 4×6 vertical keypad with dual Red/Blue backlit keys and printed legend tiles.',
   },
   {
@@ -175,6 +183,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     encoders: [
       { id: 'ec11', label: 'EC11', position: 'right', defaultFunction: 'selected-gain' },
     ],
+    hasLevelBar: true,
     description: 'DIY 6-key Cherry MX switch panel with SSD1306 OLED strip, EC11 rotary encoder, I2S mic, and speaker amp.',
   },
   {
@@ -190,6 +199,7 @@ export const PANEL_PROFILES: PanelProfile[] = [
     keyStyle: 'arcade',
     detectionHint: 'Linux GPIO daemon peer:hello identifier',
     encoders: [],
+    hasLevelBar: false,
     description: 'Rugged 4×2 illuminated arcade button intercom station wired directly to Raspberry Pi GPIO pins with USB headset.',
   },
 ];

@@ -21,13 +21,18 @@ import {
 import {
   type IntercomChannel,
   type IntercomState,
+  type MdnsDiscoveryConfig,
+  type MdnsStatus,
   type PanelDetectionSource,
   type PanelKeyAction,
   type PanelKeyConfig,
   type PanelKeyMode,
   type PanelProfileId,
+  crosspointKey,
   isFourWire,
   isPanelPort,
+  MAX_GAIN_DB,
+  MIN_GAIN_DB,
 } from '../types/intercom';
 import {
   ENCODER_FUNCTION_LABELS,
@@ -166,6 +171,92 @@ export function PanelConfigView({
   const [swapModeFromSlot, setSwapModeFromSlot] = useState<number | null>(null);
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
+  const [mdnsStatus, setMdnsStatus] = useState<MdnsStatus | null>(null);
+  const [mdnsBusy, setMdnsBusy] = useState(false);
+  const [mdnsNotice, setMdnsNotice] = useState<string | null>(null);
+
+  const loadMdnsStatus = async () => {
+    try {
+      const res = await fetch('/api/mdns/config');
+      if (res.ok) {
+        setMdnsStatus((await res.json()) as MdnsStatus);
+      }
+    } catch {
+      // ignore transient errors
+    }
+  };
+
+  useEffect(() => {
+    void loadMdnsStatus();
+    const t = window.setInterval(() => {
+      void loadMdnsStatus();
+    }, 8000);
+    return () => clearInterval(t);
+  }, []);
+
+  const updateMdnsConfig = async (patch: Partial<MdnsDiscoveryConfig>) => {
+    if (!mdnsStatus) return;
+    setMdnsBusy(true);
+    setMdnsNotice(null);
+    try {
+      const res = await fetch('/api/mdns/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...mdnsStatus.config, ...patch }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMdnsNotice(data.error || 'Could not update mDNS settings.');
+      } else {
+        setMdnsStatus(data as MdnsStatus);
+        setMdnsNotice('mDNS/DNS-SD discovery settings updated.');
+      }
+    } catch {
+      setMdnsNotice('Network error while updating mDNS settings.');
+    } finally {
+      setMdnsBusy(false);
+    }
+  };
+
+  const handleMdnsScan = async () => {
+    setMdnsBusy(true);
+    setMdnsNotice(null);
+    try {
+      const res = await fetch('/api/mdns/scan', { method: 'POST' });
+      if (res.ok) {
+        const data = (await res.json()) as MdnsStatus;
+        setMdnsStatus(data);
+        setMdnsNotice(
+          data.socketBound
+            ? `LAN scan sent for ${data.panelServiceType} (${data.discoveredPanels.length} panels known).`
+            : 'mDNS UDP port 5353 unavailable in this host environment — use Avahi XML or HTTP announce on routed VLANs.'
+        );
+      }
+    } finally {
+      setMdnsBusy(false);
+    }
+  };
+
+  const handleAddDiscoveredPanel = async (panelId: string) => {
+    setMdnsBusy(true);
+    setMdnsNotice(null);
+    try {
+      const res = await fetch('/api/mdns/add-panel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: panelId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMdnsNotice(data.error || 'Could not add discovered panel.');
+      } else {
+        setMdnsStatus(data.status as MdnsStatus);
+        setMdnsNotice(`Added panel ${data.channel?.label || panelId} to the matrix.`);
+      }
+    } finally {
+      setMdnsBusy(false);
+    }
+  };
 
   // When station changes, jump to that station's live detected or assigned profile
   useEffect(() => {
@@ -401,6 +492,23 @@ export function PanelConfigView({
     const target = action === 'channel' && cfg?.targetId ? channelMap.get(cfg.targetId) : undefined;
     const isSelected = selectedEncoderId === null && selectedSlot === slot;
     const isSwapSource = swapModeFromSlot === slot;
+    const txXp = action === 'channel' && cfg?.targetId ? state.crosspoints[crosspointKey(station.id, cfg.targetId)] : undefined;
+    const rxDirect = action === 'channel' && cfg?.targetId ? state.crosspoints[crosspointKey(cfg.targetId, station.id)] : undefined;
+    const rxBusActive = Boolean(
+      action === 'channel' &&
+        target &&
+        (target.type === 'partyline' || target.type === 'group') &&
+        Object.values(state.crosspoints).some(
+          (xp) => xp.destId === target.id && xp.sourceId !== station.id && xp.active && !xp.muted
+        )
+    );
+    const hasTxTally = Boolean(txXp?.active && !txXp.muted && txXp.mode !== 'pgm');
+    const hasRxTally = Boolean((rxDirect?.active && !rxDirect.muted && rxDirect.mode !== 'pgm') || rxBusActive);
+    const gainPct = txXp
+      ? txXp.muted
+        ? 0
+        : Math.max(0, Math.min(100, ((txXp.gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100))
+      : 78;
     const accent =
       cfg?.customColor ||
       (action === 'channel' ? target?.color || '#f59e0b' : action === 'empty' ? '#1f2630' : getActionColor(action));
@@ -416,7 +524,9 @@ export function PanelConfigView({
       action === 'empty'
         ? `#${slot + 1}`
         : action === 'channel'
-        ? cfg?.mode === 'listen-only'
+        ? cfg?.mode === 'smart'
+          ? 'SMART'
+          : cfg?.mode === 'listen-only'
           ? 'LISTEN'
           : cfg?.mode === 'latch'
           ? 'LATCH'
@@ -435,31 +545,53 @@ export function PanelConfigView({
           key={slot}
           type="button"
           onClick={() => handleSelectSlot(slot)}
-          className={`w-full min-h-[48px] px-3.5 py-2.5 rounded-lg border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+          className={`w-full min-h-[52px] px-3.5 py-2 rounded-lg border flex flex-col gap-1.5 text-left transition-colors cursor-pointer ${
             isSwapSource
               ? 'bg-[#3b2e07] border-[#eab308] text-[#fef08a]'
               : isSelected
               ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
+              : hasRxTally
+              ? 'bg-[#0c2317] border-[#22c55e] text-[#f8fafc]'
+              : hasTxTally
+              ? 'bg-[#361113] border-[#ef4444] text-[#f8fafc]'
               : action === 'empty'
               ? 'bg-[#0b0e11] border-dashed border-[#232a33] text-[#64748b] hover:border-[#3b4654]'
               : 'bg-[#0e1217] border-[#262e39] text-[#e6ecf2] hover:border-[#475569]'
           }`}
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="font-mono text-[10px] text-[#64748b] w-5 shrink-0 tabular-nums">
-              {slot + 1}
-            </span>
-            <div className="min-w-0">
-              <div className="font-mono text-xs font-semibold truncate">{label}</div>
-              <div className="text-[11px] text-[#8e99a8] truncate">
-                {action === 'channel' ? target?.name || 'Unlinked channel' : KEY_ACTION_LABELS[action]}
+          <div className="flex items-center justify-between gap-3 w-full">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="font-mono text-[10px] text-[#64748b] w-4 shrink-0 tabular-nums">
+                {slot + 1}
+              </span>
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  hasRxTally ? 'bg-[#22c55e] animate-pulse' : hasTxTally ? 'bg-[#ef4444]' : 'bg-[#334155]'
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="font-mono text-xs font-semibold truncate">{label}</div>
+                <div className="text-[11px] text-[#8e99a8] truncate">
+                  {action === 'channel' ? target?.name || 'Unlinked channel' : KEY_ACTION_LABELS[action]}
+                </div>
               </div>
             </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="font-mono text-[10px] text-[#94a3b8]">{sublabel}</span>
+              <span className="w-2 h-5 rounded-sm" style={{ backgroundColor: accent }} />
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="font-mono text-[10px] text-[#94a3b8]">{sublabel}</span>
-            <span className="w-2 h-5 rounded-sm" style={{ backgroundColor: accent }} />
-          </div>
+          {profile.hasLevelBar && action === 'channel' && (
+            <div className="w-full h-1 bg-[#1b222c] rounded-sm overflow-hidden">
+              <div
+                className="h-full transition-all"
+                style={{
+                  width: `${hasTxTally || hasRxTally ? Math.max(gainPct, 75) : gainPct}%`,
+                  backgroundColor: hasTxTally ? '#ef4444' : hasRxTally ? '#22c55e' : accent,
+                }}
+              />
+            </div>
+          )}
         </button>
       );
     }
@@ -475,6 +607,10 @@ export function PanelConfigView({
               ? 'bg-[#3b2e07] border-[#eab308]'
               : isSelected
               ? 'bg-[#2a210d] border-[#f59e0b]'
+              : hasRxTally
+              ? 'bg-[#0c2317] border-[#22c55e] text-[#f8fafc]'
+              : hasTxTally
+              ? 'bg-[#361113] border-[#ef4444] text-[#f8fafc]'
               : action === 'empty'
               ? 'bg-[#0c1015] border-[#232a33] text-[#4b5563] hover:border-[#475569]'
               : 'bg-[#161b22] border-[#334155] text-[#f3f6fa] hover:border-[#64748b]'
@@ -482,8 +618,10 @@ export function PanelConfigView({
           title={`Slot ${slot + 1}: ${label}`}
         >
           <span
-            className="w-2 h-2 rounded-full mb-1"
-            style={{ backgroundColor: action === 'empty' ? '#1f2937' : accent }}
+            className={`w-2 h-2 rounded-full mb-1 ${hasRxTally ? 'animate-pulse' : ''}`}
+            style={{
+              backgroundColor: hasRxTally ? '#22c55e' : hasTxTally ? '#ef4444' : action === 'empty' ? '#1f2937' : accent,
+            }}
           />
           <span className="font-mono text-[9px] font-semibold leading-none truncate max-w-full px-0.5">
             {action === 'empty' ? slot + 1 : label}
@@ -503,13 +641,26 @@ export function PanelConfigView({
               ? 'bg-[#3b2e07] border-[#eab308]'
               : isSelected
               ? 'bg-[#2a210d] border-[#f59e0b]'
+              : hasRxTally
+              ? 'bg-[#0c2317] border-[#22c55e]'
+              : hasTxTally
+              ? 'bg-[#361113] border-[#ef4444]'
               : action === 'empty'
               ? 'bg-[#0b0e11] border-dashed border-[#232a33] text-[#4b5563] hover:border-[#475569]'
               : 'bg-[#0e1217] border-[#2a3340] text-[#f3f6fa] hover:border-[#64748b]'
           }`}
         >
           <div className="flex items-start justify-between gap-2 w-full">
-            <span className="font-mono text-xs font-semibold truncate">{label}</span>
+            <span className="font-mono text-xs font-semibold truncate flex items-center gap-1.5">
+              {action === 'channel' && (
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    hasRxTally ? 'bg-[#22c55e] animate-pulse' : hasTxTally ? 'bg-[#ef4444]' : 'bg-[#334155]'
+                  }`}
+                />
+              )}
+              {label}
+            </span>
             <span className="font-mono text-[10px] text-[#64748b] tabular-nums shrink-0">#{slot + 1}</span>
           </div>
           <div className="flex items-center justify-between gap-2 w-full mt-2">
@@ -518,7 +669,15 @@ export function PanelConfigView({
             </span>
             <span className="font-mono text-[10px] text-[#cbd5e1] shrink-0">{sublabel}</span>
           </div>
-          <div className="w-full h-1 rounded-sm mt-2" style={{ backgroundColor: accent }} />
+          <div className="w-full h-1 bg-[#1b222c] rounded-sm mt-2 overflow-hidden">
+            <div
+              className="h-full transition-all"
+              style={{
+                width: action === 'channel' && profile.hasLevelBar ? `${hasTxTally || hasRxTally ? Math.max(gainPct, 75) : gainPct}%` : '100%',
+                backgroundColor: hasTxTally ? '#ef4444' : hasRxTally ? '#22c55e' : accent,
+              }}
+            />
+          </div>
         </button>
       );
     }
@@ -549,12 +708,20 @@ export function PanelConfigView({
           <span className="font-mono text-[8px] text-[#64748b] tabular-nums leading-none">
             {slot + 1}
           </span>
-          {isHid && (
-            <span
-              className="w-1.5 h-1.5 rounded-full"
-              style={{ backgroundColor: action === 'empty' ? '#1e293b' : accent }}
-            />
-          )}
+          <span className="flex items-center gap-0.5">
+            {hasRxTally && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#22c55e] animate-pulse" title="Incoming talk tally" />
+            )}
+            {hasTxTally && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#ef4444]" title="Outgoing talk tally" />
+            )}
+            {!hasRxTally && !hasTxTally && isHid && (
+              <span
+                className="w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: action === 'empty' ? '#1e293b' : accent }}
+              />
+            )}
+          </span>
         </div>
 
         <div className="flex flex-col items-center justify-center w-full min-w-0">
@@ -570,10 +737,22 @@ export function PanelConfigView({
           </span>
         </div>
 
-        <div
-          className={`w-full rounded-sm ${isPad ? 'h-1.5' : 'h-1'}`}
-          style={{ backgroundColor: action === 'empty' ? '#161b22' : accent }}
-        />
+        {profile.hasLevelBar && action === 'channel' ? (
+          <div className="w-full h-1 bg-[#1b222c] rounded-sm overflow-hidden">
+            <div
+              className="h-full transition-all"
+              style={{
+                width: `${hasTxTally || hasRxTally ? Math.max(gainPct, 75) : gainPct}%`,
+                backgroundColor: hasTxTally ? '#ef4444' : hasRxTally ? '#22c55e' : accent,
+              }}
+            />
+          </div>
+        ) : (
+          <div
+            className={`w-full rounded-sm ${isPad ? 'h-1.5' : 'h-1'}`}
+            style={{ backgroundColor: action === 'empty' ? '#161b22' : hasRxTally ? '#22c55e' : hasTxTally ? '#ef4444' : accent }}
+          />
+        )}
       </button>
     );
   };
@@ -941,6 +1120,130 @@ export function PanelConfigView({
         )}
       </div>
 
+      {/* mDNS / DNS-SD Auto-Discovery */}
+      {mdnsStatus && (
+        <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-4 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              <span className="font-semibold text-[#f3f6fa]">mDNS / DNS-SD Discovery</span>
+              <span aria-hidden="true" className="text-[#334155]">·</span>
+              <span className="font-mono text-[11px] text-[#7dd3fc]">{mdnsStatus.serverServiceType}</span>
+              <span aria-hidden="true" className="text-[#334155]">·</span>
+              <span className="font-mono text-[11px] text-[#86efac]">
+                {mdnsStatus.socketBound ? `UDP ${mdnsStatus.multicastAddress}:${mdnsStatus.port} Active` : 'Avahi / HTTP Fallback'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mdnsStatus.config.enabled}
+                  disabled={mdnsBusy}
+                  onChange={(e) => void updateMdnsConfig({ enabled: e.target.checked })}
+                  className="accent-[#f59e0b]"
+                />
+                Enable mDNS
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mdnsStatus.config.autoAddPanels}
+                  disabled={mdnsBusy}
+                  onChange={(e) => void updateMdnsConfig({ autoAddPanels: e.target.checked })}
+                  className="accent-[#f59e0b]"
+                />
+                Auto-add panels
+              </label>
+              <button
+                type="button"
+                disabled={mdnsBusy}
+                onClick={() => void handleMdnsScan()}
+                className="px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] disabled:opacity-50 cursor-pointer"
+              >
+                Scan LAN
+              </button>
+              <a
+                href="/api/mdns/avahi-server"
+                download="korsak-server.service"
+                className="px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#cbd5e1] hover:border-[#f59e0b]"
+              >
+                Avahi XML
+              </a>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-[#8e99a8]">
+            Panels browse <span className="font-mono text-[#cbd5e1]">{mdnsStatus.serverServiceType}</span> to locate{' '}
+            <span className="font-mono text-[#e6ecf2]">{mdnsStatus.serverHost}:{mdnsStatus.serverPort}</span>, and advertise{' '}
+            <span className="font-mono text-[#cbd5e1]">{mdnsStatus.panelServiceType}</span> so this server can add them automatically.
+          </div>
+
+          {mdnsNotice && (
+            <div className="text-[11px] font-mono text-[#7dd3fc] border-t border-[#1e252e] pt-2">
+              {mdnsNotice}
+            </div>
+          )}
+
+          {mdnsStatus.discoveredPanels.length > 0 && (
+            <div className="border-t border-[#1e252e] pt-2.5 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="text-[10px] uppercase tracking-wider text-[#64748b]">
+                  <tr>
+                    <th className="py-1.5 pr-3">Panel</th>
+                    <th className="py-1.5 pr-3">Profile</th>
+                    <th className="py-1.5 pr-3">Endpoint</th>
+                    <th className="py-1.5 pr-3">Status</th>
+                    <th className="py-1.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1e252e]">
+                  {mdnsStatus.discoveredPanels.map((dp) => (
+                    <tr key={dp.id}>
+                      <td className="py-2 pr-3 font-mono text-[#f3f6fa]">
+                        {dp.label} <span className="text-[#8e99a8] font-sans">({dp.name})</span>
+                      </td>
+                      <td className="py-2 pr-3 text-[#cbd5e1]">{getPanelProfile(dp.profileId).shortName}</td>
+                      <td className="py-2 pr-3 font-mono text-[#94a3b8]">
+                        {dp.host}:{dp.port} · {dp.source}
+                      </td>
+                      <td className="py-2 pr-3 font-mono text-[11px]">
+                        <span className={dp.status === 'discovered' ? 'text-[#fde047]' : 'text-[#86efac]'}>
+                          {dp.status}
+                        </span>
+                      </td>
+                      <td className="py-2 text-right">
+                        {dp.channelId ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActivePanelId(dp.channelId!);
+                              setSelectedProfileId(dp.profileId);
+                            }}
+                            className="text-xs text-[#f59e0b] hover:underline cursor-pointer"
+                          >
+                            Configure
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={mdnsBusy}
+                            onClick={() => void handleAddDiscoveredPanel(dp.id)}
+                            className="px-2.5 py-1 rounded bg-[#232a33] text-xs text-[#f3f6fa] hover:bg-[#334155] cursor-pointer"
+                          >
+                            Add Panel
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Hardware & Virtual Profile Switcher */}
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1011,6 +1314,10 @@ export function PanelConfigView({
           )}
           <span aria-hidden="true">·</span>
           <span>{profile.dimensionsLabel}</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono text-[11px] text-[#86efac]">
+            {profile.hasLevelBar ? 'On-button level bar' : 'Tally LED only (no bar space)'}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1219,6 +1526,7 @@ export function PanelConfigView({
                         className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
                       >
                         <option value="both">Both (Talk + Latch)</option>
+                        <option value="smart">Smart (Tap Latch / 2× Listen / Hold &gt;1s Mom)</option>
                         <option value="momentary">Momentary (Push-to-Talk)</option>
                         <option value="latch">Latch Toggle</option>
                         <option value="listen-only">Listen Only</option>

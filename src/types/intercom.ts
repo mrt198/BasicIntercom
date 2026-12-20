@@ -2,7 +2,7 @@ export type ChannelType = 'panel' | 'partyline' | 'group' | 'ifb' | 'aes67' | 'p
 export type PortClass = 'panel-port' | 'four-wire' | 'bus';
 export type TransportType = 'opus-webrtc' | 'aes67' | 'usb-headset' | 'local-io' | 'internal';
 export type CrosspointMode = 'p2p' | 'group' | 'partyline' | 'ifb' | 'pgm';
-export type PanelKeyMode = 'momentary' | 'latch' | 'both' | 'listen-only';
+export type PanelKeyMode = 'momentary' | 'latch' | 'both' | 'listen-only' | 'smart';
 export type UiThemeId = 'slate' | 'obsidian' | 'amber' | 'daylight';
 
 export interface GeneralSettings {
@@ -808,5 +808,42 @@ export interface Aes67DaemonConfig {
   remoteSourceCount: number;
   remoteSinkCount: number;
   daemonVersion?: string;
+}
+
+export interface MdnsDiscoveryConfig {
+  enabled: boolean;
+  autoAddPanels: boolean;
+  advertiseServer: boolean;
+  serviceName: string;
+  browseIntervalSec: number;
+}
+
+export interface DiscoveredPanel {
+  id: string;
+  instanceName: string;
+  label: string;
+  name: string;
+  profileId: PanelProfileId;
+  host: string;
+  port: number;
+  transport: TransportType;
+  source: 'mdns' | 'announce';
+  status: 'discovered' | 'auto-added' | 'linked';
+  channelId?: string;
+  lastSeenAt: number;
+}
+
+export interface MdnsStatus {
+  config: MdnsDiscoveryConfig;
+  socketBound: boolean;
+  multicastAddress: string;
+  port: number;
+  serverServiceType: string;
+  panelServiceType: string;
+  serverHost: string;
+  serverPort: number;
+  lastScanAt: number | null;
+  lastError: string | null;
+  discoveredPanels: DiscoveredPanel[];
 }
 
