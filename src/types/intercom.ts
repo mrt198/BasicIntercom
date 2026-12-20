@@ -199,6 +199,8 @@ export interface IntercomChannel {
   patchedInputProtocol?: 'sap' | 'ravenna' | 'nmos';
   patchedInputMulticast?: string;
   patchedInputPort?: number;
+  aes67DaemonSourceId?: number;
+  aes67DaemonSinkId?: number;
   // Opus specifics (virtual panels)
   opusBitrateKbps?: number;
   opusFrameMs?: 10 | 20 | 40;
@@ -795,3 +797,16 @@ export function generateIs05PatchPayload(params: {
     },
   };
 }
+
+export interface Aes67DaemonConfig {
+  enabled: boolean;
+  baseUrl: string;
+  autoSyncFlows: boolean;
+  lastStatus: 'idle' | 'connected' | 'error';
+  lastSyncAt: number | null;
+  lastError: string | null;
+  remoteSourceCount: number;
+  remoteSinkCount: number;
+  daemonVersion?: string;
+}
+

@@ -330,3 +330,25 @@ Korsak Intercom includes layered protections verified across the server and UI:
 
 For step-by-step operator instructions, see **`USER_MANUAL.md`** (also available in-app under **Docs & README → User Manual**).
 
+---
+
+## 14. C++20 Engine Build, `aes67-linux-daemon`, Ecasound & VM PTP Notes
+
+### 14.1 Complete Buildable C++20 Engine (`linux-engine`)
+The downloadable **Korsak Linux Core Engine (C++20)** bundle under **Hardware & Code** now includes **every** source file referenced by `CMakeLists.txt` (including `src/main.cpp`, `src/opus_bridge.hpp/.cpp`, `src/dsp_chain.hpp`, `src/aes67_daemon_client.hpp`, `daemon.conf`, `build.sh`, and `korsak-engine.service`) and builds cleanly with `g++ -std=c++20 -O2 -Wall -Wextra` (linking `libopus` automatically when `libopus-dev` is installed).
+
+```bash
+chmod +x build.sh && ./build.sh
+KORSAK_HTTP_PORT=3001 AES67_DAEMON_HOST=127.0.0.1 AES67_DAEMON_PORT=8080 ./build/korsak-engine
+```
+
+### 14.2 Architecture Feasibility: `aes67-linux-daemon` vs. `ecasound`
+- **`bondagit/aes67-linux-daemon` (Recommended for Network Audio)**: Exposes a live REST API (`GET /api/config`, `GET /api/streams`, `PUT/DELETE /api/source/{id}`, `PUT/DELETE /api/sink/{id}`), manages `MergingRavennaALSA.ko`, runs a built-in PTP slave, publishes both **SAP** and **Ravenna mDNS**, and handles up to **64×64** streams. Korsak's web console (**AES67, SAP & Ravenna → aes67-linux-daemon Flow Control Bridge**) pushes and deletes flows directly against it via `/api/aes67-daemon/*`.
+- **`kaivehmanen/ecasound` (Limited for Dynamic Intercom)**: Over NetECI TCP, `ai-add`, `ai-remove`, `ao-add`, and `c-add` force stop/reconnect (dropping audio), and `cop-add` pauses briefly. Only `cop-set`, `copp-set`, `c-muting`, and `c-bypass` run glitch-free. Use the included `ecasound_matrix_template.ecs` only if you pre-allocate all chains upfront; for true zero-dropout dynamic add/remove, use the C++20 `korsak-engine` lock-free RCU matrix.
+
+### 14.3 `MergingTechnologies/ravenna-alsa-lkm` Channel Limits, VM Passthrough & PTP
+Download the **AES67 Daemon, Ecasound & VM PTP Kit** bundle under **Hardware & Code** for `setup-ravenna-lkm.sh`, `verify-vm-ptp.sh`, and `kvm-passthrough-notes.md`:
+- Standalone public `ravenna-alsa-lkm` caps software I/O at **8 channels** without Merging hardware; `bondagit/aes67-linux-daemon`'s `3rdparty/ravenna-alsa-lkm` submodule operates up to **64 sources/sinks** over Netlink. Raise `net.ipv4.igmp_max_memberships` (e.g. `128`) and verify driver license terms before redistributing modified kernel modules.
+- In a VM, **avoid `virtio-net`/`e1000`**. Pass a physical PTP-capable NIC through via **PCIe VFIO or SR-IOV**, pin audio vCPUs, keep `tic_frame_size_at_1fs: 48` (`1 ms`), and prevent guest clock daemons (`systemd-timesyncd` / `chrony`) from fighting the audio PTP clock.
+
+

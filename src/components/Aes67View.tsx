@@ -10,8 +10,11 @@ import {
   Unplug,
   AlertTriangle,
   ArrowLeftRight,
+  RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import {
+  type Aes67DaemonConfig,
   type IntercomChannel,
   type IntercomState,
   type NmosServerConfig,
@@ -60,6 +63,154 @@ export function Aes67View({ state, onUpdateChannel, onOpenRouting }: Aes67ViewPr
   const [nmosBusy, setNmosBusy] = useState(false);
   const [nmosMsg, setNmosMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
+  const [daemonConfig, setDaemonConfig] = useState<Aes67DaemonConfig>({
+    enabled: false,
+    baseUrl: '',
+    autoSyncFlows: false,
+    lastStatus: 'idle',
+    lastSyncAt: null,
+    lastError: null,
+    remoteSourceCount: 0,
+    remoteSinkCount: 0,
+  });
+  const [daemonBusy, setDaemonBusy] = useState(false);
+  const [daemonMsg, setDaemonMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+
+  const loadDaemon = async () => {
+    try {
+      const r = await fetch('/api/aes67-daemon/config');
+      if (r.ok) {
+        const d = await r.json();
+        setDaemonConfig(d.config as Aes67DaemonConfig);
+      }
+    } catch {
+      // keep existing UI state
+    }
+  };
+
+  const saveDaemonConfig = async () => {
+    setDaemonBusy(true);
+    setDaemonMsg(null);
+    try {
+      const r = await fetch('/api/aes67-daemon/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: daemonConfig.baseUrl,
+          enabled: Boolean(daemonConfig.baseUrl.trim()),
+          autoSyncFlows: daemonConfig.autoSyncFlows,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) {
+        setDaemonMsg({ kind: 'error', text: d.error || 'Could not save daemon URL.' });
+        return;
+      }
+      setDaemonConfig(d.config);
+      setDaemonMsg({ kind: 'ok', text: 'aes67-linux-daemon endpoint saved.' });
+    } catch {
+      setDaemonMsg({ kind: 'error', text: 'Network error saving daemon config.' });
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const checkDaemonStatus = async () => {
+    setDaemonBusy(true);
+    setDaemonMsg(null);
+    try {
+      await fetch('/api/aes67-daemon/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: daemonConfig.baseUrl,
+          autoSyncFlows: daemonConfig.autoSyncFlows,
+        }),
+      });
+      const r = await fetch('/api/aes67-daemon/status');
+      const d = await r.json();
+      if (d.config) setDaemonConfig(d.config);
+      setDaemonMsg(
+        r.ok
+          ? {
+              kind: 'ok',
+              text: `Connected: ${d.config.remoteSourceCount} source(s) and ${d.config.remoteSinkCount} sink(s) reported by daemon.`,
+            }
+          : { kind: 'error', text: d.error || 'Could not reach aes67-linux-daemon.' }
+      );
+    } catch {
+      setDaemonMsg({ kind: 'error', text: 'Network error contacting daemon.' });
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const syncAllDaemonFlows = async () => {
+    setDaemonBusy(true);
+    setDaemonMsg(null);
+    try {
+      await fetch('/api/aes67-daemon/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: daemonConfig.baseUrl,
+          enabled: true,
+          autoSyncFlows: daemonConfig.autoSyncFlows,
+        }),
+      });
+      const r = await fetch('/api/aes67-daemon/sync', { method: 'POST' });
+      const d = await r.json();
+      if (d.config) setDaemonConfig(d.config);
+      setDaemonMsg(
+        r.ok
+          ? { kind: 'ok', text: `Synced ${d.pushedSources} source flow(s) and ${d.pushedSinks} sink receiver(s) to daemon.` }
+          : { kind: 'error', text: d.error || 'Sync failed.' }
+      );
+    } catch {
+      setDaemonMsg({ kind: 'error', text: 'Network error syncing flows to daemon.' });
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const pushSingleDaemonSource = async (channelId: string, label: string) => {
+    setDaemonBusy(true);
+    setDaemonMsg(null);
+    try {
+      const r = await fetch(`/api/aes67-daemon/source/${encodeURIComponent(channelId)}`, { method: 'POST' });
+      const d = await r.json();
+      if (d.config) setDaemonConfig(d.config);
+      setDaemonMsg(
+        r.ok
+          ? { kind: 'ok', text: `Created/updated daemon source #${d.sourceId} for ${label}.` }
+          : { kind: 'error', text: d.error || `Failed pushing ${label}.` }
+      );
+    } catch {
+      setDaemonMsg({ kind: 'error', text: `Network error pushing ${label}.` });
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const deleteSingleDaemonSource = async (channelId: string, label: string) => {
+    setDaemonBusy(true);
+    setDaemonMsg(null);
+    try {
+      const r = await fetch(`/api/aes67-daemon/source/${encodeURIComponent(channelId)}`, { method: 'DELETE' });
+      const d = await r.json();
+      if (d.config) setDaemonConfig(d.config);
+      setDaemonMsg(
+        r.ok
+          ? { kind: 'ok', text: `Deleted daemon source #${d.sourceId} (${label}).` }
+          : { kind: 'error', text: d.error || `Failed deleting ${label}.` }
+      );
+    } catch {
+      setDaemonMsg({ kind: 'error', text: `Network error deleting ${label}.` });
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
   const loadNmos = async () => {
     try {
       const [cfgRes, resRes] = await Promise.all([
@@ -81,6 +232,7 @@ export function Aes67View({ state, onUpdateChannel, onOpenRouting }: Aes67ViewPr
 
   useEffect(() => {
     void loadNmos();
+    void loadDaemon();
   }, [aesChannels.length]);
 
   const saveNmosConfig = async () => {
@@ -458,6 +610,103 @@ export function Aes67View({ state, onUpdateChannel, onOpenRouting }: Aes67ViewPr
         )}
       </section>
 
+      {/* bondagit/aes67-linux-daemon Control Bridge */}
+      <section className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-[#f59e0b]" />
+            <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+              aes67-linux-daemon Flow Control Bridge
+            </h3>
+          </div>
+          <div className="text-[11px] font-mono tabular-nums text-[#8e99a8]">
+            Status:{' '}
+            <span
+              className={
+                daemonConfig.lastStatus === 'connected'
+                  ? 'text-[#22c55e]'
+                  : daemonConfig.lastStatus === 'error'
+                  ? 'text-[#ef4444]'
+                  : 'text-[#cbd5e1]'
+              }
+            >
+              {daemonConfig.lastStatus === 'connected'
+                ? `Connected (${daemonConfig.remoteSourceCount} TX / ${daemonConfig.remoteSinkCount} RX)`
+                : daemonConfig.lastStatus === 'error'
+                ? 'Unreachable / Error'
+                : 'Idle'}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-3 items-end">
+          <label className="flex flex-col gap-1.5 text-xs">
+            <span className="text-[#94a3b8]">Daemon HTTP API URL (bondagit/aes67-linux-daemon)</span>
+            <input
+              type="text"
+              value={daemonConfig.baseUrl}
+              onChange={(e) => setDaemonConfig((p) => ({ ...p, baseUrl: e.target.value }))}
+              placeholder="http://10.20.0.10:8080"
+              className="px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            />
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={daemonBusy}
+              onClick={() => void saveDaemonConfig()}
+              className="px-3 py-2 rounded-md border border-[#2b333e] bg-[#0b0e11] text-xs text-[#e6ecf2] hover:border-[#f59e0b] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              Save URL
+            </button>
+            <button
+              type="button"
+              disabled={daemonBusy}
+              onClick={() => void checkDaemonStatus()}
+              className="px-3 py-2 rounded-md border border-[#2b333e] bg-[#0b0e11] text-xs text-[#cbd5e1] hover:border-[#f59e0b] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              Check Status
+            </button>
+            <button
+              type="button"
+              disabled={daemonBusy}
+              onClick={() => void syncAllDaemonFlows()}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              Sync All Flows
+            </button>
+          </div>
+        </div>
+
+        <label className="flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer">
+          <input
+            type="checkbox"
+            checked={daemonConfig.autoSyncFlows}
+            onChange={(e) => setDaemonConfig((p) => ({ ...p, autoSyncFlows: e.target.checked }))}
+            className="accent-[#f59e0b] w-3.5 h-3.5 cursor-pointer"
+          />
+          Auto-sync new/deleted AES67 flows via <span className="font-mono text-[#7dd3fc]">PUT/DELETE /api/source/&#123;id&#125;</span>
+        </label>
+
+        {daemonMsg && (
+          <div
+            className={`px-3.5 py-2.5 rounded-md border text-xs flex items-center gap-2 ${
+              daemonMsg.kind === 'error'
+                ? 'bg-[#2a1518] border-[#7f1d1d] text-[#fecaca]'
+                : 'bg-[#112217] border-[#14532d] text-[#bbf7d0]'
+            }`}
+          >
+            {daemonMsg.kind === 'error' ? (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#ef4444]" />
+            ) : (
+              <Check className="w-3.5 h-3.5 shrink-0 text-[#22c55e]" />
+            )}
+            <span>{daemonMsg.text}</span>
+          </div>
+        )}
+      </section>
+
       <div className="grid grid-cols-1 xl:grid-cols-[1.25fr_1fr] gap-5 items-start">
         <div className="overflow-x-auto bg-[#12161b] border border-[#232a33] rounded-lg">
           <table className="w-full border-collapse text-left text-xs">
@@ -469,6 +718,7 @@ export function Aes67View({ state, onUpdateChannel, onOpenRouting }: Aes67ViewPr
                 <th className="py-3 px-3 text-center">SAP</th>
                 <th className="py-3 px-3 text-center">Ravenna</th>
                 <th className="py-3 px-3 text-center">NMOS</th>
+                <th className="py-3 px-3 text-center">Daemon</th>
                 <th className="py-3 px-4 text-right">Files</th>
               </tr>
             </thead>
@@ -530,6 +780,28 @@ export function Aes67View({ state, onUpdateChannel, onOpenRouting }: Aes67ViewPr
                       >
                         {nmosOn ? 'On' : 'Off'}
                       </button>
+                    </td>
+                    <td className="py-3 px-3 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={daemonBusy}
+                          onClick={() => void pushSingleDaemonSource(ch.id, ch.label)}
+                          title="Create or update this flow on aes67-linux-daemon"
+                          className="px-2 py-1 rounded text-[10px] font-mono border border-[#2b333e] bg-[#0b0e11] text-[#e6ecf2] hover:border-[#f59e0b] disabled:opacity-50 cursor-pointer"
+                        >
+                          Push
+                        </button>
+                        <button
+                          type="button"
+                          disabled={daemonBusy}
+                          onClick={() => void deleteSingleDaemonSource(ch.id, ch.label)}
+                          title="Delete this flow from aes67-linux-daemon"
+                          className="p-1 rounded border border-[#2b333e] bg-[#0b0e11] text-[#8e99a8] hover:text-[#ef4444] hover:border-[#7f1d1d] disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <a

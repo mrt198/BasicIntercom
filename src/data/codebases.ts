@@ -1,3 +1,9 @@
+import {
+  EXTRA_LINUX_ENGINE_FILES,
+  RAVENNA_VM_PTP_BUNDLE,
+  UPDATED_LINUX_ENGINE_CMAKE,
+} from './linuxEngineFiles';
+
 export interface CodeFile {
   filename: string;
   language: string;
@@ -39,6 +45,7 @@ export const CODEBASE_BUNDLES: CodebaseBundle[] = [
         language: 'cpp',
         description: 'Lock-free variable-level crosspoint matrix with RCU atomic snapshot swap and per-sample gain ramping.',
         content: `#pragma once
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -93,7 +100,7 @@ struct GraphSnapshot {
 class LockFreeCrosspointMatrix {
 public:
     LockFreeCrosspointMatrix() {
-        auto initial = std::make_shared<GraphSnapshot>();
+        std::shared_ptr<const GraphSnapshot> initial = std::make_shared<GraphSnapshot>();
         std::atomic_store_explicit(&active_graph_, initial, std::memory_order_release);
     }
 
@@ -325,36 +332,10 @@ inline bool write_ravenna_avahi_service(
       {
         filename: 'CMakeLists.txt',
         language: 'cmake',
-        description: 'CMake build configuration linking PipeWire, libopus, pthread, and WebSocket server.',
-        content: `cmake_minimum_required(VERSION 3.20)
-project(korsak_engine LANGUAGES CXX)
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(OPUS REQUIRED opus)
-pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
-
-add_executable(korsak-engine
-  src/main.cpp
-  src/opus_bridge.cpp
-)
-
-target_include_directories(korsak-engine PRIVATE
-  src
-  \${OPUS_INCLUDE_DIRS}
-  \${PIPEWIRE_INCLUDE_DIRS}
-)
-
-target_link_libraries(korsak-engine PRIVATE
-  \${OPUS_LIBRARIES}
-  \${PIPEWIRE_LIBRARIES}
-  pthread
-)
-
-target_compile_options(korsak-engine PRIVATE -O3 -Wall -Wextra -march=native)
-`,
+        description: 'Complete CMake build linking pthread and optional libopus (zero missing source files).',
+        content: UPDATED_LINUX_ENGINE_CMAKE,
       },
+      ...EXTRA_LINUX_ENGINE_FILES,
       {
         filename: 'pipewire-aes67.conf',
         language: 'ini',
@@ -1468,6 +1449,7 @@ tailscale status
       },
     ],
   },
+  RAVENNA_VM_PTP_BUNDLE,
 ];
 
 export interface HardwareComparisonRow {

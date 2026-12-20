@@ -7,6 +7,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import crypto from 'crypto';
 import {
+  type Aes67DaemonConfig,
   type BenchmarkResult,
   type ClientMessage,
   type ConnectedPeer,
@@ -2721,6 +2722,321 @@ async function startServer() {
     recordSwap('channel_update', `Cleared network input patch on ${ch.label} RX`);
     broadcast({ type: 'state:delta', state });
     res.json({ ok: true, channel: ch, is05Patch: lastIs05Patch });
+  });
+
+  // bondagit/aes67-linux-daemon REST Bridge (create, update, delete, sync sources & sinks)
+  let aes67DaemonConfig: Aes67DaemonConfig = {
+    enabled: false,
+    baseUrl: '',
+    autoSyncFlows: false,
+    lastStatus: 'idle',
+    lastSyncAt: null,
+    lastError: null,
+    remoteSourceCount: 0,
+    remoteSinkCount: 0,
+  };
+
+  const getDaemonSlotId = (ch: IntercomChannel, kind: 'source' | 'sink'): number => {
+    const existing = kind === 'source' ? ch.aes67DaemonSourceId : ch.aes67DaemonSinkId;
+    if (typeof existing === 'number' && Number.isInteger(existing) && existing >= 0 && existing < 64) {
+      return existing;
+    }
+    const aesList = state.channels.filter((c) => c.transport === 'aes67' || Boolean(c.aes67Multicast));
+    const idx = aesList.findIndex((c) => c.id === ch.id);
+    const slot = idx >= 0 ? idx % 64 : 0;
+    if (kind === 'source') ch.aes67DaemonSourceId = slot;
+    else ch.aes67DaemonSinkId = slot;
+    return slot;
+  };
+
+  const buildDaemonSourcePayload = (ch: IntercomChannel, sourceId: number) => {
+    const chCount = ch.aes67Channels === 2 ? 2 : 1;
+    const baseMap = (sourceId * 2) % 64;
+    const ptime = ch.aes67PtimeMs || 1;
+    const spp = Math.max(6, Math.round((48000 * ptime) / 1000));
+    return {
+      id: sourceId,
+      enabled: true,
+      name: `Korsak ${ch.label}`,
+      io: 'Audio Device',
+      max_samples_per_packet: spp,
+      codec: 'L24',
+      address: ch.aes67Multicast || '239.69.1.10',
+      port: ch.aes67Port || 5004,
+      ttl: 32,
+      payload_type: 97,
+      dscp: 34,
+      map: chCount === 2 ? [baseMap, Math.min(63, baseMap + 1)] : [baseMap],
+    };
+  };
+
+  const buildDaemonSinkPayload = (ch: IntercomChannel, sinkId: number) => {
+    const mcast = ch.patchedInputMulticast || ch.aes67Multicast || '239.69.1.10';
+    const port = ch.patchedInputPort || ch.aes67Port || 5004;
+    const sdpText = generateSdp({
+      ...ch,
+      aes67Multicast: mcast,
+      aes67Port: port,
+      label: ch.patchedInputLabel || ch.label,
+    });
+    return {
+      id: sinkId,
+      name: `Korsak RX ${ch.label}`,
+      io: 'Audio Device',
+      use_sdp: true,
+      source: '',
+      sdp: sdpText,
+    };
+  };
+
+  app.get('/api/aes67-daemon/config', (_req, res) => {
+    res.json({ config: aes67DaemonConfig });
+  });
+
+  app.put('/api/aes67-daemon/config', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const urlCheck = validateNmosBaseUrl(body.baseUrl ?? aes67DaemonConfig.baseUrl);
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: `Daemon URL: ${urlCheck.error}` });
+      return;
+    }
+    aes67DaemonConfig = {
+      ...aes67DaemonConfig,
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : Boolean(urlCheck.url),
+      baseUrl: urlCheck.url,
+      autoSyncFlows: typeof body.autoSyncFlows === 'boolean' ? body.autoSyncFlows : aes67DaemonConfig.autoSyncFlows,
+    };
+    res.json({ config: aes67DaemonConfig });
+  });
+
+  app.get('/api/aes67-daemon/status', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!aes67DaemonConfig.baseUrl) {
+      res.status(400).json({ error: 'Configure the aes67-linux-daemon HTTP URL first (e.g. http://10.20.0.10:8080).' });
+      return;
+    }
+    const [cfgR, streamsR] = await Promise.all([
+      fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/config`),
+      fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/streams`),
+    ]);
+    if (!cfgR.ok && !streamsR.ok) {
+      aes67DaemonConfig = {
+        ...aes67DaemonConfig,
+        lastStatus: 'error',
+        lastError: cfgR.ok ? (streamsR.ok ? null : streamsR.error) : cfgR.error,
+      };
+      res.status(502).json({ ok: false, error: aes67DaemonConfig.lastError, config: aes67DaemonConfig });
+      return;
+    }
+    const streamsData = (streamsR.ok && streamsR.data && typeof streamsR.data === 'object'
+      ? streamsR.data
+      : {}) as { sources?: unknown[]; sinks?: unknown[] };
+    const cfgData = (cfgR.ok && cfgR.data && typeof cfgR.data === 'object'
+      ? cfgR.data
+      : {}) as { custom_node_id?: string };
+    aes67DaemonConfig = {
+      ...aes67DaemonConfig,
+      enabled: true,
+      lastStatus: 'connected',
+      lastError: null,
+      remoteSourceCount: Array.isArray(streamsData.sources) ? streamsData.sources.length : 0,
+      remoteSinkCount: Array.isArray(streamsData.sinks) ? streamsData.sinks.length : 0,
+      daemonVersion: typeof cfgData.custom_node_id === 'string' ? cfgData.custom_node_id : undefined,
+    };
+    res.json({
+      ok: true,
+      config: aes67DaemonConfig,
+      sources: Array.isArray(streamsData.sources) ? streamsData.sources : [],
+      sinks: Array.isArray(streamsData.sinks) ? streamsData.sinks : [],
+    });
+  });
+
+  app.post('/api/aes67-daemon/source/:channelId', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!aes67DaemonConfig.baseUrl) {
+      res.status(400).json({ error: 'Configure the aes67-linux-daemon HTTP URL first.' });
+      return;
+    }
+    if (!isValidId(req.params.channelId)) {
+      res.status(400).json({ error: 'Invalid channel ID.' });
+      return;
+    }
+    const ch = state.channels.find((c) => c.id === req.params.channelId);
+    if (!ch) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const sourceId = getDaemonSlotId(ch, 'source');
+    const payload = buildDaemonSourcePayload(ch, sourceId);
+    const r = await fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/source/${sourceId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) {
+      aes67DaemonConfig.lastStatus = 'error';
+      aes67DaemonConfig.lastError = r.error;
+      res.status(502).json({ ok: false, error: r.error, payload, config: aes67DaemonConfig });
+      return;
+    }
+    aes67DaemonConfig.lastStatus = 'connected';
+    aes67DaemonConfig.lastSyncAt = Date.now();
+    aes67DaemonConfig.lastError = null;
+    pushEngineLog('info', 'aes67-daemon', `Pushed source #${sourceId} (${ch.label}) to aes67-linux-daemon`);
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true, sourceId, payload, config: aes67DaemonConfig });
+  });
+
+  app.delete('/api/aes67-daemon/source/:channelId', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!aes67DaemonConfig.baseUrl) {
+      res.status(400).json({ error: 'Configure the aes67-linux-daemon HTTP URL first.' });
+      return;
+    }
+    if (!isValidId(req.params.channelId)) {
+      res.status(400).json({ error: 'Invalid channel ID.' });
+      return;
+    }
+    const ch = state.channels.find((c) => c.id === req.params.channelId);
+    if (!ch) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const sourceId = getDaemonSlotId(ch, 'source');
+    const r = await fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/source/${sourceId}`, {
+      method: 'DELETE',
+    });
+    if (!r.ok) {
+      aes67DaemonConfig.lastStatus = 'error';
+      aes67DaemonConfig.lastError = r.error;
+      res.status(502).json({ ok: false, error: r.error, sourceId, config: aes67DaemonConfig });
+      return;
+    }
+    aes67DaemonConfig.lastStatus = 'connected';
+    aes67DaemonConfig.lastError = null;
+    pushEngineLog('info', 'aes67-daemon', `Deleted source #${sourceId} (${ch.label}) from aes67-linux-daemon`);
+    res.json({ ok: true, sourceId, config: aes67DaemonConfig });
+  });
+
+  app.post('/api/aes67-daemon/sink/:channelId', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!aes67DaemonConfig.baseUrl) {
+      res.status(400).json({ error: 'Configure the aes67-linux-daemon HTTP URL first.' });
+      return;
+    }
+    if (!isValidId(req.params.channelId)) {
+      res.status(400).json({ error: 'Invalid channel ID.' });
+      return;
+    }
+    const ch = state.channels.find((c) => c.id === req.params.channelId);
+    if (!ch) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const sinkId = getDaemonSlotId(ch, 'sink');
+    const payload = buildDaemonSinkPayload(ch, sinkId);
+    const r = await fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/sink/${sinkId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!r.ok) {
+      aes67DaemonConfig.lastStatus = 'error';
+      aes67DaemonConfig.lastError = r.error;
+      res.status(502).json({ ok: false, error: r.error, payload, config: aes67DaemonConfig });
+      return;
+    }
+    aes67DaemonConfig.lastStatus = 'connected';
+    aes67DaemonConfig.lastSyncAt = Date.now();
+    aes67DaemonConfig.lastError = null;
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true, sinkId, payload, config: aes67DaemonConfig });
+  });
+
+  app.delete('/api/aes67-daemon/sink/:channelId', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!aes67DaemonConfig.baseUrl) {
+      res.status(400).json({ error: 'Configure the aes67-linux-daemon HTTP URL first.' });
+      return;
+    }
+    if (!isValidId(req.params.channelId)) {
+      res.status(400).json({ error: 'Invalid channel ID.' });
+      return;
+    }
+    const ch = state.channels.find((c) => c.id === req.params.channelId);
+    if (!ch) {
+      res.status(404).json({ error: 'Channel not found.' });
+      return;
+    }
+    const sinkId = getDaemonSlotId(ch, 'sink');
+    const r = await fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/sink/${sinkId}`, {
+      method: 'DELETE',
+    });
+    if (!r.ok) {
+      aes67DaemonConfig.lastStatus = 'error';
+      aes67DaemonConfig.lastError = r.error;
+      res.status(502).json({ ok: false, error: r.error, sinkId, config: aes67DaemonConfig });
+      return;
+    }
+    res.json({ ok: true, sinkId, config: aes67DaemonConfig });
+  });
+
+  app.post('/api/aes67-daemon/sync', async (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    if (!aes67DaemonConfig.baseUrl) {
+      res.status(400).json({ error: 'Configure the aes67-linux-daemon HTTP URL first.' });
+      return;
+    }
+    const aesChannels = state.channels.filter((c) => c.transport === 'aes67' || Boolean(c.aes67Multicast));
+    let pushedSources = 0;
+    let pushedSinks = 0;
+    let firstErr: string | null = null;
+
+    for (const ch of aesChannels) {
+      const sId = getDaemonSlotId(ch, 'source');
+      const sr = await fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/source/${sId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildDaemonSourcePayload(ch, sId)),
+      });
+      if (!sr.ok) {
+        firstErr = sr.error;
+        if (sr.status === 0) break;
+        continue;
+      }
+      pushedSources += 1;
+
+      if (ch.patchedInputFlowId) {
+        const kId = getDaemonSlotId(ch, 'sink');
+        const kr = await fetchNmosJson(`${aes67DaemonConfig.baseUrl}/api/sink/${kId}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildDaemonSinkPayload(ch, kId)),
+        });
+        if (kr.ok) pushedSinks += 1;
+        else if (!firstErr) firstErr = kr.error;
+      }
+    }
+
+    const ok = !firstErr;
+    aes67DaemonConfig = {
+      ...aes67DaemonConfig,
+      enabled: true,
+      lastStatus: ok ? 'connected' : 'error',
+      lastSyncAt: ok ? Date.now() : aes67DaemonConfig.lastSyncAt,
+      lastError: firstErr,
+      remoteSourceCount: pushedSources || aes67DaemonConfig.remoteSourceCount,
+      remoteSinkCount: pushedSinks || aes67DaemonConfig.remoteSinkCount,
+    };
+    broadcast({ type: 'state:delta', state });
+    res.status(ok ? 200 : 502).json({
+      ok,
+      pushedSources,
+      pushedSinks,
+      error: firstErr,
+      config: aes67DaemonConfig,
+    });
   });
 
   app.get('/api/readme', (_req, res) => {
