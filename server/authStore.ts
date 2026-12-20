@@ -17,6 +17,8 @@ import { authenticateViaLdap, testLdapConnection, validateLdapUrl } from './ldap
 interface StoredPanelUser extends PanelUserSummary {
   passwordSalt: string;
   passwordHashHex: string;
+  passwordVersion: number;
+  mustChangePassword: boolean;
 }
 
 interface StoredInvite extends InviteRecord {
@@ -45,7 +47,7 @@ const ldapSessions = new Map<string, { user: PanelUserSummary; expiresAt: number
 const ldapMappings = new Map<string, LdapRoleMapping>();
 
 let securitySettings: SecuritySettings = {
-  requirePanelAuth: false, // Off by default in local preview; operators can enable with 1 click after adding users
+  requirePanelAuth: true, // Enabled by default so users must sign in on first access
   requireEncryptedExternal: true,
   enableControlEnvelopeEncryption: true,
   tunnelMode: 'cloudflare-tunnel',
@@ -158,6 +160,7 @@ function toSummary(u: StoredPanelUser): PanelUserSummary {
     role: u.role,
     permissions: { ...u.permissions },
     source: 'local',
+    mustChangePassword: Boolean(u.mustChangePassword),
     createdAt: u.createdAt,
     lastLoginAt: u.lastLoginAt,
   };
@@ -268,6 +271,8 @@ export function createPanelUser(params: {
     role: finalRole,
     permissions,
     source: 'local',
+    mustChangePassword: false,
+    passwordVersion: 1,
     createdAt: Date.now(),
     passwordSalt: salt,
     passwordHashHex,
@@ -284,6 +289,7 @@ export function updatePanelUser(
     allowedPanelIds?: string[];
     role?: string;
     permissions?: Partial<UserPermissions>;
+    mustChangePassword?: boolean;
   }
 ): { ok: true; user: PanelUserSummary } | { ok: false; error: string } {
   const user = users.get(userId);
@@ -299,6 +305,10 @@ export function updatePanelUser(
     const salt = crypto.randomBytes(16).toString('hex');
     user.passwordSalt = salt;
     user.passwordHashHex = hashPassword(patch.password, salt);
+    user.passwordVersion += 1;
+    user.mustChangePassword = patch.mustChangePassword ?? true;
+  } else if (typeof patch.mustChangePassword === 'boolean') {
+    user.mustChangePassword = patch.mustChangePassword;
   }
   if (Array.isArray(patch.allowedPanelIds)) {
     user.allowedPanelIds = patch.allowedPanelIds
@@ -317,6 +327,72 @@ export function updatePanelUser(
   }
   return { ok: true, user: toSummary(user) };
 }
+
+export function changeOwnPassword(
+  userId: string,
+  currentPassword: string,
+  newPassword: string,
+  isEncryptedTransport: boolean
+): { ok: true; session: AuthSession } | { ok: false; error: string } {
+  const user = users.get(userId);
+  if (!user) return { ok: false, error: 'Password changes are only available for local accounts.' };
+
+  if (!currentPassword || !verifyPassword(currentPassword.slice(0, 256), user.passwordSalt, user.passwordHashHex)) {
+    return { ok: false, error: 'Current password is incorrect.' };
+  }
+  const cleanNew = String(newPassword || '');
+  if (cleanNew.length < 8 || cleanNew.length > 256) {
+    return { ok: false, error: 'New password must be 8–256 characters long.' };
+  }
+  if (cleanNew === currentPassword) {
+    return { ok: false, error: 'New password must be different from your current password.' };
+  }
+  if (cleanNew.toLowerCase() === user.username.toLowerCase()) {
+    return { ok: false, error: 'New password cannot match your username.' };
+  }
+
+  const salt = crypto.randomBytes(16).toString('hex');
+  user.passwordSalt = salt;
+  user.passwordHashHex = hashPassword(cleanNew, salt);
+  user.passwordVersion += 1;
+  user.mustChangePassword = false;
+  return { ok: true, session: issueToken(toSummary(user), isEncryptedTransport, user.passwordVersion) };
+}
+
+function seedDefaultUsers() {
+  const defaults: Array<{
+    username: string;
+    password: string;
+    displayName: string;
+    role: 'admin' | 'config' | 'user';
+  }> = [
+    { username: 'admin', password: process.env.KORSAK_DEFAULT_ADMIN_PASSWORD || 'admin', displayName: 'Administrator', role: 'admin' },
+    { username: 'config', password: process.env.KORSAK_DEFAULT_CONFIG_PASSWORD || 'config', displayName: 'Configuration Engineer', role: 'config' },
+    { username: 'user', password: process.env.KORSAK_DEFAULT_USER_PASSWORD || 'user', displayName: 'Panel User', role: 'user' },
+  ];
+  for (const d of defaults) {
+    const exists = Array.from(users.values()).some((u) => u.username === d.username);
+    if (exists) continue;
+    const salt = crypto.randomBytes(16).toString('hex');
+    const id = `default-${d.username}`;
+    users.set(id, {
+      id,
+      username: d.username,
+      displayName: d.displayName,
+      allowedPanelIds: [],
+      role: d.role,
+      permissions: createPermissionsForRole(d.role),
+      source: 'local',
+      mustChangePassword: true,
+      passwordVersion: 1,
+      createdAt: Date.now(),
+      passwordSalt: salt,
+      passwordHashHex: hashPassword(d.password, salt),
+    });
+  }
+}
+
+seedDefaultUsers();
 
 export function deletePanelUser(userId: string): boolean {
   return users.delete(userId);
@@ -470,11 +546,18 @@ function resolveLdapAccess(username: string, userDn: string, groups: string[]): 
   };
 }
 
-function issueToken(user: PanelUserSummary, isEncryptedTransport: boolean): AuthSession {
+function issueToken(user: PanelUserSummary, isEncryptedTransport: boolean, passwordVersion = 1): AuthSession {
   const now = Date.now();
   const expiresAt = now + DEFAULT_TOKEN_TTL_MS;
   const jti = crypto.randomUUID();
-  const payload = { sub: user.id, u: user.username, src: user.source || 'local', exp: expiresAt, jti };
+  const payload = {
+    sub: user.id,
+    u: user.username,
+    src: user.source || 'local',
+    pv: passwordVersion,
+    exp: expiresAt,
+    jti,
+  };
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
   const sig = signPayload(payloadB64);
 
@@ -519,7 +602,10 @@ export async function authenticatePanelUser(
   if (matched && verifyPassword(password, matched.passwordSalt, matched.passwordHashHex)) {
     loginAttempts.delete(rateKey);
     matched.lastLoginAt = now;
-    return { ok: true, session: issueToken(toSummary(matched), isEncryptedTransport) };
+    return {
+      ok: true,
+      session: issueToken(toSummary(matched), isEncryptedTransport, matched.passwordVersion),
+    };
   }
 
   // Fallback to LDAP directory authentication when enabled
@@ -570,6 +656,7 @@ export function verifySessionToken(token: string | undefined | null): PanelUserS
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8')) as {
       sub: string;
       src?: string;
+      pv?: number;
       exp: number;
     };
     if (!parsed.exp || Date.now() > parsed.exp) return null;
@@ -579,7 +666,9 @@ export function verifySessionToken(token: string | undefined | null): PanelUserS
       return { ...entry.user, permissions: { ...entry.user.permissions } };
     }
     const user = users.get(parsed.sub);
-    return user ? toSummary(user) : null;
+    if (!user) return null;
+    if (typeof parsed.pv === 'number' && parsed.pv !== user.passwordVersion) return null;
+    return toSummary(user);
   } catch {
     return null;
   }

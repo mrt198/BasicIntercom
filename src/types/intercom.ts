@@ -392,6 +392,7 @@ export interface PanelUserSummary {
   role: UserRole;
   permissions: UserPermissions;
   source?: 'local' | 'ldap';
+  mustChangePassword?: boolean;
   ldapDn?: string;
   ldapGroups?: string[];
   createdAt: number;

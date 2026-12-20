@@ -19,10 +19,10 @@ import {
   X,
   FolderOpen,
   Users,
-  LogIn,
   LogOut,
   AlertTriangle,
   ExternalLink,
+  KeyRound,
 } from 'lucide-react';
 import type { AuthSession, UiThemeId, UserPermissions } from './types/intercom';
 import { useIntercomClient } from './hooks/useIntercomClient';
@@ -42,6 +42,7 @@ import { NetworkRoutingView } from './components/NetworkRoutingView';
 import { RemoteAccessView } from './components/RemoteAccessView';
 import { AccessControlView } from './components/AccessControlView';
 import { ConfigurationsView } from './components/ConfigurationsView';
+import { AuthGate } from './components/AuthGate';
 import { AddChannelModal } from './components/AddChannelModal';
 
 type TabId =
@@ -94,11 +95,7 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
-  const [loginOpen, setLoginOpen] = useState(false);
-  const [loginUsername, setLoginUsername] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginError, setLoginError] = useState<string | null>(null);
-  const [loginBusy, setLoginBusy] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [uiTheme, setUiTheme] = useState<UiThemeId>(() => {
     try {
@@ -135,7 +132,9 @@ export default function App() {
 
   // Keep WebSocket connection synchronized with the current in-memory Bearer token
   useEffect(() => {
-    client.sendAuthToken(authSession?.token ?? null);
+    const activeToken =
+      authSession && !authSession.user.mustChangePassword ? authSession.token : null;
+    client.sendAuthToken(activeToken);
   }, [authSession, client.connected, client.sendAuthToken]);
 
   // Reset dismissed state when a new error arrives from the engine
@@ -185,40 +184,10 @@ export default function App() {
     setSidebarOpen(false);
   };
 
-  const handleSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginBusy(true);
-    setLoginError(null);
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: loginUsername.trim(), password: loginPassword }),
-      });
-      const data = (await res.json()) as Partial<AuthSession> & { error?: string };
-      if (!res.ok || !data.token || !data.user) {
-        setLoginError(data.error || 'Sign-in failed.');
-        return;
-      }
-      setAuthSession({
-        token: data.token,
-        user: data.user,
-        expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : Date.now() + 12 * 3600 * 1000,
-        encryptedTransport: Boolean(data.encryptedTransport),
-      });
-      setLoginOpen(false);
-      setLoginPassword('');
-      setLoginUsername('');
-    } catch {
-      setLoginError('Unable to reach authentication server.');
-    } finally {
-      setLoginBusy(false);
-    }
-  };
-
   const handleSignOut = async () => {
     const token = authSession?.token;
     setAuthSession(null);
+    setChangePasswordOpen(false);
     if (token) {
       try {
         await fetch('/api/auth/logout', {
@@ -230,6 +199,32 @@ export default function App() {
       }
     }
   };
+
+  // Always ask users to sign in on first access
+  if (!authSession) {
+    return (
+      <AuthGate
+        mode="login"
+        panelOnly={panelOnly}
+        connected={client.connected}
+        onAuthenticated={(session) => setAuthSession(session)}
+      />
+    );
+  }
+
+  // Force default-password accounts to choose a new password before entering
+  if (authSession.user.mustChangePassword) {
+    return (
+      <AuthGate
+        mode="change-password"
+        panelOnly={panelOnly}
+        session={authSession}
+        connected={client.connected}
+        onAuthenticated={(session) => setAuthSession(session)}
+        onCancelOrLogout={handleSignOut}
+      />
+    );
+  }
 
   // Dedicated Virtual Panel-Only interface (served on panelPort or via ?mode=panel)
   if (panelOnly) {
@@ -243,6 +238,30 @@ export default function App() {
             </span>
           </div>
           <div className="flex items-center gap-3 text-[11px]">
+            <span className="text-[#cbd5e1] hidden sm:inline">
+              {authSession.user.displayName}{' '}
+              <span className="text-[#f59e0b] font-mono uppercase">({authSession.user.role})</span>
+            </span>
+            {authSession.user.source !== 'ldap' && (
+              <button
+                type="button"
+                onClick={() => setChangePasswordOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#2a3340] text-[#cbd5e1] hover:border-[#f59e0b]/60 hover:text-white cursor-pointer"
+                title="Change password"
+              >
+                <KeyRound className="w-3 h-3" />
+                Password
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#2a3340] text-[#cbd5e1] hover:border-[#ef4444]/60 hover:text-white cursor-pointer"
+              title="Sign out"
+            >
+              <LogOut className="w-3 h-3" />
+              Sign Out
+            </button>
             <span className={`font-mono font-medium ${client.connected ? 'text-[#22c55e]' : 'text-[#f59e0b]'}`}>
               {client.connected ? 'Connected' : 'Reconnecting'}
             </span>
@@ -298,6 +317,21 @@ export default function App() {
             />
           )}
         </main>
+
+        {changePasswordOpen && (
+          <AuthGate
+            mode="change-password"
+            panelOnly
+            voluntary
+            session={authSession}
+            connected={client.connected}
+            onAuthenticated={(session) => {
+              setAuthSession(session);
+              setChangePasswordOpen(false);
+            }}
+            onCancelOrLogout={() => setChangePasswordOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -354,15 +388,26 @@ export default function App() {
 
         {/* Auth Session & Live Engine Summary */}
         <div className="shrink-0 p-4 border-t border-[#232a33] text-[11px] flex flex-col gap-2">
-          {authSession ? (
-            <div className="pb-2 mb-1 border-b border-[#1e252e] flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[#f8fafc] font-medium truncate">{authSession.user.displayName}</div>
-                <div className="text-[10px] text-[#f59e0b] uppercase tracking-wider font-mono">
-                  {authSession.user.role}
-                  {authSession.user.source === 'ldap' ? ' · LDAP' : ''}
-                </div>
+          <div className="pb-2 mb-1 border-b border-[#1e252e] flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[#f8fafc] font-medium truncate">{authSession.user.displayName}</div>
+              <div className="text-[10px] text-[#f59e0b] uppercase tracking-wider font-mono">
+                {authSession.user.role}
+                {authSession.user.source === 'ldap' ? ' · LDAP' : ''}
               </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {authSession.user.source !== 'ldap' && (
+                <button
+                  type="button"
+                  onClick={() => setChangePasswordOpen(true)}
+                  className="p-1.5 rounded hover:bg-[#1a212a] text-[#94a3b8] hover:text-[#f8fafc] cursor-pointer"
+                  title="Change password"
+                  aria-label="Change password"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSignOut}
@@ -373,19 +418,7 @@ export default function App() {
                 <LogOut className="w-3.5 h-3.5" />
               </button>
             </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setLoginError(null);
-                setLoginOpen(true);
-              }}
-              className="mb-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#2a3340] bg-[#141920] text-[#e6ecf2] hover:border-[#f59e0b]/60 hover:text-[#f8fafc] transition-colors cursor-pointer"
-            >
-              <LogIn className="w-3.5 h-3.5 text-[#f59e0b]" />
-              Sign In
-            </button>
-          )}
+          </div>
 
           <div className="flex items-center justify-between text-[#94a3b8]">
             <span>Matrix Sync</span>
@@ -706,80 +739,18 @@ export default function App() {
         </main>
       </div>
 
-      {/* Sign-In Modal */}
-      {loginOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-          onClick={() => setLoginOpen(false)}
-        >
-          <div
-            className="w-full max-w-sm bg-[#12161b] border border-[#2a3340] rounded-lg shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-4 border-b border-[#232a33] flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#f8fafc]">
-                <LogIn className="w-4 h-4 text-[#f59e0b]" />
-                Sign In to Korsak
-              </div>
-              <button
-                type="button"
-                onClick={() => setLoginOpen(false)}
-                className="text-[#8e99a8] hover:text-[#f8fafc] cursor-pointer"
-                aria-label="Close sign-in dialog"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleSignIn} className="p-5 flex flex-col gap-3.5">
-              <div className="text-[11px] text-[#8e99a8]">
-                Sign in with a local Korsak account or an LDAP directory account. Session tokens are stored only in browser memory.
-              </div>
-              {loginError && (
-                <div className="px-3 py-2 rounded border border-[#ef4444]/40 bg-[#ef4444]/10 text-xs text-[#fca5a5]">
-                  {loginError}
-                </div>
-              )}
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#cbd5e1]">Username</span>
-                <input
-                  type="text"
-                  autoComplete="username"
-                  value={loginUsername}
-                  onChange={(e) => setLoginUsername(e.target.value)}
-                  required
-                  className="px-3 py-2 rounded bg-[#0b0e11] border border-[#2a3340] text-[#f8fafc] focus:outline-none focus:border-[#f59e0b]"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="text-[#cbd5e1]">Password</span>
-                <input
-                  type="password"
-                  autoComplete="current-password"
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  required
-                  className="px-3 py-2 rounded bg-[#0b0e11] border border-[#2a3340] text-[#f8fafc] focus:outline-none focus:border-[#f59e0b]"
-                />
-              </label>
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setLoginOpen(false)}
-                  className="px-3 py-1.5 text-xs rounded border border-[#2a3340] text-[#cbd5e1] hover:text-white cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={loginBusy}
-                  className="px-4 py-1.5 text-xs font-semibold rounded bg-[#f59e0b] text-[#0b0e11] hover:bg-[#fbbf24] disabled:opacity-50 cursor-pointer"
-                >
-                  {loginBusy ? 'Signing in…' : 'Sign In'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {changePasswordOpen && (
+        <AuthGate
+          mode="change-password"
+          voluntary
+          session={authSession}
+          connected={client.connected}
+          onAuthenticated={(session) => {
+            setAuthSession(session);
+            setChangePasswordOpen(false);
+          }}
+          onCancelOrLogout={() => setChangePasswordOpen(false)}
+        />
       )}
 
       {client.state && canAddChannel && (

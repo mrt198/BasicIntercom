@@ -15,6 +15,9 @@ import {
   LogOut,
   RefreshCw,
   Speaker,
+  AlertTriangle,
+  Copy,
+  Check,
 } from 'lucide-react';
 import {
   type AuthSession,
@@ -124,6 +127,15 @@ export function VirtualPanel({
   const [loginPass, setLoginPass] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [inviteStatus, setInviteStatus] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const mediaDiag = useMemo(() => audioEngine.getMediaDevicesDiagnostics(), []);
+
+  const copyDiagnosticText = (key: string, text: string) => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2000);
+    });
+  };
 
   useEffect(() => {
     void fetch('/api/security')
@@ -132,7 +144,7 @@ export function VirtualPanel({
         if (d) {
           setSecurity(d.settings);
           setTransportEncrypted(d.currentTransportEncrypted);
-          if (d.settings.requirePanelAuth) setShowSignIn(true);
+          if (d.settings.requirePanelAuth && !externalAuthSession) setShowSignIn(true);
         }
       })
       .catch(() => undefined);
@@ -771,6 +783,58 @@ export function VirtualPanel({
             </select>
           </label>
         </div>
+
+        {!mediaDiag.available && (
+          <div className="text-[11px] text-[#fde68a] bg-[#241c0d] border border-[#92400e] rounded-md p-3 flex flex-col gap-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-[#f59e0b] shrink-0 mt-0.5" />
+              <div className="flex flex-col gap-1">
+                <div className="font-semibold text-[#fef3c7]">
+                  Microphone / Audio API unavailable in this browser context
+                </div>
+                <div className="text-[#fcd34d]/90 leading-relaxed">{mediaDiag.reason}</div>
+              </div>
+            </div>
+            {!mediaDiag.isSecureContext && mediaDiag.protocol === 'http:' && (
+              <div className="flex flex-col gap-1.5 pl-6 text-[#e6ecf2]">
+                <div>
+                  1. Preferred: access this panel over <span className="font-mono text-[#7dd3fc]">https://</span> (TLS reverse proxy / tunnel) or{' '}
+                  <span className="font-mono text-[#7dd3fc]">http://localhost:{window.location.port || '3080'}</span>.
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>2. Quick LAN workaround in Windows Edge / Chrome — open flag:</span>
+                  <button
+                    type="button"
+                    onClick={() => copyDiagnosticText('edge', 'edge://flags/#unsafely-treat-insecure-origin-as-secure')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0b0e11] border border-[#475569] font-mono text-[10px] hover:border-[#f59e0b] cursor-pointer"
+                  >
+                    {copiedKey === 'edge' ? <Check className="w-3 h-3 text-[#22c55e]" /> : <Copy className="w-3 h-3" />}
+                    edge://flags
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyDiagnosticText('chrome', 'chrome://flags/#unsafely-treat-insecure-origin-as-secure')}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0b0e11] border border-[#475569] font-mono text-[10px] hover:border-[#f59e0b] cursor-pointer"
+                  >
+                    {copiedKey === 'chrome' ? <Check className="w-3 h-3 text-[#22c55e]" /> : <Copy className="w-3 h-3" />}
+                    chrome://flags
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyDiagnosticText('origin', mediaDiag.origin)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0b0e11] border border-[#475569] font-mono text-[10px] text-[#7dd3fc] hover:border-[#f59e0b] cursor-pointer"
+                  >
+                    {copiedKey === 'origin' ? <Check className="w-3 h-3 text-[#22c55e]" /> : <Copy className="w-3 h-3" />}
+                    Copy {mediaDiag.origin}
+                  </button>
+                </div>
+                <div className="text-[10px] text-[#fcd34d]/80">
+                  Enable the flag, paste <span className="font-mono">{mediaDiag.origin}</span> into the text box, and click Relaunch.
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {audioError && (
           <div className="text-[11px] text-[#fca5a5] bg-[#2a1518] border border-[#7f1d1d] rounded px-3 py-2">

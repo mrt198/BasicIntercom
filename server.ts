@@ -66,6 +66,7 @@ import {
   revokeSessionToken,
   runLdapConnectionTest,
   updateLdapConfig,
+  changeOwnPassword,
   updatePanelUser,
   updateSecuritySettings,
   verifyInviteToken,
@@ -869,10 +870,11 @@ function recordSwap(action: IntercomState['swapLog'][number]['action'], summary:
 
 function broadcast(msg: ServerMessage) {
   const payload = JSON.stringify(msg);
-  for (const { ws } of clients.values()) {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(payload);
-    }
+  const authRequired = getSecuritySettings().requirePanelAuth && listPanelUsers().length > 0;
+  for (const { ws, user } of clients.values()) {
+    if (ws.readyState !== WebSocket.OPEN) continue;
+    if (authRequired && (!user || user.mustChangePassword)) continue;
+    ws.send(payload);
   }
 }
 
@@ -1338,24 +1340,53 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
   const entryRef = clients.get(peerId);
   if (msg.type === 'auth:token') {
     if (entryRef) {
+      const prevUser = entryRef.user;
       entryRef.user = msg.token ? verifySessionToken(msg.token) : null;
+      if (entryRef.user?.mustChangePassword) {
+        entryRef.ws.send(
+          JSON.stringify({
+            type: 'error',
+            message: 'Password change required before accessing the intercom.',
+          } satisfies ServerMessage)
+        );
+        return;
+      }
+      if (entryRef.user && (!prevUser || prevUser.mustChangePassword || prevUser.id !== entryRef.user.id)) {
+        entryRef.ws.send(JSON.stringify({ type: 'state:init', state, yourPeerId: peerId } satisfies ServerMessage));
+      }
     }
     return;
+  }
+  const sec = getSecuritySettings();
+  const authRequired = sec.requirePanelAuth && (listPanelUsers().length > 0 || getLdapConfig().enabled);
+  if (entryRef) {
+    if (entryRef.user?.mustChangePassword) {
+      entryRef.ws.send(
+        JSON.stringify({
+          type: 'error',
+          message: 'Password change required before continuing.',
+        } satisfies ServerMessage)
+      );
+      return;
+    }
+    if (authRequired && !entryRef.user) {
+      entryRef.ws.send(
+        JSON.stringify({
+          type: 'error',
+          message: 'Sign in required.',
+        } satisfies ServerMessage)
+      );
+      return;
+    }
   }
   if (entryRef?.isPanelOnlyPort && !PANEL_PORT_ALLOWED_WS_TYPES.has(msg.type)) {
     entryRef.ws.send(JSON.stringify({ type: 'error', message: 'Action restricted on Virtual Panel port.' } satisfies ServerMessage));
     return;
   }
   const reqPerm = requiredPermissionForWs(msg.type);
-  if (reqPerm && entryRef) {
-    const sec = getSecuritySettings();
-    if (entryRef.user) {
-      if (!entryRef.user.permissions[reqPerm]) {
-        entryRef.ws.send(JSON.stringify({ type: 'error', message: `Permission denied: "${reqPerm}" access required.` } satisfies ServerMessage));
-        return;
-      }
-    } else if (sec.requirePanelAuth && listPanelUsers().length > 0 && reqPerm !== 'panelOperate') {
-      entryRef.ws.send(JSON.stringify({ type: 'error', message: 'Sign in required for this action.' } satisfies ServerMessage));
+  if (reqPerm && entryRef && entryRef.user) {
+    if (!entryRef.user.permissions[reqPerm]) {
+      entryRef.ws.send(JSON.stringify({ type: 'error', message: `Permission denied: "${reqPerm}" access required.` } satisfies ServerMessage));
       return;
     }
   }
@@ -2027,7 +2058,7 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'microphone=(self)');
+    res.setHeader('Permissions-Policy', 'microphone=(self), display-capture=(self)');
     next();
   });
   app.use(express.json({ limit: '256kb' }));
@@ -2048,12 +2079,18 @@ async function startServer() {
 
   const requireConsoleAuth = (req: express.Request, res: express.Response): boolean => {
     const settings = getSecuritySettings();
-    if (!settings.requirePanelAuth || listPanelUsers().length === 0) return true;
+    if (!settings.requirePanelAuth || (listPanelUsers().length === 0 && !getLdapConfig().enabled)) return true;
     const token = extractBearerToken(req);
-    if (token && verifySessionToken(token)) return true;
-    if (isLocalRequest(req)) return true;
-    res.status(401).json({ error: 'Sign in with a valid session to modify settings.' });
-    return false;
+    const user = token ? verifySessionToken(token) : null;
+    if (!user) {
+      res.status(401).json({ error: 'Sign in with a valid session to continue.' });
+      return false;
+    }
+    if (user.mustChangePassword) {
+      res.status(403).json({ error: 'Password change required before continuing.' });
+      return false;
+    }
+    return true;
   };
 
   const requirePermission = (
@@ -2064,6 +2101,10 @@ async function startServer() {
     const token = extractBearerToken(req);
     const user = token ? verifySessionToken(token) : null;
     if (user) {
+      if (user.mustChangePassword) {
+        res.status(403).json({ error: 'Password change required before continuing.' });
+        return false;
+      }
       if (user.permissions[perm]) return true;
       res.status(403).json({ error: `Permission denied: "${perm}" access is required.` });
       return false;
@@ -2072,7 +2113,6 @@ async function startServer() {
     if (!settings.requirePanelAuth || (listPanelUsers().length === 0 && !getLdapConfig().enabled)) {
       return true;
     }
-    if (isLocalRequest(req)) return true;
     res.status(401).json({ error: 'Sign in required.' });
     return false;
   };
@@ -2469,6 +2509,28 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/auth/change-password', (req, res) => {
+    const token = extractBearerToken(req);
+    const user = token ? verifySessionToken(token) : null;
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to change your password.' });
+      return;
+    }
+    const body = (req.body || {}) as { currentPassword?: string; newPassword?: string };
+    const result = changeOwnPassword(
+      user.id,
+      String(body.currentPassword || ''),
+      String(body.newPassword || ''),
+      isHttpsRequest(req) || isLocalRequest(req)
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    if (token) revokeSessionToken(token);
+    res.json(result.session);
+  });
+
   // Signed QR Code & Email Invites (never embeds plaintext passwords in URLs or QR codes)
   app.get('/api/invites', (req, res) => {
     if (!requireConsoleAuth(req, res)) return;
@@ -2524,7 +2586,8 @@ async function startServer() {
     res.json(result);
   });
 
-  app.get('/api/state', (_req, res) => {
+  app.get('/api/state', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
     res.json(state);
   });
 
@@ -3888,8 +3951,11 @@ async function startServer() {
     let msgWindowStart = Date.now();
     let msgCountInWindow = 0;
 
-    const initMsg: ServerMessage = { type: 'state:init', state, yourPeerId: peerId };
-    ws.send(JSON.stringify(initMsg));
+    const authRequired = getSecuritySettings().requirePanelAuth && (listPanelUsers().length > 0 || getLdapConfig().enabled);
+    if (!authRequired) {
+      const initMsg: ServerMessage = { type: 'state:init', state, yourPeerId: peerId };
+      ws.send(JSON.stringify(initMsg));
+    }
 
     ws.on('message', (raw) => {
       const now = Date.now();
@@ -3950,13 +4016,13 @@ async function startServer() {
   panelApp.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'microphone=(self)');
+    res.setHeader('Permissions-Policy', 'microphone=(self), display-capture=(self)');
     next();
   });
   panelApp.use(express.json({ limit: '128kb' }));
 
   const panelAllowedGet = new Set(['/api/security', '/api/auth/me', '/api/state', '/api/panel-server/info']);
-  const panelAllowedPost = new Set(['/api/auth/login', '/api/auth/logout', '/api/auth/verify-invite']);
+  const panelAllowedPost = new Set(['/api/auth/login', '/api/auth/logout', '/api/auth/change-password', '/api/auth/verify-invite']);
 
   panelApp.get('/api/panel-server/info', (_req, res) => {
     res.json({
@@ -3975,7 +4041,8 @@ async function startServer() {
     });
   });
 
-  panelApp.get('/api/state', (_req, res) => {
+  panelApp.get('/api/state', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
     res.json(state);
   });
 
@@ -4015,6 +4082,28 @@ async function startServer() {
     const token = extractBearerToken(req);
     if (token) revokeSessionToken(token);
     res.json({ ok: true });
+  });
+
+  panelApp.post('/api/auth/change-password', (req, res) => {
+    const token = extractBearerToken(req);
+    const user = token ? verifySessionToken(token) : null;
+    if (!user) {
+      res.status(401).json({ error: 'Sign in required to change your password.' });
+      return;
+    }
+    const body = (req.body || {}) as { currentPassword?: string; newPassword?: string };
+    const result = changeOwnPassword(
+      user.id,
+      String(body.currentPassword || ''),
+      String(body.newPassword || ''),
+      isHttpsRequest(req) || isLocalRequest(req)
+    );
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    if (token) revokeSessionToken(token);
+    res.json(result.session);
   });
 
   panelApp.post('/api/auth/verify-invite', (req, res) => {

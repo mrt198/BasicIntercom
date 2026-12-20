@@ -102,6 +102,7 @@ export function useIntercomClient(): IntercomClient {
   const [debugLog, setDebugLog] = useState<EngineLogEntry[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const authTokenRef = useRef<string | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
   const activePanelRef = useRef(activePanelId);
   const detectedRef = useRef(detectedLocalProfile);
@@ -200,19 +201,22 @@ export function useIntercomClient(): IntercomClient {
 
       ws.onopen = () => {
         setConnected(true);
-        const det = detectedRef.current;
-        const hello: ClientMessage = {
-          type: 'peer:hello',
-          name: `Console (${activePanelRef.current.toUpperCase()})`,
-          channelId: activePanelRef.current,
-          clientType: det.profileId === 'virtual-mobile' ? 'mobile-panel' : 'desktop-panel',
-          transport: 'opus-webrtc',
-          panelProfileId: det.profileId,
-          detectedVia: det.detectedVia,
-          hardwareModel: det.hardwareModel,
-          endpointDetail: det.endpointDetail,
-        };
-        ws.send(JSON.stringify(hello));
+        if (authTokenRef.current) {
+          ws.send(JSON.stringify({ type: 'auth:token', token: authTokenRef.current } satisfies ClientMessage));
+          const det = detectedRef.current;
+          const hello: ClientMessage = {
+            type: 'peer:hello',
+            name: `Console (${activePanelRef.current.toUpperCase()})`,
+            channelId: activePanelRef.current,
+            clientType: det.profileId === 'virtual-mobile' ? 'mobile-panel' : 'desktop-panel',
+            transport: 'opus-webrtc',
+            panelProfileId: det.profileId,
+            detectedVia: det.detectedVia,
+            hardwareModel: det.hardwareModel,
+            endpointDetail: det.endpointDetail,
+          };
+          ws.send(JSON.stringify(hello));
+        }
       };
 
       ws.onmessage = async (event) => {
@@ -286,9 +290,9 @@ export function useIntercomClient(): IntercomClient {
     };
   }, [ensureRtcConnection, send]);
 
-  // Announce active panel changes or newly detected hardware to server
+  // Announce active panel changes or newly detected hardware to server (only when signed in)
   useEffect(() => {
-    if (connected) {
+    if (connected && authTokenRef.current) {
       const det = detectedLocalProfile;
       send({
         type: 'peer:hello',
@@ -350,7 +354,28 @@ export function useIntercomClient(): IntercomClient {
   }, []);
 
   const sendAuthToken = useCallback((token: string | null) => {
+    authTokenRef.current = token;
     send({ type: 'auth:token', token });
+    if (token) {
+      const det = detectedRef.current;
+      send({
+        type: 'peer:hello',
+        name: `Console (${activePanelRef.current.toUpperCase()})`,
+        channelId: activePanelRef.current,
+        clientType: det.profileId === 'virtual-mobile' ? 'mobile-panel' : 'desktop-panel',
+        transport: 'opus-webrtc',
+        panelProfileId: det.profileId,
+        detectedVia: det.detectedVia,
+        hardwareModel: det.hardwareModel,
+        endpointDetail: det.endpointDetail,
+      } satisfies ClientMessage);
+    } else {
+      setState(null);
+      setEngineHealth(null);
+      setOverloadLog([]);
+      setDebugLog([]);
+      setLastError(null);
+    }
   }, [send]);
 
   return {

@@ -2,6 +2,36 @@ import { dbToLinear, type SourceDspConfig, type SystemAudioInputMode } from '../
 
 type SinkAudioContext = AudioContext & { setSinkId?: (sinkId: string) => Promise<void> };
 type SinkAudioElement = HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
+type LegacyGetUserMedia = (
+  constraints: MediaStreamConstraints,
+  success: (stream: MediaStream) => void,
+  error: (err: unknown) => void
+) => void;
+
+export interface MediaDevicesDiagnostics {
+  available: boolean;
+  isSecureContext: boolean;
+  protocol: string;
+  origin: string;
+  host: string;
+  hasMediaDevices: boolean;
+  hasGetUserMedia: boolean;
+  hasLegacyGetUserMedia: boolean;
+  hasDisplayMedia: boolean;
+  hasEnumerateDevices: boolean;
+  isEmbedded: boolean;
+  reason: string | null;
+}
+
+function getLegacyGetUserMedia(): LegacyGetUserMedia | null {
+  if (typeof navigator === 'undefined') return null;
+  const nav = navigator as Navigator & {
+    getUserMedia?: LegacyGetUserMedia;
+    webkitGetUserMedia?: LegacyGetUserMedia;
+    mozGetUserMedia?: LegacyGetUserMedia;
+  };
+  return nav.getUserMedia || nav.webkitGetUserMedia || nav.mozGetUserMedia || null;
+}
 
 /**
  * Web Audio engine supporting USB headsets/microphones, system audio loopback devices
@@ -52,6 +82,67 @@ class LocalAudioEngine {
 
   public supportsSystemCapture(): boolean {
     return typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  }
+
+  public getMediaDevicesDiagnostics(): MediaDevicesDiagnostics {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+      return {
+        available: false,
+        isSecureContext: false,
+        protocol: '',
+        origin: '',
+        host: '',
+        hasMediaDevices: false,
+        hasGetUserMedia: false,
+        hasLegacyGetUserMedia: false,
+        hasDisplayMedia: false,
+        hasEnumerateDevices: false,
+        isEmbedded: false,
+        reason: 'Browser audio APIs are unavailable outside a browser environment.',
+      };
+    }
+    const isSecureContext = Boolean(window.isSecureContext);
+    const protocol = window.location.protocol;
+    const origin = window.location.origin;
+    const host = window.location.host;
+    const hasMediaDevices = Boolean(navigator.mediaDevices);
+    const hasGetUserMedia = typeof navigator.mediaDevices?.getUserMedia === 'function';
+    const hasLegacyGetUserMedia = typeof getLegacyGetUserMedia() === 'function';
+    const hasDisplayMedia = typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+    const hasEnumerateDevices = typeof navigator.mediaDevices?.enumerateDevices === 'function';
+    let isEmbedded = false;
+    try {
+      isEmbedded = window.self !== window.top;
+    } catch {
+      isEmbedded = true;
+    }
+
+    const available = hasGetUserMedia || hasLegacyGetUserMedia;
+    let reason: string | null = null;
+    if (!available) {
+      if (!isSecureContext && protocol === 'http:') {
+        reason = `Windows Edge and Chrome disable microphone access on plain HTTP addresses (${origin}). Open this panel via HTTPS, http://localhost:${window.location.port || '3080'}, or add this origin to the browser's insecure-origin allowlist flag below.`;
+      } else if (isEmbedded) {
+        reason = 'This panel is embedded in an iframe without microphone permission. Open the Virtual Panel in its own browser tab.';
+      } else {
+        reason = 'This browser or enterprise policy is blocking the Media Devices API (navigator.mediaDevices). Check site permissions or update your browser.';
+      }
+    }
+
+    return {
+      available,
+      isSecureContext,
+      protocol,
+      origin,
+      host,
+      hasMediaDevices,
+      hasGetUserMedia,
+      hasLegacyGetUserMedia,
+      hasDisplayMedia,
+      hasEnumerateDevices,
+      isEmbedded,
+      reason,
+    };
   }
 
   public getOutputDeviceId(): string {
@@ -160,8 +251,12 @@ class LocalAudioEngine {
     dsp?: SourceDspConfig,
     inputMode: SystemAudioInputMode = 'headset'
   ): Promise<{ stream: MediaStream | null; error?: string; label?: string }> {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices) {
-      return { stream: null, error: 'Media devices API unavailable in this browser.' };
+    const diag = this.getMediaDevicesDiagnostics();
+    if (!diag.available) {
+      return {
+        stream: null,
+        error: diag.reason || 'Media Devices API unavailable in this browser.',
+      };
     }
     this.stopMic();
     this.currentInputMode = inputMode;
@@ -169,7 +264,12 @@ class LocalAudioEngine {
     try {
       if (inputMode === 'system-capture') {
         if (!this.supportsSystemCapture()) {
-          return { stream: null, error: 'OS system audio capture is not supported in this browser.' };
+          return {
+            stream: null,
+            error: !diag.isSecureContext && diag.protocol === 'http:'
+              ? `OS system audio capture requires HTTPS or localhost (${diag.origin} is plain HTTP).`
+              : 'OS system audio capture is not supported in this browser.',
+          };
         }
         const displayStream = await navigator.mediaDevices.getDisplayMedia({
           audio: {
@@ -208,7 +308,18 @@ class LocalAudioEngine {
         },
         video: false,
       };
-      const raw = await navigator.mediaDevices.getUserMedia(constraints);
+      let raw: MediaStream;
+      if (typeof navigator.mediaDevices?.getUserMedia === 'function') {
+        raw = await navigator.mediaDevices.getUserMedia(constraints);
+      } else {
+        const legacy = getLegacyGetUserMedia();
+        if (!legacy) {
+          return { stream: null, error: diag.reason || 'Media Devices API unavailable in this browser.' };
+        }
+        raw = await new Promise<MediaStream>((resolve, reject) => {
+          legacy.call(navigator, constraints, resolve, reject);
+        });
+      }
       const track = raw.getAudioTracks()[0];
       this.currentInputLabel = track?.label || (isSystemDevice ? 'System Audio Input' : 'Default Mic / Headset');
       const processed = this.wireProcessedStream(raw, dsp);
