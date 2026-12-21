@@ -948,7 +948,7 @@ function broadcast(msg: ServerMessage) {
 const MAX_CHANNELS = 128;
 const MAX_KEYS_PER_LAYOUT = 64;
 const MAX_WS_PAYLOAD_BYTES = 128 * 1024;
-const MAX_WS_MSGS_PER_SEC = 120;
+const MAX_WS_MSGS_PER_SEC = 250;
 const RESTART_COOLDOWN_MS = 5000;
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;
@@ -1556,6 +1556,7 @@ const PANEL_PORT_ALLOWED_WS_TYPES = new Set<ClientMessage['type']>([
   'peer:hello',
   'auth:token',
   'crosspoint:talk',
+  'crosspoint:set',
   'panel:setKey',
   'panel:setLayout',
   'panel:resetLayout',
@@ -1665,11 +1666,23 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       }
     }
   }
+  const isSelfPanelGainAdjust =
+    msg.type === 'crosspoint:set' &&
+    msg.mode === undefined &&
+    msg.dimDb === undefined &&
+    msg.ifbPriority === undefined &&
+    Boolean(entryRef?.peer?.channelId) &&
+    (msg.sourceId === entryRef?.peer?.channelId || msg.destId === entryRef?.peer?.channelId);
+
   if (entryRef?.isPanelOnlyPort && !PANEL_PORT_ALLOWED_WS_TYPES.has(msg.type)) {
     entryRef.ws.send(JSON.stringify({ type: 'error', message: 'Action restricted on Virtual Panel port.' } satisfies ServerMessage));
     return;
   }
-  const reqPerm = requiredPermissionForWs(msg.type);
+  if (entryRef?.isPanelOnlyPort && msg.type === 'crosspoint:set' && !isSelfPanelGainAdjust) {
+    entryRef.ws.send(JSON.stringify({ type: 'error', message: 'Only your own panel level/mute can be adjusted on the Virtual Panel port.' } satisfies ServerMessage));
+    return;
+  }
+  const reqPerm = isSelfPanelGainAdjust ? 'panelOperate' : requiredPermissionForWs(msg.type);
   if (reqPerm && entryRef && entryRef.user) {
     if (!entryRef.user.permissions[reqPerm]) {
       entryRef.ws.send(JSON.stringify({ type: 'error', message: `Permission denied: "${reqPerm}" access required.` } satisfies ServerMessage));

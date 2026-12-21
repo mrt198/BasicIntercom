@@ -576,7 +576,7 @@ class LocalAudioEngine {
     if (!this.ctx || !this.limiterNode || !this.pcmBridgeCb) return;
     if (this.pcmBridgeProc) return;
     const targetRate = 16000;
-    const proc = this.ctx.createScriptProcessor(2048, 1, 1);
+    const proc = this.ctx.createScriptProcessor(512, 1, 1);
     const silent = this.ctx.createGain();
     silent.gain.value = 0;
     const srcRate = this.ctx.sampleRate;
@@ -586,13 +586,21 @@ class LocalAudioEngine {
       const cb = this.pcmBridgeCb;
       if (!cb) return;
       const input = ev.inputBuffer.getChannelData(0);
+      let sumSq = 0;
       const outSamples: number[] = [];
       for (let i = 0; i < input.length; i++) {
+        const s = input[i];
+        sumSq += s * s;
         phase += targetRate;
         if (phase >= srcRate) {
           phase -= srcRate;
-          outSamples.push(Math.max(-1, Math.min(1, input[i])));
+          outSamples.push(Math.max(-1, Math.min(1, s)));
         }
+      }
+      if (input.length > 0) {
+        const rms = Math.sqrt(sumSq / input.length);
+        this.micLevel = Math.min(1, rms * 3.5);
+        this.micRmsDb = rms > 0.0005 ? Math.max(-60, Math.min(0, 20 * Math.log10(rms))) : -60;
       }
       if (outSamples.length === 0) return;
       const bytes = new Uint8Array(outSamples.length * 2);
@@ -647,9 +655,9 @@ class LocalAudioEngine {
     src.buffer = buf;
     src.connect(ctx.destination);
     const now = ctx.currentTime;
-    let startAt = this.pcmNextPlayAt.get(sourceId) ?? now + 0.025;
-    if (startAt < now || startAt > now + 0.35) {
-      startAt = now + 0.025;
+    let startAt = this.pcmNextPlayAt.get(sourceId) ?? now + 0.015;
+    if (startAt < now || startAt > now + 0.12) {
+      startAt = now + 0.015;
     }
     src.start(startAt);
     this.pcmNextPlayAt.set(sourceId, startAt + buf.duration);

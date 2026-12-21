@@ -751,7 +751,8 @@ class Aes67Transceiver:
         self.out_stream = None
         self.tx_sock: Optional[socket.socket] = None
         self.rx_sock: Optional[socket.socket] = None
-        self.rx_queue: deque = deque(maxlen=64)
+        self.rx_queue: deque = deque()
+        self.rx_buffered_frames = 0
         self.rx_lock = threading.Lock()
         self.ssrc = random.randint(1, 0xFFFFFFFF)
         self.seq = 0
@@ -838,29 +839,40 @@ class Aes67Transceiver:
         return None
 
     def _open_stream_with_fallback(self, is_input: bool, dev_idx: Optional[int], sr: int, ch: int, callback):
-        """Try opening at requested 48kHz/ch with adaptive buffer, then fallback to 2ch / native device rate."""
+        """Try opening at low ALSA latency (~40ms) first, then gracefully relax blocksize/latency/rate/channels."""
         devs = sd.query_devices()
         native_sr = int(round(devs[dev_idx]["default_samplerate"])) if (dev_idx is not None and dev_idx < len(devs)) else sr
         candidates = []
         for try_sr in dict.fromkeys([sr, native_sr, 48000, 44100, 16000]):
             for try_ch in dict.fromkeys([ch, 2 if ch == 1 else 1]):
                 candidates.append((try_sr, try_ch))
+        # Prefer low latency so Raspberry Pi ALSA does not default to 250-500ms output buffering
+        buffer_profiles = [
+            (256, 0.04),
+            (512, 0.06),
+            (0, "low"),
+            (0, None),
+        ]
         last_exc = None
         cls = sd.InputStream if is_input else sd.OutputStream
-        for try_sr, try_ch in candidates:
-            try:
-                stream = cls(
-                    samplerate=try_sr,
-                    blocksize=0,  # adaptive PortAudio buffer prevents Pi 2 USB-Ethernet XRUNs
-                    device=dev_idx,
-                    channels=try_ch,
-                    dtype="float32",
-                    callback=callback,
-                )
-                stream.start()
-                return stream, try_sr, try_ch
-            except Exception as exc:
-                last_exc = exc
+        for blocksize, lat in buffer_profiles:
+            for try_sr, try_ch in candidates:
+                try:
+                    kwargs = dict(
+                        samplerate=try_sr,
+                        blocksize=blocksize,
+                        device=dev_idx,
+                        channels=try_ch,
+                        dtype="float32",
+                        callback=callback,
+                    )
+                    if lat is not None:
+                        kwargs["latency"] = lat
+                    stream = cls(**kwargs)
+                    stream.start()
+                    return stream, try_sr, try_ch
+                except Exception as exc:
+                    last_exc = exc
         raise last_exc if last_exc else RuntimeError("Could not open audio stream")
 
     def stop(self):
@@ -885,6 +897,9 @@ class Aes67Transceiver:
         for th in self.threads:
             th.join(timeout=1.0)
         self.threads.clear()
+        with self.rx_lock:
+            self.rx_queue.clear()
+            self.rx_buffered_frames = 0
 
     def apply_config(self, cfg: Optional[dict]):
         if not cfg:
@@ -983,6 +998,10 @@ class Aes67Transceiver:
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+        except OSError:
+            pass
         sock.bind(("", rx_port))
         mcast_if = NET_IFACE_IP if NET_IFACE_IP != "0.0.0.0" else _detect_local_ipv4()
         try:
@@ -1024,10 +1043,24 @@ class Aes67Transceiver:
                 self.rx_dbfs = max(db, self.rx_dbfs * 0.72 + db * 0.28)
                 if len(arr) % ch == 0:
                     block = arr.reshape(-1, ch)
-                    if state_box["sr"] != sr:
-                        block = self._resample_linear(block, sr, state_box["sr"])
+                    eff_sr = state_box["sr"]
+                    if eff_sr != sr:
+                        block = self._resample_linear(block, sr, eff_sr)
+                    max_frames = int(eff_sr * 0.065)   # hard ceiling: 65 ms
+                    trim_frames = int(eff_sr * 0.035)  # trim down to 35 ms if bursting/drifting
                     with self.rx_lock:
                         self.rx_queue.append(block)
+                        self.rx_buffered_frames += block.shape[0]
+                        while self.rx_buffered_frames > max_frames and self.rx_queue:
+                            excess = self.rx_buffered_frames - trim_frames
+                            head = self.rx_queue[0]
+                            if head.shape[0] <= excess:
+                                self.rx_queue.popleft()
+                                self.rx_buffered_frames -= head.shape[0]
+                            else:
+                                self.rx_queue[0] = head[excess:]
+                                self.rx_buffered_frames -= excess
+                                break
 
         def on_playback(outdata, frames, _time_info, _status):
             outdata.fill(0.0)
@@ -1045,6 +1078,7 @@ class Aes67Transceiver:
                         self.rx_queue.popleft()
                     else:
                         self.rx_queue[0] = chunk[take:]
+                    self.rx_buffered_frames -= take
                     written += take
 
         th = threading.Thread(target=rx_reader, daemon=True)
@@ -1056,7 +1090,8 @@ class Aes67Transceiver:
             state_box["sr"] = open_sr
             state_box["ch"] = open_ch
             dname = sd.query_devices()[out_dev]["name"] if out_dev is not None else "default"
-            print(f"[aes67-rx] listening {rx_ip}:{rx_port} -> dev={out_dev} ({dname}, {open_sr}Hz/{open_ch}ch)")
+            lat_ms = int(round(float(getattr(self.out_stream, "latency", 0.0)) * 1000.0))
+            print(f"[aes67-rx] listening {rx_ip}:{rx_port} -> dev={out_dev} ({dname}, {open_sr}Hz/{open_ch}ch, out_lat={lat_ms}ms)")
         except Exception as exc:
             print(f"[aes67-rx] could not open output device hint='{cfg.get('outputDevice')}' dev={out_dev} ({exc})", file=sys.stderr)
 
@@ -1069,6 +1104,7 @@ class KorsakStreamDeck:
         self.state = {"channels": [], "crosspoints": {}, "replyHistory": {}, "panelLayouts": {}}
         self.level_mode = False
         self.selected_target: Optional[str] = None
+        self.held_channel_targets: List[str] = []
         self.latched: Set[str] = set()
         self.press_started: Dict[str, float] = {}
         self.pending_tap_tasks: Dict[str, asyncio.Task] = {}
@@ -1162,9 +1198,19 @@ class KorsakStreamDeck:
             elif action in ("level-up", "level-down"):
                 is_up = action == "level-up"
                 lbl = (cfg.get("customLabel") if cfg else None) or ("LVL +" if is_up else "LVL -")
+                active_tid = self._active_level_target(slot_map)
+                if active_tid:
+                    src_id, dest_id = (active_tid, self.channel_id) if self.level_mode else (self.channel_id, active_tid)
+                    cur_db = float(xps.get(f"{src_id}::{dest_id}", {}).get("gainDb", 0.0))
+                    t_lbl = ch_map.get(active_tid, {}).get("label", active_tid.upper())[:4]
+                    sub = f"{t_lbl} {cur_db:+.1f}"
+                    meter = max(0.0, min(1.0, (cur_db + 60.0) / 72.0))
+                else:
+                    sub = "+1.5 dB" if is_up else "-1.5 dB"
+                    meter = 1.0 if is_up else 0.35
                 self.deck.set_key_image(
                     slot,
-                    self.render_key(lbl, "+1.5 dB" if is_up else "-1.5 dB", "#422006", "#eab308", 1.0 if is_up else 0.35, "#eab308"),
+                    self.render_key(lbl, sub, "#422006", "#eab308", meter, "#eab308"),
                 )
             elif action == "reply":
                 label = reply["lastCallerLabel"] if reply else "NONE"
@@ -1181,20 +1227,29 @@ class KorsakStreamDeck:
                     self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#0b0e11", 0.0))
                     continue
                 tid = target["id"]
-                xp = xps.get(f"{self.channel_id}::{tid}", {})
+                xp_key = f"{tid}::{self.channel_id}" if self.level_mode else f"{self.channel_id}::{tid}"
+                xp = xps.get(xp_key, {})
+                tx_xp = xps.get(f"{self.channel_id}::{tid}", {})
                 gain_db = float(xp.get("gainDb", 0.0))
-                tx_active = bool(xp.get("active", False))
+                tx_active = bool(tx_xp.get("active", False))
                 rx_active, rx_caller = self.incoming_tally(tid)
-                meter = 0.0 if xp.get("muted") else (max(0.75, (gain_db + 60.0) / 72.0) if (tx_active or rx_active) else (gain_db + 60.0) / 72.0)
-                if tx_active:
+                is_held = tid in self.held_channel_targets
+                is_selected = self.selected_target == tid
+                meter = 0.0 if xp.get("muted") else (max(0.75, (gain_db + 60.0) / 72.0) if ((tx_active or rx_active) and not self.level_mode) else (gain_db + 60.0) / 72.0)
+                if self.level_mode:
+                    bg = "#854d0e" if (is_held or is_selected) else "#422006"
+                    border = "#fef08a" if is_held else ("#f59e0b" if is_selected else "#eab308")
+                    mcol = "#fef08a" if is_held else "#eab308"
+                    sub = f"L {gain_db:+.1f}dB"
+                elif tx_active:
                     bg, border, mcol = "#991b1b", ("#22c55e" if rx_active else "#ef4444"), "#ef4444"
+                    sub = f"RX {rx_caller}" if rx_active else "TALK"
                 elif rx_active:
                     bg, border, mcol = "#064e3b", "#22c55e", "#22c55e"
-                elif self.level_mode:
-                    bg, border, mcol = "#422006", "#eab308", "#eab308"
+                    sub = f"RX {rx_caller}"
                 else:
-                    bg, border, mcol = "#131920", ("#f59e0b" if self.selected_target == tid else "#2b333e"), "#22c55e"
-                sub = f"{gain_db:+.1f} dB" if self.level_mode else (f"RX {rx_caller}" if rx_active else ("TALK" if tx_active else cfg.get("mode", "both").upper()[:6]))
+                    bg, border, mcol = "#131920", ("#f59e0b" if is_selected else "#2b333e"), "#22c55e"
+                    sub = cfg.get("mode", "both").upper()[:6]
                 lbl = cfg.get("customLabel") or target["label"]
                 self.deck.set_key_image(slot, self.render_key(lbl, sub, bg, border, meter, mcol, rx_active))
             else:
@@ -1254,6 +1309,17 @@ class KorsakStreamDeck:
             self._commit_single_tap_latch(tid, was_latched), loop
         )
 
+    def _active_level_target(self, slot_map: Optional[Dict[int, dict]] = None) -> Optional[str]:
+        if self.held_channel_targets:
+            return self.held_channel_targets[-1]
+        if self.selected_target:
+            return self.selected_target
+        smap = slot_map if slot_map is not None else self._slot_map()
+        first_ch = next((c for c in smap.values() if c.get("targetId")), None)
+        if first_ch:
+            return first_ch["targetId"]
+        return None
+
     def on_key_change(self, loop, _deck, key: int, pressed: bool):
         slot_map = self._slot_map()
         cfg = slot_map.get(key)
@@ -1266,11 +1332,10 @@ class KorsakStreamDeck:
             return
         if action in ("level-up", "level-down"):
             if pressed:
-                if not self.selected_target:
-                    first_ch = next((c for c in slot_map.values() if c.get("targetId")), None)
-                    if first_ch:
-                        self.selected_target = first_ch["targetId"]
-                self.adjust_selected_gain(loop, 1.5 if action == "level-up" else -1.5)
+                tid = self._active_level_target(slot_map)
+                if tid:
+                    self.selected_target = tid
+                    self.adjust_selected_gain(loop, 1.5 if action == "level-up" else -1.5, target_id=tid)
             return
         if action == "reply":
             reply = self.state.get("replyHistory", {}).get(self.channel_id)
@@ -1284,9 +1349,13 @@ class KorsakStreamDeck:
         target_id = cfg["targetId"]
         if pressed:
             self.selected_target = target_id
+            if target_id not in self.held_channel_targets:
+                self.held_channel_targets.append(target_id)
+        else:
+            if target_id in self.held_channel_targets:
+                self.held_channel_targets.remove(target_id)
         if self.level_mode:
-            if pressed:
-                self.refresh_keys()
+            self.refresh_keys()
             return
         if cfg.get("mode") == "smart":
             self._handle_smart_key(loop, cfg, pressed)
@@ -1303,13 +1372,22 @@ class KorsakStreamDeck:
             self.send({"type": "crosspoint:talk", "sourceId": self.channel_id, "destId": target_id, "active": pressed}), loop
         )
 
-    def adjust_selected_gain(self, loop, delta_db: float):
-        if not self.selected_target:
+    def adjust_selected_gain(self, loop, delta_db: float, target_id: Optional[str] = None):
+        tid = target_id or self._active_level_target()
+        if not tid:
             return
-        xp = self.state.get("crosspoints", {}).get(f"{self.channel_id}::{self.selected_target}", {})
-        new_db = max(-60.0, min(12.0, float(xp.get("gainDb", 0.0)) + delta_db))
+        # In Level Mode, trim the incoming LISTEN crosspoint (target -> this panel).
+        # Outside Level Mode, trim the selected key's outgoing crosspoint (this panel -> target).
+        src_id, dest_id = (tid, self.channel_id) if self.level_mode else (self.channel_id, tid)
+        key = f"{src_id}::{dest_id}"
+        xps = self.state.setdefault("crosspoints", {})
+        xp = xps.get(key, {})
+        new_db = round(max(-60.0, min(12.0, float(xp.get("gainDb", 0.0)) + delta_db)), 1)
+        xps[key] = {**xp, "sourceId": src_id, "destId": dest_id, "gainDb": new_db}
+        print(f"[level] {'LISTEN' if self.level_mode else 'TALK'} {src_id} -> {dest_id}: {new_db:+.1f} dB")
+        self.refresh_keys()
         asyncio.run_coroutine_threadsafe(
-            self.send({"type": "crosspoint:set", "sourceId": self.channel_id, "destId": self.selected_target, "gainDb": round(new_db, 1)}), loop
+            self.send({"type": "crosspoint:set", "sourceId": src_id, "destId": dest_id, "gainDb": new_db}), loop
         )
 
     async def _send_hello(self, devices: List[dict]):

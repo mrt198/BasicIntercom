@@ -191,7 +191,7 @@ export function useIntercomClient(): IntercomClient {
   const rtcPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const remoteAnalysersRef = useRef<
-    Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; data: Uint8Array<ArrayBuffer> }>
+    Map<string, { analyser: AnalyserNode; source: MediaStreamAudioSourceNode; silentGain: GainNode; data: Uint8Array<ArrayBuffer> }>
   >(new Map());
   const remotePeerChannelsRef = useRef<Map<string, string>>(new Map());
   const pendingIceCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
@@ -380,9 +380,24 @@ export function useIntercomClient(): IntercomClient {
     };
   }, [activePanelId, micActive, send, state]);
 
+  // Broadcast local browser mic RMS dBFS so remote console Meterbridge views show live levels
+  useEffect(() => {
+    if (!micActive) return;
+    const timer = window.setInterval(() => {
+      if (!micActiveRef.current) return;
+      send({
+        type: 'audio:level',
+        channelId: activePanelRef.current,
+        inputDbfs: Number(audioEngine.getMicRmsDb().toFixed(1)),
+      });
+    }, 105);
+    return () => window.clearInterval(timer);
+  }, [micActive, send]);
+
   // Retry any autoplay-blocked unmuted remote audio elements on first/subsequent user interaction
   useEffect(() => {
     const unlockPlayback = () => {
+      audioEngine.ensureContext();
       applyCrosspointAudioGating();
     };
     window.addEventListener('pointerdown', unlockPlayback, { passive: true });
@@ -418,6 +433,7 @@ export function useIntercomClient(): IntercomClient {
       try {
         analyserEntry.source.disconnect();
         analyserEntry.analyser.disconnect();
+        analyserEntry.silentGain.disconnect();
       } catch {
         // ignore cleanup error
       }
@@ -561,11 +577,17 @@ export function useIntercomClient(): IntercomClient {
             try {
               const source = ctx.createMediaStreamSource(stream);
               const analyser = ctx.createAnalyser();
+              const silentGain = ctx.createGain();
+              silentGain.gain.value = 0;
               analyser.fftSize = 256;
+              // Zero-gain downstream sink forces Chrome/Edge to pull WebRTC audio frames into the AnalyserNode
               source.connect(analyser);
+              analyser.connect(silentGain);
+              silentGain.connect(ctx.destination);
               remoteAnalysersRef.current.set(remotePeerId, {
                 analyser,
                 source,
+                silentGain,
                 data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)),
               });
             } catch {
