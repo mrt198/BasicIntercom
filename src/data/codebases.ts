@@ -411,10 +411,13 @@ import math
 import os
 import random
 import socket
+import ssl
 import struct
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import re
 import subprocess
@@ -447,8 +450,45 @@ AUDIO_PRESET = os.environ.get("KORSAK_AUDIO_PRESET", "usb-headset")
 AUDIO_INPUT = os.environ.get("KORSAK_AUDIO_IN", "")
 AUDIO_OUTPUT = os.environ.get("KORSAK_AUDIO_OUT", "")
 NET_IFACE_IP = os.environ.get("KORSAK_BIND_IP", "0.0.0.0")
+KORSAK_USERNAME = os.environ.get("KORSAK_USERNAME", "").strip()
+KORSAK_PASSWORD = os.environ.get("KORSAK_PASSWORD", "")
+KORSAK_PANEL_PORT = int(os.environ.get("KORSAK_PANEL_PORT", "3080") or "3080")
 HOLD_MOMENTARY_SEC = 1.0
 DOUBLE_TAP_WINDOW_SEC = 0.28
+
+
+def _login_for_token(http_base: Optional[str]) -> Optional[str]:
+    direct = os.environ.get("KORSAK_TOKEN", "").strip()
+    if direct:
+        return direct
+    if not KORSAK_USERNAME or not KORSAK_PASSWORD or not http_base:
+        return None
+    body = json.dumps({"username": KORSAK_USERNAME, "password": KORSAK_PASSWORD}).encode("utf-8")
+    parsed = urllib.parse.urlparse(http_base)
+    host = parsed.hostname or ""
+    urls = [f"{http_base.rstrip('/')}/api/auth/login"]
+    if host:
+        urls.append(f"https://{host}:{KORSAK_PANEL_PORT}/api/auth/login")
+    unverified = ssl._create_unverified_context()
+    for url in urls:
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            ctx = unverified if url.startswith("https://") else None
+            with urllib.request.urlopen(req, timeout=5, context=ctx) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                token = data.get("token")
+                if data.get("user", {}).get("mustChangePassword"):
+                    print(f"[auth] user '{KORSAK_USERNAME}' must change its default password in the web UI first.", file=sys.stderr)
+                if token:
+                    print(f"[auth] signed in as '{KORSAK_USERNAME}' via {url}")
+                    return str(token)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 403 and url.startswith("http://"):
+                continue  # server enforces HTTPS for external login; try panel HTTPS port next
+            print(f"[auth] login failed via {url}: HTTP {exc.code}", file=sys.stderr)
+        except Exception as exc:
+            print(f"[auth] login error via {url}: {exc}", file=sys.stderr)
+    return None
 
 
 def _load_initial_channel_id() -> str:
@@ -1353,7 +1393,7 @@ class KorsakStreamDeck:
                 print(f"[ws] connecting to {ws_url} as hardwarePanelId='{DEVICE_PANEL_ID}' port='{self.channel_id}'")
                 async with websockets.connect(ws_url) as ws:
                     self.ws = ws
-                    token = os.environ.get("KORSAK_TOKEN", "")
+                    token = _login_for_token(http_base)
                     if token:
                         await self.send({"type": "auth:token", "token": token})
                     await self._send_hello(devices)
@@ -1381,7 +1421,10 @@ class KorsakStreamDeck:
                                 transceiver.apply_config(my_ch["hardwareAudio"])
                             self.refresh_keys()
                         elif mtype == "error":
-                            print(f"[ws] server error: {msg.get('message')}", file=sys.stderr)
+                            err_msg = str(msg.get("message", ""))
+                            print(f"[ws] server error: {err_msg}", file=sys.stderr)
+                            if "Sign in" in err_msg or "not authorized" in err_msg:
+                                self.render_status_screen("AUTH REQ", "ASSIGN UI", "#eab308")
             except Exception as exc:
                 msg_str = str(exc)
                 print(f"[ws] reconnecting after error: {msg_str}", file=sys.stderr)
@@ -1447,7 +1490,12 @@ Environment="KORSAK_PANEL_PROFILE=streamdeck-mk2"
 Environment="KORSAK_AUDIO_PRESET=usb-headset"
 Environment="KORSAK_AUDIO_IN=plughw:CARD=Seri,DEV=0"
 Environment="KORSAK_AUDIO_OUT=plughw:CARD=Seri,DEV=0"
-# If Panel Auth is enabled on the server, supply a session Bearer token:
+# Authorization (choose ONE):
+# 1) Recommended: leave blank and click "Assign" in Panel Config -> mDNS Discovery on the server (no password on Pi).
+# 2) Optional: supply a Korsak username/password or pre-issued Bearer token:
+# Environment="KORSAK_USERNAME="
+# Environment="KORSAK_PASSWORD="
+# Environment="KORSAK_PANEL_PORT=3080"
 # Environment="KORSAK_TOKEN="
 ExecStart=/opt/korsak/.venv/bin/python /opt/korsak/korsak_streamdeck.py
 Restart=always

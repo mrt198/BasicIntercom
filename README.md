@@ -213,6 +213,7 @@ AES67 transmits continuous uncompressed UDP RTP packets every `1 ms` (48 samples
    - `KORSAK_AUDIO_IN=plughw:CARD=Seri,DEV=0` and `KORSAK_AUDIO_OUT=plughw:CARD=Seri,DEV=0`
    - `KORSAK_PANEL_PROFILE=streamdeck-mk2` (or `streamdeck-xl`, `streamdeck-studio`)
    - Uncomment `KORSAK_WS_URL=ws://<server-ip>:3000/ws` and `KORSAK_HTTP_URL=http://<server-ip>:3000` only if mDNS cannot cross subnets (use **`ws://`**, not `wss://`, for port `3000`).
+   - **No password is needed on the Pi** once you click **Assign** (or **Create Port**) for that panel in **Panel Config → mDNS / DNS-SD Discovery** — the server grants talk/listen-only access live. Optionally, set `KORSAK_USERNAME` and `KORSAK_PASSWORD` (auto-logs in over HTTPS port `3080` if required) or `KORSAK_TOKEN`.
 3. Reload systemd, enable auto-start on boot, and start the service:
    ```bash
    sudo systemctl daemon-reload

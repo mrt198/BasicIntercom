@@ -556,6 +556,7 @@ interface ClientEntry {
   peer: ConnectedPeer | null;
   user: PanelUserSummary | null;
   isPanelOnlyPort: boolean;
+  pendingHardwarePanelId?: string;
 }
 const clients = new Map<string, ClientEntry>();
 let panelServerActive = false;
@@ -995,6 +996,33 @@ let mdnsConfig: MdnsDiscoveryConfig = {
 };
 // Maps discovered hardware panel ID (mDNS / hostname ID) -> assigned Panel Port channel ID
 const hardwarePanelBindings = new Map<string, string>();
+// Hardware panel IDs explicitly authorized by an authenticated operator via Assign / Create Port
+const trustedHardwarePanels = new Set<string>();
+
+function createHardwarePanelSession(hardwarePanelId: string, boundChannelId?: string): PanelUserSummary {
+  return {
+    id: `hw:${hardwarePanelId}`,
+    username: hardwarePanelId,
+    displayName: `Hardware Panel ${hardwarePanelId}`,
+    allowedPanelIds: boundChannelId ? [boundChannelId] : [],
+    role: 'user',
+    source: 'local',
+    createdAt: Date.now(),
+    permissions: {
+      panelOperate: true,
+      panelLayouts: false,
+      panelTypes: false,
+      dsp: false,
+      ifb: false,
+      channels: false,
+      routing: false,
+      aes67: false,
+      configs: false,
+      systemOptions: false,
+      accessControl: false,
+    },
+  };
+}
 let lastRestartAt = 0;
 let telemetryTimer: NodeJS.Timeout | null = null;
 
@@ -1605,13 +1633,36 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       return;
     }
     if (authRequired && !entryRef.user) {
-      entryRef.ws.send(
-        JSON.stringify({
-          type: 'error',
-          message: 'Sign in required.',
-        } satisfies ServerMessage)
-      );
-      return;
+      if (
+        msg.type === 'peer:hello' &&
+        (msg.clientType === 'streamdeck' || msg.clientType === 'aes67-bridge') &&
+        msg.hardwarePanelId
+      ) {
+        const hwId = sanitizeMdnsId(msg.hardwarePanelId);
+        if (hwId) {
+          entryRef.pendingHardwarePanelId = hwId;
+          if (trustedHardwarePanels.has(hwId)) {
+            entryRef.user = createHardwarePanelSession(hwId, hardwarePanelBindings.get(hwId));
+          } else {
+            entryRef.ws.send(
+              JSON.stringify({
+                type: 'error',
+                message: `Hardware panel '${hwId}' not authorized yet. Click Assign in Panel Config -> mDNS Discovery, or set KORSAK_USERNAME/KORSAK_PASSWORD on the SBC.`,
+              } satisfies ServerMessage)
+            );
+            return;
+          }
+        }
+      }
+      if (!entryRef.user) {
+        entryRef.ws.send(
+          JSON.stringify({
+            type: 'error',
+            message: 'Sign in required.',
+          } satisfies ServerMessage)
+        );
+        return;
+      }
     }
   }
   if (entryRef?.isPanelOnlyPort && !PANEL_PORT_ALLOWED_WS_TYPES.has(msg.type)) {
@@ -3578,6 +3629,9 @@ async function startServer() {
       res.status(400).json({ error: 'Could not add panel (limit reached or invalid ID).' });
       return;
     }
+    trustedHardwarePanels.add(rawId);
+    hardwarePanelBindings.set(rawId, ch.id);
+    mdnsService.markPanelLinked(rawId, ch.id, false);
     res.json({ channel: ch, status: mdnsService.getStatus() });
   });
 
@@ -3595,6 +3649,7 @@ async function startServer() {
       res.status(404).json({ error: 'Target panel port not found.' });
       return;
     }
+    trustedHardwarePanels.add(rawId);
     hardwarePanelBindings.set(rawId, targetCh.id);
     mdnsService.markPanelLinked(rawId, targetCh.id, false);
     const discovered = mdnsService.getDiscoveredPanels().find((p) => p.id === rawId);
@@ -3602,13 +3657,34 @@ async function startServer() {
       state.panelAssignedProfile[targetCh.id] = discovered.profileId;
     }
 
-    // Live-reassign any currently connected WebSocket peer matching this hardware panel ID
+    // Live-authorize & reassign any currently connected WebSocket peer matching this hardware panel ID
     let reassignedPeers = 0;
-    for (const entry of clients.values()) {
-      const peerHwId = entry.peer?.hardwarePanelId;
+    for (const [cid, entry] of clients.entries()) {
+      const peerHwId = entry.peer?.hardwarePanelId || entry.pendingHardwarePanelId;
       if (peerHwId && peerHwId === rawId) {
-        entry.peer!.channelId = targetCh.id;
-        entry.peer!.name = `${targetCh.label} (${rawId})`;
+        if (!entry.user) {
+          entry.user = createHardwarePanelSession(rawId, targetCh.id);
+          if (entry.ws.readyState === WebSocket.OPEN) {
+            entry.ws.send(
+              JSON.stringify({ type: 'state:init', state, yourPeerId: cid } satisfies ServerMessage)
+            );
+          }
+        }
+        if (entry.peer) {
+          entry.peer.channelId = targetCh.id;
+          entry.peer.name = `${targetCh.label} (${rawId})`;
+        } else {
+          entry.peer = {
+            id: cid,
+            channelId: targetCh.id,
+            name: `${targetCh.label} (${rawId})`,
+            clientType: 'streamdeck',
+            transport: 'aes67',
+            panelProfileId: discovered?.profileId || 'streamdeck-mk2',
+            hardwarePanelId: rawId,
+            connectedAt: Date.now(),
+          };
+        }
         if (entry.ws.readyState === WebSocket.OPEN) {
           entry.ws.send(
             JSON.stringify({
