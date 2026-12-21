@@ -661,6 +661,7 @@ export interface ConnectedPeer {
   hardwareModel?: string;
   endpointDetail?: string;
   availableAudioDevices?: HardwareAudioDeviceInfo[];
+  hardwarePanelId?: string;
   connectedAt: number;
 }
 
@@ -697,6 +698,7 @@ export type ServerMessage =
   | { type: 'tally:talk'; sourceId: string; destId: string; active: boolean; callerName?: string }
   | { type: 'reply:alert'; targetChannelId: string; record: ReplyRecord }
   | { type: 'audio:chime'; sourceId: string; destId: string; freqHz: number }
+  | { type: 'panel:assign'; channelId: string; label: string; name: string }
   | { type: 'error'; message: string };
 
 export type ClientMessage =
@@ -710,6 +712,7 @@ export type ClientMessage =
       detectedVia?: PanelDetectionSource;
       hardwareModel?: string;
       endpointDetail?: string;
+      hardwarePanelId?: string;
       availableAudioDevices?: HardwareAudioDeviceInfo[];
     }
   | { type: 'channel:create'; channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'> }

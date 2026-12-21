@@ -54,13 +54,23 @@ function sanitizeText(raw: unknown, maxLen = 48, fallback = ''): string {
 
 export function detectPrimaryIpv4(): string {
   const nets = os.networkInterfaces();
+  const candidates: Array<{ name: string; ip: string; score: number }> = [];
   for (const name of Object.keys(nets)) {
     const addrs = nets[name] || [];
+    const low = name.toLowerCase();
+    let score = 10;
+    if (/^(eth|en|enp|eno|ens)/.test(low)) score = 100;
+    else if (/^(wl|wlan|wifi)/.test(low)) score = 80;
+    else if (/^(docker|br-|veth|virbr|podman|cni|flannel|kube|lo|tun|tap)/.test(low)) score = 1;
     for (const addr of addrs) {
-      if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
-        return addr.address;
+      if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.') && !addr.address.startsWith('127.')) {
+        candidates.push({ name, ip: addr.address, score });
       }
     }
+  }
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0].ip;
   }
   return '127.0.0.1';
 }

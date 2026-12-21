@@ -189,10 +189,13 @@ AES67 transmits continuous uncompressed UDP RTP packets every `1 ms` (48 samples
   ```
 - Verify ALSA devices before starting Korsak:
   ```bash
+  cat /proc/asound/cards
   arecord -l && aplay -l
-  /opt/korsak/.venv/bin/python -c "import sounddevice as sd; print(sd.query_devices())"
+  /opt/korsak/.venv/bin/python /opt/korsak/korsak_streamdeck.py --list-audio
   ```
-- Once `korsak_streamdeck.py` connects, Korsak's **Panel Config → Hardware SBC Audio & AES67** panel receives the discovered `availableAudioDevices` list automatically and lets you switch presets (`USB Headset`, `I2S Mic & Amp`, `USB Audio Device`, `Internal Codec`, `Custom ALSA`), set input/output gains, and toggle **Auto-configure AES67 TX/RX with server**.
+- `korsak_streamdeck.py` reads `/proc/asound/cards` directly, so ALSA devices can be set using `plughw:CARD=<ID>,DEV=0` (e.g., `plughw:CARD=Seri,DEV=0`), bare card ID (`Seri`), or card number (`hw:2,0`). Set a unique `KORSAK_PANEL_ID` (defaults to `sbc-<hostname>`) when running multiple SBC panels.
+- If `avahi-daemon` occupies UDP `5353`, the daemon automatically falls back to `avahi-browse -rpt _korsak-ctrl._tcp` and never silently connects to `127.0.0.1:3000`. If server auto-discovery still cannot cross subnets, set `KORSAK_WS_URL=ws://<server-ip>:3000/ws` and `KORSAK_HTTP_URL=http://<server-ip>:3000` in the systemd unit.
+- Once connected, Korsak's **Panel Config → mDNS / DNS-SD Discovery** lets you assign the panel to any **Panel Port**, and **Panel Config → Hardware SBC Audio & AES67** receives `availableAudioDevices` automatically so you can switch presets (`USB Headset`, `I2S Mic & Amp`, `USB Audio Device`, `Internal Codec`, `Custom ALSA`), set input/output gains, and toggle **Auto-configure AES67 TX/RX with server**.
 
 ---
 
@@ -279,9 +282,9 @@ Open **Meterbridge** (`channels` permission required; **Solo** restricted strict
 ## 8. Drag-and-Drop Panel Config & mDNS Discovery
 
 - **Drag-and-Drop Panel Config**: Open **Panel Config** to drag channels or function buttons (`Level Mode`, `Level +`, `Level -`, `Reply`, `Page Prev`, `Page Next`, `All Mute`) from the **Available Buttons** palette below the grid onto any key slot, drag existing slots to swap/move them, or drag a slot off the panel to clear it. Supports per-profile key layouts and rotary encoders across all 9 profiles.
-- **Two-Way mDNS / DNS-SD Discovery**:
-  - Korsak Server advertises `_korsak-ctrl._tcp.local` (`ws`, `wsport`, `engineport`, `tls`) so hardware panels find the server with zero manual IP config.
-  - Hardware panels advertise `_korsak-panel._tcp.local`; **Channels & 4-Wire → mDNS / DNS-SD Panel Discovery** lets you scan, inspect, or auto-add discovered panels directly into the matrix.
+- **Two-Way mDNS / DNS-SD Discovery & Port Assignment**:
+  - Korsak Server advertises `_korsak-ctrl._tcp.local` (`ws`, `wsport`, `engineport`, `tls`) using the **Bind Address** from **General Options** (or the primary non-loopback LAN IPv4 interface) so hardware panels find the server with zero manual IP config.
+  - Hardware panels advertise `_korsak-panel._tcp.local`; **Panel Config → mDNS / DNS-SD Discovery** lets you scan, pick any existing **Panel Port** from the dropdown and click **Assign** (live-reassigns the panel via WebSocket `panel:assign` and persists the assignment on the SBC), or click **Create Port** to add a new station.
 
 ---
 
@@ -308,7 +311,7 @@ Open **Meterbridge** (`channels` permission required; **Solo** restricted strict
 | `/api/panel-server/info`, `/api/panel-tls`, `/api/panel-tls/import`, `/api/panel-tls/download-cert`, `/api/panel-tls/revert-default`, `/api/panel-tls/regenerate-default` | GET / POST | Dedicated HTTPS virtual panel port status, default cert download, and custom PEM certificate import |
 | `/api/panel-config/:panelId`, `/api/panel-config/:panelId/:profileId` | GET | Active key/encoder layout and hardware audio configuration for a panel |
 | `/api/hardware/auto-configure` | POST | Auto-assign AES67 TX/RX multicast endpoints & register SBC audio device list |
-| `/api/mdns/config`, `/api/mdns/scan`, `/api/mdns/announce-panel`, `/api/mdns/add-panel`, `/api/mdns/avahi-server` | GET / PUT / POST | Two-way mDNS/DNS-SD discovery config, scan, panel registration, and Avahi service XML |
+| `/api/mdns/config`, `/api/mdns/scan`, `/api/mdns/announce-panel`, `/api/mdns/add-panel`, `/api/mdns/assign-panel`, `/api/mdns/avahi-server` | GET / PUT / POST | Two-way mDNS/DNS-SD discovery config, scan, panel registration, port assignment (`panel:assign`), and Avahi service XML |
 | `/api/sdp/:channelId`, `/api/sdp/:channelId/tx`, `/api/sap/:channelId` | GET | RFC 4566 AES67 RX/TX `.sdp` files and RFC 2974 SAP packets |
 | `/api/ravenna/sessions`, `/api/ravenna/avahi/:channelId` | GET | Ravenna session directory JSON and Avahi `.service` XML |
 | `/api/nmos/config`, `/api/nmos/resources`, `/api/nmos/register`, `/api/nmos/heartbeat` | GET / PUT / POST / DELETE | AMWA NMOS IS-04 registration, heartbeat, and resource bundle |

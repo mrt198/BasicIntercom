@@ -219,6 +219,7 @@ export function PanelConfigView({
   const [mdnsStatus, setMdnsStatus] = useState<MdnsStatus | null>(null);
   const [mdnsBusy, setMdnsBusy] = useState(false);
   const [mdnsNotice, setMdnsNotice] = useState<string | null>(null);
+  const [assignTargets, setAssignTargets] = useState<Record<string, string>>({});
   const [hwAudioDraft, setHwAudioDraft] = useState<HardwareAudioConfig>(() =>
     station?.hardwareAudio ?? createDefaultHardwareAudioConfig(station?.id || 'hw')
   );
@@ -323,6 +324,32 @@ export function PanelConfigView({
       } else {
         setMdnsStatus(data.status as MdnsStatus);
         setMdnsNotice(`Added panel ${data.channel?.label || panelId} to the matrix.`);
+      }
+    } finally {
+      setMdnsBusy(false);
+    }
+  };
+
+  const handleAssignDiscoveredPanel = async (panelId: string, channelId: string) => {
+    if (!channelId) return;
+    setMdnsBusy(true);
+    setMdnsNotice(null);
+    try {
+      const res = await fetch('/api/mdns/assign-panel', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ panelId, channelId, updateProfile: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMdnsNotice(data.error || 'Could not assign discovered panel to port.');
+      } else {
+        setMdnsStatus(data.status as MdnsStatus);
+        setActivePanelId(channelId);
+        setMdnsNotice(
+          `Assigned ${panelId} to port ${data.channel?.label || channelId}` +
+            (data.reassignedPeers > 0 ? ' (live panel switched immediately).' : ' (will apply when the panel connects).')
+        );
       }
     } finally {
       setMdnsBusy(false);
@@ -1482,8 +1509,15 @@ export function PanelConfigView({
 
           <div className="text-[11px] text-[#8e99a8]">
             Panels browse <span className="font-mono text-[#cbd5e1]">{mdnsStatus.serverServiceType}</span> to locate{' '}
-            <span className="font-mono text-[#e6ecf2]">{mdnsStatus.serverHost}:{mdnsStatus.serverPort}</span>, and advertise{' '}
-            <span className="font-mono text-[#cbd5e1]">{mdnsStatus.panelServiceType}</span> so this server can add them automatically.
+            <span className={`font-mono ${mdnsStatus.serverHost === '127.0.0.1' ? 'text-[#fde047]' : 'text-[#e6ecf2]'}`}>
+              {mdnsStatus.serverHost}:{mdnsStatus.serverPort}
+            </span>
+            , and advertise <span className="font-mono text-[#cbd5e1]">{mdnsStatus.panelServiceType}</span> so you can assign them to any Panel Port or add a new port automatically.
+            {mdnsStatus.serverHost === '127.0.0.1' && (
+              <span className="block text-[#fde047] mt-1">
+                Advertised IP is 127.0.0.1 — set the server LAN IP in General Options → Bind Interface (or pass KORSAK_WS_URL=ws://&lt;server-ip&gt;:3000/ws on the SBC).
+              </span>
+            )}
           </div>
 
           {mdnsNotice && (
@@ -1500,50 +1534,75 @@ export function PanelConfigView({
                     <th className="py-1.5 pr-3">Panel</th>
                     <th className="py-1.5 pr-3">Profile</th>
                     <th className="py-1.5 pr-3">Endpoint</th>
-                    <th className="py-1.5 pr-3">Status</th>
+                    <th className="py-1.5 pr-3">Assigned Port</th>
                     <th className="py-1.5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1e252e]">
-                  {mdnsStatus.discoveredPanels.map((dp) => (
-                    <tr key={dp.id}>
-                      <td className="py-2 pr-3 font-mono text-[#f3f6fa]">
-                        {dp.label} <span className="text-[#8e99a8] font-sans">({dp.name})</span>
-                      </td>
-                      <td className="py-2 pr-3 text-[#cbd5e1]">{getPanelProfile(dp.profileId).shortName}</td>
-                      <td className="py-2 pr-3 font-mono text-[#94a3b8]">
-                        {dp.host}:{dp.port} · {dp.source}
-                      </td>
-                      <td className="py-2 pr-3 font-mono text-[11px]">
-                        <span className={dp.status === 'discovered' ? 'text-[#fde047]' : 'text-[#86efac]'}>
-                          {dp.status}
-                        </span>
-                      </td>
-                      <td className="py-2 text-right">
-                        {dp.channelId ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setActivePanelId(dp.channelId!);
-                              setSelectedProfileId(dp.profileId);
-                            }}
-                            className="text-xs text-[#f59e0b] hover:underline cursor-pointer"
-                          >
-                            Configure
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={mdnsBusy}
-                            onClick={() => void handleAddDiscoveredPanel(dp.id)}
-                            className="px-2.5 py-1 rounded bg-[#232a33] text-xs text-[#f3f6fa] hover:bg-[#334155] cursor-pointer"
-                          >
-                            Add Panel
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {mdnsStatus.discoveredPanels.map((dp) => {
+                    const selectedTarget = assignTargets[dp.id] ?? dp.channelId ?? panelStations[0]?.id ?? '';
+                    return (
+                      <tr key={dp.id}>
+                        <td className="py-2 pr-3 font-mono text-[#f3f6fa]">
+                          {dp.label} <span className="text-[#8e99a8] font-sans">({dp.name})</span>
+                          <div className="text-[10px] text-[#64748b]">{dp.status}</div>
+                        </td>
+                        <td className="py-2 pr-3 text-[#cbd5e1]">{getPanelProfile(dp.profileId).shortName}</td>
+                        <td className="py-2 pr-3 font-mono text-[#94a3b8]">
+                          {dp.host}:{dp.port} · {dp.source}
+                        </td>
+                        <td className="py-2 pr-3">
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              value={selectedTarget}
+                              aria-label={`Assign port for ${dp.label}`}
+                              onChange={(e) =>
+                                setAssignTargets((prev) => ({ ...prev, [dp.id]: e.target.value }))
+                              }
+                              className="bg-[#0b0e11] border border-[#2b333e] rounded px-2 py-1 text-[11px] font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                            >
+                              {panelStations.map((st) => (
+                                <option key={st.id} value={st.id}>
+                                  {st.label} — {st.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={mdnsBusy || !selectedTarget}
+                              onClick={() => void handleAssignDiscoveredPanel(dp.id, selectedTarget)}
+                              className="px-2.5 py-1 rounded bg-[#f59e0b] text-[#0b0e11] font-semibold text-[11px] hover:bg-[#fbbf24] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                            >
+                              Assign
+                            </button>
+                          </div>
+                        </td>
+                        <td className="py-2 text-right whitespace-nowrap">
+                          {dp.channelId ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActivePanelId(dp.channelId!);
+                                setSelectedProfileId(dp.profileId);
+                              }}
+                              className="text-xs text-[#f59e0b] hover:underline cursor-pointer"
+                            >
+                              Configure
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={mdnsBusy}
+                              onClick={() => void handleAddDiscoveredPanel(dp.id)}
+                              className="px-2.5 py-1 rounded bg-[#232a33] text-xs text-[#f3f6fa] hover:bg-[#334155] cursor-pointer"
+                            >
+                              Create Port
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

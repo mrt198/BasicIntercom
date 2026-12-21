@@ -942,8 +942,22 @@ let mdnsConfig: MdnsDiscoveryConfig = {
   serviceName: 'Korsak Intercom Core',
   browseIntervalSec: 30,
 };
+// Maps discovered hardware panel ID (mDNS / hostname ID) -> assigned Panel Port channel ID
+const hardwarePanelBindings = new Map<string, string>();
 let lastRestartAt = 0;
 let telemetryTimer: NodeJS.Timeout | null = null;
+
+function resolveAdvertisedServerIp(): string {
+  const configured = (generalSettings.bindInterface || '').trim();
+  if (
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(configured) &&
+    configured !== '0.0.0.0' &&
+    !configured.startsWith('127.')
+  ) {
+    return configured;
+  }
+  return detectPrimaryIpv4();
+}
 
 function isValidId(value: unknown): value is string {
   return typeof value === 'string' && VALID_ID_RE.test(value);
@@ -1571,10 +1585,17 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
             : msg.clientType === 'streamdeck'
             ? 'streamdeck-studio-1u'
             : 'virtual-desktop';
+        const rawHwId = msg.hardwarePanelId ? sanitizeMdnsId(msg.hardwarePanelId) : '';
+        const boundChannelId = rawHwId ? hardwarePanelBindings.get(rawHwId) : undefined;
+        const requestedChannelId = isValidId(msg.channelId) ? msg.channelId : 'dir';
+        const effectiveChannelId =
+          boundChannelId && state.channels.some((c) => c.id === boundChannelId)
+            ? boundChannelId
+            : requestedChannelId;
         entry.peer = {
           id: peerId,
           name: sanitizeStr(msg.name, 48, 'Operator'),
-          channelId: isValidId(msg.channelId) ? msg.channelId : 'dir',
+          channelId: effectiveChannelId,
           clientType: msg.clientType,
           transport: msg.transport,
           panelProfileId: inferredProfile,
@@ -1582,8 +1603,22 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           hardwareModel: sanitizeStr(msg.hardwareModel, 48, getPanelProfile(inferredProfile).shortName),
           endpointDetail: msg.endpointDetail ? sanitizeStr(msg.endpointDetail, 120) : undefined,
           availableAudioDevices: sanitizeAvailableAudioDevices(msg.availableAudioDevices),
+          hardwarePanelId: rawHwId || undefined,
           connectedAt: Date.now(),
         };
+        if (boundChannelId && boundChannelId !== requestedChannelId && entry.ws.readyState === WebSocket.OPEN) {
+          const boundCh = state.channels.find((c) => c.id === boundChannelId);
+          if (boundCh) {
+            entry.ws.send(
+              JSON.stringify({
+                type: 'panel:assign',
+                channelId: boundCh.id,
+                label: boundCh.label,
+                name: boundCh.name,
+              } satisfies ServerMessage)
+            );
+          }
+        }
         syncPeersList();
         broadcast({ type: 'state:delta', state });
       }
@@ -2916,7 +2951,7 @@ async function startServer() {
       panelServerActive,
       panelServerError,
       panelTls: getPanelTlsInfo(),
-      hostIp: detectPrimaryIpv4(),
+      hostIp: resolveAdvertisedServerIp(),
       activeWsPath: '/ws',
       previewLockedToPort3000: true,
       lastRestartAt: lastRestartAt || null,
@@ -2931,10 +2966,11 @@ async function startServer() {
       return;
     }
     generalSettings = validated.next;
+    mdnsService.announceServer();
     pushEngineLog(
       'info',
       'engine',
-      `Updated general options (HTTP ${generalSettings.httpControlPort}, Panel ${generalSettings.panelPort}, WS ${generalSettings.wsPort}${generalSettings.wsPath}, theme ${generalSettings.uiTheme})`
+      `Updated general options (HTTP ${generalSettings.httpControlPort}, Panel ${generalSettings.panelPort}, WS ${generalSettings.wsPort}${generalSettings.wsPath}, bind ${generalSettings.bindInterface}, theme ${generalSettings.uiTheme})`
     );
     res.json({
       settings: generalSettings,
@@ -2942,7 +2978,7 @@ async function startServer() {
       activePanelPort: panelServerPortActive,
       panelServerActive,
       panelServerError,
-      hostIp: detectPrimaryIpv4(),
+      hostIp: resolveAdvertisedServerIp(),
       activeWsPath: '/ws',
       previewLockedToPort3000: true,
       restartRequiredForPorts:
@@ -3066,7 +3102,11 @@ async function startServer() {
   // SBC & Stream Deck Hardware Panel Auto-Configuration (assigns AES67 TX/RX streams + audio device on server)
   app.post('/api/hardware/auto-configure', (req, res) => {
     const body = (req.body || {}) as Record<string, unknown>;
-    const rawId = sanitizeMdnsId(String(body.channelId || body.panelId || body.id || ''));
+    const hwPanelId = body.hardwarePanelId ? sanitizeMdnsId(String(body.hardwarePanelId)) : '';
+    const boundId = hwPanelId ? hardwarePanelBindings.get(hwPanelId) : undefined;
+    const rawId = sanitizeMdnsId(
+      String(boundId && state.channels.some((c) => c.id === boundId) ? boundId : body.channelId || body.panelId || body.id || '')
+    );
     if (!rawId) {
       res.status(400).json({ error: 'Valid channelId, panelId, or id is required.' });
       return;
@@ -3323,13 +3363,18 @@ async function startServer() {
   const mdnsService = new MdnsDiscoveryService(
     () => mdnsConfig,
     () => ({
-      hostIp: detectPrimaryIpv4(),
+      hostIp: resolveAdvertisedServerIp(),
       httpPort: generalSettings.httpControlPort,
       wsPort: generalSettings.wsPort,
       wsPath: generalSettings.wsPath,
       tlsEnabled: getSecuritySettings().requireEncryptedExternal,
     }),
     (panel) => {
+      const boundId = hardwarePanelBindings.get(panel.id);
+      if (boundId && state.channels.some((c) => c.id === boundId)) {
+        mdnsService.markPanelLinked(panel.id, boundId, false);
+        return;
+      }
       if (mdnsConfig.autoAddPanels && panel.status === 'discovered') {
         ensurePanelChannelFromDiscovery(panel, true);
       }
@@ -3413,6 +3458,54 @@ async function startServer() {
       return;
     }
     res.json({ channel: ch, status: mdnsService.getStatus() });
+  });
+
+  app.post('/api/mdns/assign-panel', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const body = (req.body || {}) as { panelId?: string; id?: string; channelId?: string; updateProfile?: boolean };
+    const rawId = sanitizeMdnsId(String(body.panelId || body.id || ''));
+    const channelId = sanitizeStr(body.channelId, 48);
+    if (!rawId || !isValidId(channelId)) {
+      res.status(400).json({ error: 'Valid panelId and target channelId are required.' });
+      return;
+    }
+    const targetCh = state.channels.find((c) => c.id === channelId && c.type === 'panel');
+    if (!targetCh) {
+      res.status(404).json({ error: 'Target panel port not found.' });
+      return;
+    }
+    hardwarePanelBindings.set(rawId, targetCh.id);
+    mdnsService.markPanelLinked(rawId, targetCh.id, false);
+    const discovered = mdnsService.getDiscoveredPanels().find((p) => p.id === rawId);
+    if (discovered && body.updateProfile !== false && discovered.profileId in PANEL_PROFILE_MAP) {
+      state.panelAssignedProfile[targetCh.id] = discovered.profileId;
+    }
+
+    // Live-reassign any currently connected WebSocket peer matching this hardware panel ID
+    let reassignedPeers = 0;
+    for (const entry of clients.values()) {
+      const peerHwId = entry.peer?.hardwarePanelId;
+      if (peerHwId && peerHwId === rawId) {
+        entry.peer!.channelId = targetCh.id;
+        entry.peer!.name = `${targetCh.label} (${rawId})`;
+        if (entry.ws.readyState === WebSocket.OPEN) {
+          entry.ws.send(
+            JSON.stringify({
+              type: 'panel:assign',
+              channelId: targetCh.id,
+              label: targetCh.label,
+              name: targetCh.name,
+            } satisfies ServerMessage)
+          );
+        }
+        reassignedPeers += 1;
+      }
+    }
+    syncPeersList();
+    recordSwap('channel_update', `Assigned discovered panel ${rawId} to port ${targetCh.label}`);
+    pushEngineLog('info', 'mdns', `Assigned hardware panel ${rawId} -> ${targetCh.label} (${reassignedPeers} live peer(s) updated)`);
+    broadcast({ type: 'state:delta', state });
+    res.json({ channel: targetCh, reassignedPeers, status: mdnsService.getStatus() });
   });
 
   app.get('/api/mdns/avahi-server', (_req, res) => {
@@ -4609,7 +4702,7 @@ async function startServer() {
     });
   }
 
-  const initialTls = ensurePanelTlsMaterial([detectPrimaryIpv4()]);
+  const initialTls = ensurePanelTlsMaterial([resolveAdvertisedServerIp()]);
   const panelServer = https.createServer(
     {
       cert: initialTls.cert,

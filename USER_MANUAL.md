@@ -100,7 +100,7 @@ Open **Source DSP** to shape incoming audio per channel (all stages start bypass
 
 Open **Channels & 4-Wire** to add or remove Panel Ports, 4-Wire Ports, Partylines, Groups, and IFBs with zero audio dropout.
 
-- **mDNS / DNS-SD Discovery**: Korsak server advertises `_korsak-ctrl._tcp.local`, while hardware panels advertise `_korsak-panel._tcp.local`. Use **Scan Network** or enable **Auto-Add Discovered Panels** to bring hardware SBC panels online automatically without manual IP entry.
+- **mDNS / DNS-SD Discovery & Assigning a Port**: Korsak server advertises `_korsak-ctrl._tcp.local` on your configured **Bind Address** (from **General Options**) or primary LAN IP, while hardware panels advertise `_korsak-panel._tcp.local`. In **Panel Config → mDNS / DNS-SD Discovery**, select the desired **Panel Port** in the dropdown next to any discovered panel and click **Assign** to bind it immediately (no reboot needed; the SBC saves its assigned port in `/opt/korsak/assigned_panel.json`), or click **Create Port** to add a new station.
 
 ---
 
@@ -167,4 +167,7 @@ Open **Access Control** (Admin only):
 | **No mic audio on Pi 2/3/4/5 analog jack** | Raspberry Pi 2/3/4 have output-only 3.5mm jacks and Pi 5 has none. Select **USB Headset**, **USB Audio Device**, or **I2S Mic & Amp** in **Panel Config**. |
 | **No audio on NanoPi NEO2 onboard codec** | Add `overlays=analog-codec` to `/boot/armbianEnv.txt`, reboot, select **`internal-codec`** in **Panel Config**, and unmute `Line Out` / `Mic1 Boost` in `alsamixer`. |
 | **Pi 5 GPIO panel fails to start** | Install `sudo apt install -y python3-lgpio` so `gpiozero` talks to the RP1 GPIO controller. |
+| **SBC logs `Connect call failed ('127.0.0.1', 3000)`** | Re-download the latest `korsak_streamdeck.py` (adds `avahi-browse` fallback and filters loopback addresses), verify **General Options → Bind Address** is set to the server's LAN IP (not `127.0.0.1`), or set `KORSAK_WS_URL=ws://<server-ip>:3000/ws` and `KORSAK_HTTP_URL=http://<server-ip>:3000` on the SBC. |
+| **Multiple SBC panels all appear as Director (`dir`)** | Set a unique `KORSAK_PANEL_ID` per SBC (defaults to `sbc-<hostname>`), then use **Panel Config → mDNS / DNS-SD Discovery** to pick each panel's target **Panel Port** and click **Assign**. |
+| **USB headset (e.g., card 2 / `Seri`) has no audio on Pi** | Run `python korsak_streamdeck.py --list-audio` to confirm `/proc/asound/cards` detection. Select the headset in **Panel Config → Hardware SBC Audio & AES67** or set `KORSAK_AUDIO_IN=plughw:CARD=Seri,DEV=0` and `KORSAK_AUDIO_OUT=plughw:CARD=Seri,DEV=0` (bare card ID `Seri` and `hw:2,0` are also supported). If **Require Login** is enabled, also provide `KORSAK_TOKEN`. |
 | **Two-way WebRTC audio silent on one side** | Confirm the station's microphone toggle is active, check crosspoint cell unmuted/open in **Crosspoint Matrix**, and confirm `inputGainDb` / `outputGainDb` on **Meterbridge**. |
