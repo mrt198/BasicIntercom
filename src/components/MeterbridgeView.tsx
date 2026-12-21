@@ -197,7 +197,11 @@ export function MeterbridgeView({
           postTrim > -54
             ? ch.id === activePanelId && micActive
               ? 'MIC LIVE'
+              : ch.transport === 'aes67'
+              ? 'AES67 LIVE'
               : 'WEBRTC'
+            : ch.transport === 'aes67'
+            ? 'AES67'
             : 'OPEN';
         continue;
       }

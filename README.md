@@ -196,6 +196,37 @@ AES67 transmits continuous uncompressed UDP RTP packets every `1 ms` (48 samples
 - `korsak_streamdeck.py` reads `/proc/asound/cards` directly, so ALSA devices can be set using `plughw:CARD=<ID>,DEV=0` (e.g., `plughw:CARD=Seri,DEV=0`), bare card ID (`Seri`), or card number (`hw:2,0`). Set a unique `KORSAK_PANEL_ID` (defaults to `sbc-<hostname>`) when running multiple SBC panels.
 - If `avahi-daemon` occupies UDP `5353`, the daemon automatically falls back to `avahi-browse -rpt _korsak-ctrl._tcp` and never silently connects to `127.0.0.1:3000`. If server auto-discovery still cannot cross subnets, set `KORSAK_WS_URL=ws://<server-ip>:3000/ws` and `KORSAK_HTTP_URL=http://<server-ip>:3000` in the systemd unit.
 - Once connected, Korsak's **Panel Config → mDNS / DNS-SD Discovery** lets you assign the panel to any **Panel Port**, and **Panel Config → Hardware SBC Audio & AES67** receives `availableAudioDevices` automatically so you can switch presets (`USB Headset`, `I2S Mic & Amp`, `USB Audio Device`, `Internal Codec`, `Custom ALSA`), set input/output gains, and toggle **Auto-configure AES67 TX/RX with server**.
+- The Korsak server includes a built-in **AES67 UDP Multicast Bridge** (`GET /api/aes67-bridge/status`) that listens to each SBC's AES67 TX stream for live **Meterbridge** levels and two-way browser playback, and transmits AES67 RTP multicast to each SBC's RX address when a Virtual Panel talks into an open crosspoint.
+
+### 4.5 Installing & Running `korsak-streamdeck.service` (systemd Auto-Start)
+
+1. Place `korsak_streamdeck.py` and `korsak-streamdeck.service` in `/opt/korsak/`:
+   ```bash
+   sudo cp /opt/korsak/korsak-streamdeck.service /etc/systemd/system/korsak-streamdeck.service
+   ```
+2. Edit the unit so `User=` matches your actual Pi login username (e.g., `pi` instead of `intercom` if `intercom` does not exist), and adjust audio/server variables if needed:
+   ```bash
+   sudo nano /etc/systemd/system/korsak-streamdeck.service
+   ```
+   Key fields:
+   - `User=<your-username>` (must have permissions to `/opt/korsak` and belong to `audio,plugdev`)
+   - `KORSAK_AUDIO_IN=plughw:CARD=Seri,DEV=0` and `KORSAK_AUDIO_OUT=plughw:CARD=Seri,DEV=0`
+   - `KORSAK_PANEL_PROFILE=streamdeck-mk2` (or `streamdeck-xl`, `streamdeck-studio`)
+   - Uncomment `KORSAK_WS_URL=ws://<server-ip>:3000/ws` and `KORSAK_HTTP_URL=http://<server-ip>:3000` only if mDNS cannot cross subnets (use **`ws://`**, not `wss://`, for port `3000`).
+3. Reload systemd, enable auto-start on boot, and start the service:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now korsak-streamdeck
+   ```
+4. Check status and follow live logs:
+   ```bash
+   sudo systemctl status korsak-streamdeck
+   journalctl -u korsak-streamdeck -f
+   ```
+5. After replacing `korsak_streamdeck.py` with a newer download, restart the daemon:
+   ```bash
+   sudo systemctl restart korsak-streamdeck
+   ```
 
 ---
 

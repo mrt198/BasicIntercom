@@ -698,6 +698,8 @@ export type ServerMessage =
   | { type: 'tally:talk'; sourceId: string; destId: string; active: boolean; callerName?: string }
   | { type: 'reply:alert'; targetChannelId: string; record: ReplyRecord }
   | { type: 'audio:chime'; sourceId: string; destId: string; freqHz: number }
+  | { type: 'audio:level'; channelId: string; inputDbfs: number; outputDbfs: number }
+  | { type: 'audio:pcm'; sourceId: string; sampleRate: number; pcmBase64: string }
   | { type: 'panel:assign'; channelId: string; label: string; name: string }
   | { type: 'error'; message: string };
 
@@ -733,6 +735,8 @@ export type ClientMessage =
   | { type: 'panel:resetLayout'; panelId: string; profileId: PanelProfileId }
   | { type: 'auth:token'; token: string | null }
   | { type: 'audio:chime'; sourceId: string; destId: string; freqHz?: number }
+  | { type: 'audio:level'; channelId: string; inputDbfs: number; outputDbfs?: number }
+  | { type: 'audio:pcm'; sourceId: string; sampleRate: number; pcmBase64: string }
   | { type: 'rtc:signal'; toPeerId: string; payload: unknown }
   | { type: 'preset:reset' };
 

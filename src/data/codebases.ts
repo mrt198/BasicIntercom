@@ -499,7 +499,7 @@ def _read_alsa_cards() -> Dict[int, Tuple[str, str]]:
     try:
         with open("/proc/asound/cards", "r", encoding="utf-8") as fh:
             for line in fh:
-                m = re.match(r"^\s*(\d+)\s+\[([^\]]+)\s*\]:\s*(.*)$", line)
+                m = re.match(r"^\\s*(\\d+)\\s+\\[([^\\]]+)\\s*\\]:\\s*(.*)$", line)
                 if m:
                     cards[int(m.group(1))] = (m.group(2).strip(), m.group(3).strip())
     except Exception:
@@ -521,7 +521,7 @@ def _guess_preset(name: str) -> str:
 
 
 def _extract_hw_card(name: str) -> Optional[int]:
-    m = re.search(r"\b(?:plug)?hw:(\d+)(?:,\d+)?", name)
+    m = re.search(r"\\b(?:plug)?hw:(\\d+)(?:,\\d+)?", name)
     return int(m.group(1)) if m else None
 
 
@@ -716,6 +716,12 @@ class Aes67Transceiver:
         self.ssrc = random.randint(1, 0xFFFFFFFF)
         self.seq = 0
         self.rtp_ts = 0
+        self.tx_dbfs = -60.0
+        self.rx_dbfs = -60.0
+        self.tx_pkts = 0
+        self.rx_pkts = 0
+        self._logged_rx = False
+        self._logged_tx_audio = False
 
     def _resolve_device(self, hint: str, kind: str, preset: str) -> Optional[int]:
         devs = sd.query_devices()
@@ -736,7 +742,7 @@ class Aes67Transceiver:
         clean = (hint or "").strip()
         if clean and clean.lower() not in ("default", ""):
             # 1. Explicit ALSA card ID string: plughw:CARD=Seri,DEV=0 or CARD=Seri
-            m_card_id = re.search(r"CARD=([^,\s]+)", clean, re.IGNORECASE)
+            m_card_id = re.search(r"CARD=([^,\\s]+)", clean, re.IGNORECASE)
             if m_card_id:
                 target_id = m_card_id.group(1).lower()
                 for cnum, (cid, _) in alsa_cards.items():
@@ -749,7 +755,7 @@ class Aes67Transceiver:
                         return idx
 
             # 2. Explicit ALSA hw:2,0 / plughw:2,0 / card 2
-            m_hw = re.search(r"(?:plug)?hw:(\d+)|card\s*(\d+)", clean, re.IGNORECASE)
+            m_hw = re.search(r"(?:plug)?hw:(\\d+)|card\\s*(\\d+)", clean, re.IGNORECASE)
             if m_hw:
                 cnum = int(m_hw.group(1) or m_hw.group(2))
                 hit = match_card_num(cnum)
@@ -897,6 +903,12 @@ class Aes67Transceiver:
             total = buf.shape[0]
             while offset + pkt_frames <= total:
                 chunk = np.clip(buf[offset:offset + pkt_frames] * gain_lin, -1.0, 1.0).reshape(-1)
+                rms = float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0
+                db = max(-60.0, min(0.0, 20.0 * math.log10(rms))) if rms > 0.0005 else -60.0
+                self.tx_dbfs = max(db, self.tx_dbfs * 0.72 + db * 0.28)
+                if db > -48.0 and not self._logged_tx_audio:
+                    self._logged_tx_audio = True
+                    print(f"[aes67-tx] live mic audio detected ({db:.1f} dBFS) -> {tx_ip}:{tx_port}")
                 if bit_depth == 16:
                     payload = (chunk * 32767.0).astype(">i2").tobytes()
                 else:
@@ -907,6 +919,7 @@ class Aes67Transceiver:
                 self.rtp_ts = (self.rtp_ts + pkt_frames) & 0xFFFFFFFF
                 try:
                     self.tx_sock.sendto(hdr + payload, (tx_ip, tx_port))
+                    self.tx_pkts += 1
                 except OSError:
                     pass
                 offset += pkt_frames
@@ -931,15 +944,20 @@ class Aes67Transceiver:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(("", rx_port))
-        mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton(NET_IFACE_IP))
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        mcast_if = NET_IFACE_IP if NET_IFACE_IP != "0.0.0.0" else _detect_local_ipv4()
+        try:
+            mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton(mcast_if))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        except OSError:
+            mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton("0.0.0.0"))
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
         sock.settimeout(0.25)
         self.rx_sock = sock
 
         def rx_reader():
             while not self.stop_event.is_set():
                 try:
-                    pkt, _ = sock.recvfrom(4096)
+                    pkt, src_addr = sock.recvfrom(4096)
                 except socket.timeout:
                     continue
                 except OSError:
@@ -957,6 +975,13 @@ class Aes67Transceiver:
                     arr = padded.view(">i4").reshape(-1).astype(np.float32) / 8388608.0
                 else:
                     continue
+                self.rx_pkts += 1
+                if not self._logged_rx:
+                    self._logged_rx = True
+                    print(f"[aes67-rx] receiving RTP audio from {src_addr[0]}:{src_addr[1]} on {rx_ip}:{rx_port}")
+                rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
+                db = max(-60.0, min(0.0, 20.0 * math.log10(rms))) if rms > 0.0005 else -60.0
+                self.rx_dbfs = max(db, self.rx_dbfs * 0.72 + db * 0.28)
                 if len(arr) % ch == 0:
                     block = arr.reshape(-1, ch)
                     if state_box["sr"] != sr:
@@ -1259,7 +1284,36 @@ class KorsakStreamDeck:
             "availableAudioDevices": devices,
         })
 
+    def render_status_screen(self, title: str, subtitle: str, accent: str = "#f59e0b"):
+        try:
+            for slot in range(self.key_count):
+                if slot == 0:
+                    self.deck.set_key_image(slot, self.render_key("KORSAK", PANEL_LABEL[:10], "#161b22", accent, 0.0))
+                elif slot == 1:
+                    self.deck.set_key_image(slot, self.render_key(title, subtitle, "#161b22", accent, 0.0))
+                else:
+                    self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#1e252e", 0.0))
+        except Exception:
+            pass
+
+    async def _level_reporter_loop(self, transceiver: Aes67Transceiver):
+        while self.ws is not None:
+            try:
+                await self.send({
+                    "type": "audio:level",
+                    "channelId": self.channel_id,
+                    "inputDbfs": round(float(transceiver.tx_dbfs), 1),
+                    "outputDbfs": round(float(transceiver.rx_dbfs), 1),
+                })
+                # Gentle decay toward -60 dBFS when silent
+                transceiver.tx_dbfs = max(-60.0, transceiver.tx_dbfs - 2.5)
+                transceiver.rx_dbfs = max(-60.0, transceiver.rx_dbfs - 2.5)
+            except Exception:
+                break
+            await asyncio.sleep(0.12)
+
     async def run(self):
+        self.render_status_screen("INIT", "SCAN LAN")
         devices = detect_sbc_audio_devices()
         print(f"[audio] detected {len(devices)} audio devices on panel id '{DEVICE_PANEL_ID}':")
         for d in devices:
@@ -1279,8 +1333,10 @@ class KorsakStreamDeck:
 
         while True:
             if not ws_url:
+                self.render_status_screen("DISCOVER", "MDNS...")
                 ws_url, http_base = discover_korsak_endpoints()
                 if not ws_url:
+                    self.render_status_screen("NO SRV", "CHECK IP", "#ef4444")
                     await asyncio.sleep(3)
                     continue
                 if http_base:
@@ -1291,7 +1347,9 @@ class KorsakStreamDeck:
                     if initial_hw:
                         transceiver.apply_config(initial_hw)
 
+            level_task: Optional[asyncio.Task] = None
             try:
+                self.render_status_screen("CONNECT", ws_url.split("://")[-1][:12])
                 print(f"[ws] connecting to {ws_url} as hardwarePanelId='{DEVICE_PANEL_ID}' port='{self.channel_id}'")
                 async with websockets.connect(ws_url) as ws:
                     self.ws = ws
@@ -1299,6 +1357,7 @@ class KorsakStreamDeck:
                     if token:
                         await self.send({"type": "auth:token", "token": token})
                     await self._send_hello(devices)
+                    level_task = asyncio.create_task(self._level_reporter_loop(transceiver))
                     async for raw in ws:
                         msg = json.loads(raw)
                         mtype = msg.get("type")
@@ -1324,10 +1383,19 @@ class KorsakStreamDeck:
                         elif mtype == "error":
                             print(f"[ws] server error: {msg.get('message')}", file=sys.stderr)
             except Exception as exc:
-                print(f"[ws] reconnecting after error: {exc}", file=sys.stderr)
-                if not SERVER_WS:
+                msg_str = str(exc)
+                print(f"[ws] reconnecting after error: {msg_str}", file=sys.stderr)
+                self.render_status_screen("RETRY WS", msg_str[:12], "#ef4444")
+                if ws_url and ws_url.startswith("wss://") and ("WRONG_VERSION_NUMBER" in msg_str or "SSL" in msg_str):
+                    ws_url = "ws://" + ws_url[len("wss://"):]
+                    print(f"[ws] server control port is plain WS; switching to {ws_url}")
+                elif not SERVER_WS:
                     ws_url = None  # re-discover server IP on next attempt
                 await asyncio.sleep(2.5)
+            finally:
+                self.ws = None
+                if level_task is not None:
+                    level_task.cancel()
 
 
 def main():
@@ -1357,7 +1425,7 @@ if __name__ == "__main__":
       {
         filename: 'korsak-streamdeck.service',
         language: 'ini',
-        description: 'Linux systemd unit to auto-start the Stream Deck + AES67 SBC transceiver daemon.',
+        description: 'Copy to /etc/systemd/system/korsak-streamdeck.service, set User= to your Pi username, then run: sudo systemctl daemon-reload && sudo systemctl enable --now korsak-streamdeck',
         content: `[Unit]
 Description=Korsak Intercom Stream Deck & AES67 SBC Controller
 After=network-online.target sound.target pipewire.service

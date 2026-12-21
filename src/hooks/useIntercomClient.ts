@@ -196,6 +196,7 @@ export function useIntercomClient(): IntercomClient {
   const remotePeerChannelsRef = useRef<Map<string, string>>(new Map());
   const pendingIceCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const pendingRenegotiateRef = useRef<Set<string>>(new Set());
+  const remoteHardwareDbfsRef = useRef<Map<string, { db: number; at: number }>>(new Map());
 
   useEffect(() => {
     stateRef.current = state;
@@ -329,6 +330,14 @@ export function useIntercomClient(): IntercomClient {
         const db = rms > 0.001 ? Math.max(-60, Math.min(0, 20 * Math.log10(rms))) : -60;
         next[chId] = next[chId] !== undefined ? Math.max(next[chId], db) : db;
       }
+      const now = Date.now();
+      for (const [chId, hw] of remoteHardwareDbfsRef.current.entries()) {
+        if (now - hw.at < 1500) {
+          next[chId] = next[chId] !== undefined ? Math.max(next[chId], hw.db) : hw.db;
+        } else {
+          remoteHardwareDbfsRef.current.delete(chId);
+        }
+      }
       setLiveInputDbfs(next);
     };
 
@@ -336,6 +345,40 @@ export function useIntercomClient(): IntercomClient {
     const timer = window.setInterval(sampleLevels, 65);
     return () => window.clearInterval(timer);
   }, [meteringEnabled]);
+
+  // Tap local browser mic PCM into WebSocket bridge whenever mic is active & an AES67 hardware panel exists
+  useEffect(() => {
+    const hasAes67Panel = Boolean(
+      state?.channels.some(
+        (c) => c.id !== activePanelId && c.type === 'panel' && c.hardwareAudio?.aes67RxEnabled
+      )
+    );
+    if (!micActive || !hasAes67Panel) {
+      audioEngine.setPcmBridgeCallback(null);
+      return;
+    }
+    audioEngine.setPcmBridgeCallback((sampleRate, pcmBase64) => {
+      if (!micActiveRef.current) return;
+      const curState = stateRef.current;
+      const myId = activePanelRef.current;
+      if (!curState) return;
+      // Only send when at least one route from this panel to an AES67 panel (direct or via bus) is open
+      const shouldSend = curState.channels.some((dest) => {
+        if (dest.id === myId || dest.type !== 'panel' || !dest.hardwareAudio?.aes67RxEnabled) return false;
+        return computeIncomingAudioGain(curState, myId, dest.id).open;
+      });
+      if (!shouldSend) return;
+      send({
+        type: 'audio:pcm',
+        sourceId: myId,
+        sampleRate,
+        pcmBase64,
+      });
+    });
+    return () => {
+      audioEngine.setPcmBridgeCallback(null);
+    };
+  }, [activePanelId, micActive, send, state]);
 
   // Retry any autoplay-blocked unmuted remote audio elements on first/subsequent user interaction
   useEffect(() => {
@@ -611,6 +654,30 @@ export function useIntercomClient(): IntercomClient {
           } else if (msg.type === 'audio:chime') {
             if (soundEnabledRef.current) {
               audioEngine.playIntercomChime(msg.freqHz, -18, 130);
+            }
+          } else if (msg.type === 'audio:level') {
+            remoteHardwareDbfsRef.current.set(msg.channelId, {
+              db: msg.inputDbfs,
+              at: Date.now(),
+            });
+          } else if (msg.type === 'audio:pcm') {
+            const curState = stateRef.current;
+            const myId = activePanelRef.current;
+            const soloId = soloChannelRef.current;
+            let gainLinear = 0;
+            if (soloId) {
+              if (soloId === msg.sourceId) {
+                const ch = curState?.channels.find((c) => c.id === soloId);
+                if (ch && !ch.isMuted) {
+                  gainLinear = Math.min(1.5, dbToLinear(ch.inputGainDb || 0));
+                }
+              }
+            } else {
+              const route = computeIncomingAudioGain(curState, msg.sourceId, myId);
+              if (route.open) gainLinear = route.gainLinear;
+            }
+            if (gainLinear > 0.001) {
+              audioEngine.playRemotePcmFrame(msg.sourceId, msg.pcmBase64, msg.sampleRate, gainLinear);
             }
           } else if (msg.type === 'rtc:signal') {
             if (msg.fromChannelId) {

@@ -60,6 +60,10 @@ class LocalAudioEngine {
   private currentOutputDeviceId = '';
   private currentInputMode: SystemAudioInputMode = 'headset';
   private currentInputLabel = '';
+  private pcmBridgeCb: ((sampleRate: number, pcmBase64: string) => void) | null = null;
+  private pcmBridgeProc: ScriptProcessorNode | null = null;
+  private pcmBridgeSilentGain: GainNode | null = null;
+  private pcmNextPlayAt = new Map<string, number>();
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -247,6 +251,9 @@ class LocalAudioEngine {
       if (this.soloMonitorEnabled) {
         this.connectSoloMonitorNode();
       }
+      if (this.pcmBridgeCb) {
+        this.connectPcmBridgeNode();
+      }
       this.startMeterLoop();
     }
     return this.processedStream || rawStream;
@@ -386,6 +393,7 @@ class LocalAudioEngine {
       this.rafId = null;
     }
     this.disconnectSoloMonitorNode();
+    this.disconnectPcmBridgeNode();
     if (this.micStream) {
       this.micStream.getTracks().forEach((t) => t.stop());
       this.micStream = null;
@@ -548,6 +556,103 @@ class LocalAudioEngine {
     const effectiveDb = dimmed ? nominalDb + dimDb : nominalDb;
     const lin = Math.min(0.18, dbToLinear(effectiveDb));
     this.pgmGain.gain.setTargetAtTime(Math.max(0.0001, lin), this.ctx.currentTime, 0.035);
+  }
+
+  private disconnectPcmBridgeNode() {
+    if (this.pcmBridgeProc) {
+      try {
+        this.pcmBridgeProc.onaudioprocess = null;
+        this.pcmBridgeProc.disconnect();
+      } catch { /* noop */ }
+      this.pcmBridgeProc = null;
+    }
+    if (this.pcmBridgeSilentGain) {
+      try { this.pcmBridgeSilentGain.disconnect(); } catch { /* noop */ }
+      this.pcmBridgeSilentGain = null;
+    }
+  }
+
+  private connectPcmBridgeNode() {
+    if (!this.ctx || !this.limiterNode || !this.pcmBridgeCb) return;
+    if (this.pcmBridgeProc) return;
+    const targetRate = 16000;
+    const proc = this.ctx.createScriptProcessor(2048, 1, 1);
+    const silent = this.ctx.createGain();
+    silent.gain.value = 0;
+    const srcRate = this.ctx.sampleRate;
+    let phase = 0;
+
+    proc.onaudioprocess = (ev) => {
+      const cb = this.pcmBridgeCb;
+      if (!cb) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      const outSamples: number[] = [];
+      for (let i = 0; i < input.length; i++) {
+        phase += targetRate;
+        if (phase >= srcRate) {
+          phase -= srcRate;
+          outSamples.push(Math.max(-1, Math.min(1, input[i])));
+        }
+      }
+      if (outSamples.length === 0) return;
+      const bytes = new Uint8Array(outSamples.length * 2);
+      const view = new DataView(bytes.buffer);
+      for (let i = 0; i < outSamples.length; i++) {
+        view.setInt16(i * 2, Math.round(outSamples[i] * 32767), true);
+      }
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      cb(targetRate, btoa(bin));
+    };
+
+    this.limiterNode.connect(proc);
+    proc.connect(silent);
+    silent.connect(this.ctx.destination);
+    this.pcmBridgeProc = proc;
+    this.pcmBridgeSilentGain = silent;
+  }
+
+  public setPcmBridgeCallback(cb: ((sampleRate: number, pcmBase64: string) => void) | null) {
+    this.pcmBridgeCb = cb;
+    if (cb) {
+      this.connectPcmBridgeNode();
+    } else {
+      this.disconnectPcmBridgeNode();
+    }
+  }
+
+  /** Play incoming AES67 PCM frame bridged from a hardware SBC panel. */
+  public playRemotePcmFrame(sourceId: string, pcmBase64: string, sampleRate: number, gainLinear: number) {
+    if (gainLinear <= 0.001) return;
+    const ctx = this.ensureContext();
+    if (!ctx || ctx.state !== 'running') return;
+    let raw: string;
+    try {
+      raw = atob(pcmBase64);
+    } catch {
+      return;
+    }
+    const sampleCount = Math.floor(raw.length / 2);
+    if (sampleCount <= 0) return;
+    const buf = ctx.createBuffer(1, sampleCount, Math.max(8000, Math.min(96000, sampleRate)));
+    const chData = buf.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      const lo = raw.charCodeAt(i * 2);
+      const hi = raw.charCodeAt(i * 2 + 1);
+      let s = (hi << 8) | lo;
+      if (s & 0x8000) s -= 0x10000;
+      chData[i] = (s / 32768) * Math.min(1.5, gainLinear);
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    const now = ctx.currentTime;
+    let startAt = this.pcmNextPlayAt.get(sourceId) ?? now + 0.025;
+    if (startAt < now || startAt > now + 0.35) {
+      startAt = now + 0.025;
+    }
+    src.start(startAt);
+    this.pcmNextPlayAt.set(sourceId, startAt + buf.duration);
   }
 }
 

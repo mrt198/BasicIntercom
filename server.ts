@@ -47,6 +47,7 @@ import {
   generateRavennaAnnouncement,
   generateSapPacket,
   generateSdp,
+  dbToLinear,
   MIN_GAIN_DB,
   MAX_GAIN_DB,
 } from './src/types/intercom';
@@ -97,6 +98,7 @@ import {
   regenerateDefaultPanelTls,
   revertToDefaultPanelTls,
 } from './server/tlsStore';
+import { Aes67BridgeService } from './server/aes67Bridge';
 
 const PORT = 3000;
 
@@ -883,7 +885,56 @@ function recordSwap(action: IntercomState['swapLog'][number]['action'], summary:
   pushEngineLog('debug', action, summary);
 }
 
+const lastLevelRelayAt = new Map<string, number>();
+
+function broadcastToBrowsers(msg: ServerMessage) {
+  const payload = JSON.stringify(msg);
+  const authRequired = getSecuritySettings().requirePanelAuth && listPanelUsers().length > 0;
+  for (const { ws, user, peer } of clients.values()) {
+    if (ws.readyState !== WebSocket.OPEN) continue;
+    const ct = peer?.clientType;
+    if (ct === 'streamdeck' || ct === 'aes67-bridge') {
+      continue;
+    }
+    if (authRequired && (!user || user.mustChangePassword)) continue;
+    ws.send(payload);
+  }
+}
+
+const aes67Bridge = new Aes67BridgeService(
+  () => {
+    const raw = (generalSettings.bindInterface || '').trim();
+    if (raw && raw !== '0.0.0.0' && raw !== '::' && raw !== 'localhost' && !raw.startsWith('127.')) {
+      return raw;
+    }
+    return detectPrimaryIpv4();
+  },
+  (channelId, sampleRate, pcmBase64) => {
+    broadcastToBrowsers({
+      type: 'audio:pcm',
+      sourceId: channelId,
+      sampleRate,
+      pcmBase64,
+    });
+  },
+  (channelId, inputDbfs, outputDbfs) => {
+    const now = Date.now();
+    const prev = lastLevelRelayAt.get(channelId) || 0;
+    if (now - prev < 90) return;
+    lastLevelRelayAt.set(channelId, now);
+    broadcastToBrowsers({
+      type: 'audio:level',
+      channelId,
+      inputDbfs: Number(inputDbfs.toFixed(1)),
+      outputDbfs: Number(outputDbfs.toFixed(1)),
+    });
+  }
+);
+
 function broadcast(msg: ServerMessage) {
+  if (msg.type === 'state:delta') {
+    aes67Bridge.syncChannels(msg.state.channels);
+  }
   const payload = JSON.stringify(msg);
   const authRequired = getSecuritySettings().requirePanelAuth && listPanelUsers().length > 0;
   for (const { ws, user } of clients.values()) {
@@ -1481,6 +1532,8 @@ const PANEL_PORT_ALLOWED_WS_TYPES = new Set<ClientMessage['type']>([
   'panel:setLayout',
   'panel:resetLayout',
   'audio:chime',
+  'audio:level',
+  'audio:pcm',
   'rtc:signal',
 ]);
 
@@ -2257,6 +2310,69 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         destId: msg.destId,
         freqHz: msg.freqHz ?? 660,
       });
+      break;
+    }
+
+    case 'audio:level': {
+      const chId = sanitizeStr(msg.channelId, 48, '');
+      if (!chId || !state.channels.some((c) => c.id === chId)) break;
+      const inDb = clampNum(msg.inputDbfs, -60, 0, -60);
+      const outDb = clampNum(msg.outputDbfs ?? -60, -60, 0, -60);
+      aes67Bridge.recordWsLevel(chId, inDb, outDb);
+      const now = Date.now();
+      const prev = lastLevelRelayAt.get(chId) || 0;
+      if (now - prev >= 90) {
+        lastLevelRelayAt.set(chId, now);
+        broadcastToBrowsers({
+          type: 'audio:level',
+          channelId: chId,
+          inputDbfs: Number(inDb.toFixed(1)),
+          outputDbfs: Number(outDb.toFixed(1)),
+        });
+      }
+      break;
+    }
+
+    case 'audio:pcm': {
+      const srcId = sanitizeStr(msg.sourceId, 48, '');
+      if (!srcId || typeof msg.pcmBase64 !== 'string' || msg.pcmBase64.length === 0) break;
+      const sr = Math.round(clampNum(msg.sampleRate, 8000, 96000, 16000));
+      const srcCh = state.channels.find((c) => c.id === srcId);
+      if (!srcCh || srcCh.isMuted) break;
+      const srcInGain = srcCh.inputGainDb || 0;
+
+      // Fan out to every hardware AES67 panel with an open, unmuted crosspoint from srcId
+      for (const dest of state.channels) {
+        if (dest.id === srcId || dest.type !== 'panel' || !dest.hardwareAudio?.aes67RxEnabled) continue;
+        if (dest.isMuted) continue;
+        let effDb: number | null = null;
+        const direct = state.crosspoints[crosspointKey(srcId, dest.id)];
+        if (direct && !direct.muted && direct.gainDb > MIN_GAIN_DB && direct.active) {
+          effDb = direct.gainDb + (direct.isDimmed ? direct.dimDb : 0);
+        }
+        // Also check shared partyline/group buses where src talks into bus & dest listens
+        if (effDb === null) {
+          for (const bus of state.channels) {
+            if (bus.type !== 'partyline' && bus.type !== 'group') continue;
+            if (bus.isMuted) continue;
+            const toBus = state.crosspoints[crosspointKey(srcId, bus.id)];
+            const fromBus = state.crosspoints[crosspointKey(bus.id, dest.id)];
+            if (
+              toBus &&
+              toBus.active &&
+              !toBus.muted &&
+              toBus.gainDb > MIN_GAIN_DB &&
+              (!fromBus || (!fromBus.muted && fromBus.gainDb > MIN_GAIN_DB))
+            ) {
+              effDb = toBus.gainDb + (fromBus ? fromBus.gainDb : 0);
+              break;
+            }
+          }
+        }
+        if (effDb === null) continue;
+        const totalDb = effDb + srcInGain + (dest.outputGainDb || 0);
+        aes67Bridge.sendBrowserPcmToPanel(dest.id, msg.pcmBase64, sr, Math.min(2, dbToLinear(totalDb)));
+      }
       break;
     }
 
@@ -3367,7 +3483,8 @@ async function startServer() {
       httpPort: generalSettings.httpControlPort,
       wsPort: generalSettings.wsPort,
       wsPath: generalSettings.wsPath,
-      tlsEnabled: getSecuritySettings().requireEncryptedExternal,
+      // Control console /ws runs plain HTTP/WS (port 3000); HTTPS is only on the Virtual Panel port (3080).
+      tlsEnabled: false,
     }),
     (panel) => {
       const boundId = hardwarePanelBindings.get(panel.id);
@@ -3383,6 +3500,10 @@ async function startServer() {
 
   app.get('/api/mdns/config', (_req, res) => {
     res.json(mdnsService.getStatus());
+  });
+
+  app.get('/api/aes67-bridge/status', (_req, res) => {
+    res.json({ channels: aes67Bridge.getStatus() });
   });
 
   app.put('/api/mdns/config', (req, res) => {
@@ -4734,6 +4855,7 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Korsak Intercom control console listening on http://0.0.0.0:${PORT}`);
+    aes67Bridge.syncChannels(state.channels);
     mdnsService.start();
   });
 
