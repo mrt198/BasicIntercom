@@ -23,6 +23,7 @@ import {
   PhoneOff,
   Delete,
   X,
+  Keyboard,
 } from 'lucide-react';
 import {
   type AuthSession,
@@ -41,6 +42,18 @@ import {
 } from '../types/intercom';
 import { audioEngine } from '../utils/audioUtils';
 import type { EndpointDetectionResult } from '../utils/panelDetect';
+import {
+  type PanelShortcutConfig,
+  buildShortcutTargets,
+  deduplicateBindings,
+  formatShortcutBadge,
+  formatShortcutCode,
+  generatePresetBindings,
+  getKeyActionId,
+  isModifierCode,
+  loadPanelShortcuts,
+  savePanelShortcuts,
+} from '../utils/panelShortcuts';
 
 interface VirtualPanelProps {
   state: IntercomState;
@@ -135,6 +148,18 @@ export function VirtualPanel({
   const smartLatchedBeforeDownRef = useRef<Record<string, boolean>>({});
   const smartIgnoreNextUpRef = useRef<Record<string, boolean>>({});
   const observedActiveLatchesRef = useRef<Set<string>>(new Set());
+
+  // Configurable per-panel keyboard shortcuts (persisted in localStorage)
+  const [shortcutCfg, setShortcutCfg] = useState<PanelShortcutConfig>({
+    enabled: false,
+    preset: 'numpad',
+    bindings: {},
+  });
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [capturingActionId, setCapturingActionId] = useState<string | null>(null);
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const activeKbHoldRef = useRef<Map<string, () => void>>(new Map());
+  const shortcutsLoadedForRef = useRef<string | null>(null);
 
   // Panel Authentication & Encryption state (Bearer token kept strictly in React memory)
   const [security, setSecurity] = useState<SecuritySettings | null>(null);
@@ -535,6 +560,209 @@ export function VirtualPanel({
     window.setTimeout(() => onSetTalk(other.id, activePanel.id, false), 1400);
   };
 
+  const shortcutTargets = useMemo(
+    () => buildShortcutTargets(keys, state.channels),
+    [keys, state.channels]
+  );
+
+  // Reverse map: KeyboardEvent.code -> actionId (guaranteed unique)
+  const codeToActionId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [actionId, code] of Object.entries(shortcutCfg.bindings)) {
+      if (code && !map.has(code)) map.set(code, actionId);
+    }
+    return map;
+  }, [shortcutCfg.bindings]);
+
+  // Load shortcuts whenever the active panel changes
+  useEffect(() => {
+    if (!activePanel) return;
+    if (shortcutsLoadedForRef.current === activePanel.id) return;
+    shortcutsLoadedForRef.current = activePanel.id;
+    setShortcutCfg(loadPanelShortcuts(activePanel.id, shortcutTargets));
+    setCapturingActionId(null);
+    setShortcutError(null);
+  }, [activePanel, shortcutTargets]);
+
+  const updateShortcutCfg = (next: PanelShortcutConfig) => {
+    const clean: PanelShortcutConfig = {
+      enabled: next.enabled,
+      preset: next.preset,
+      bindings: deduplicateBindings(next.bindings),
+    };
+    setShortcutCfg(clean);
+    if (activePanel) savePanelShortcuts(activePanel.id, clean);
+  };
+
+  const applyShortcutPreset = (preset: 'numpad' | 'first-char') => {
+    setShortcutError(null);
+    setCapturingActionId(null);
+    updateShortcutCfg({
+      ...shortcutCfg,
+      preset,
+      bindings: generatePresetBindings(preset, shortcutTargets),
+    });
+  };
+
+  const clearAllShortcuts = () => {
+    setShortcutError(null);
+    setCapturingActionId(null);
+    updateShortcutCfg({
+      ...shortcutCfg,
+      preset: 'custom',
+      bindings: {},
+    });
+  };
+
+  // Key capture mode inside Keyboard Shortcuts modal (strict duplicate rejection)
+  useEffect(() => {
+    if (!shortcutsModalOpen || !capturingActionId) return;
+    const onCaptureKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setCapturingActionId(null);
+        setShortcutError(null);
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        const nextBindings = { ...shortcutCfg.bindings };
+        delete nextBindings[capturingActionId];
+        updateShortcutCfg({ ...shortcutCfg, preset: 'custom', bindings: nextBindings });
+        setCapturingActionId(null);
+        setShortcutError(null);
+        return;
+      }
+      if (isModifierCode(e.code)) return;
+
+      const existingOwner = Object.entries(shortcutCfg.bindings).find(
+        ([aid, code]) => code === e.code && aid !== capturingActionId
+      );
+      if (existingOwner) {
+        const ownerItem = shortcutTargets.find((t) => t.actionId === existingOwner[0]);
+        const ownerName = ownerItem ? ownerItem.label : existingOwner[0];
+        setShortcutError(
+          `"${formatShortcutCode(e.code)}" is already assigned to ${ownerName}. Choose a different key or clear it first.`
+        );
+        return;
+      }
+
+      updateShortcutCfg({
+        ...shortcutCfg,
+        preset: 'custom',
+        bindings: { ...shortcutCfg.bindings, [capturingActionId]: e.code },
+      });
+      setCapturingActionId(null);
+      setShortcutError(null);
+    };
+    window.addEventListener('keydown', onCaptureKey, true);
+    return () => window.removeEventListener('keydown', onCaptureKey, true);
+  });
+
+  // Live keyboard shortcut execution (PTT hold, Latch toggle, Listen-Only, Vol +/-, Reply, Level, Mic)
+  useEffect(() => {
+    if (!activePanel || !shortcutCfg.enabled || shortcutsModalOpen || capturingActionId || sipModalOpen || authRequiredAndLocked) {
+      if (activeKbHoldRef.current.size > 0) {
+        activeKbHoldRef.current.forEach((release) => release());
+        activeKbHoldRef.current.clear();
+      }
+      return;
+    }
+
+    const isEditableElement = (el: EventTarget | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      return el.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (isEditableElement(e.target)) return;
+      const actionId = codeToActionId.get(e.code);
+      if (!actionId) return;
+
+      e.preventDefault();
+
+      if (actionId === 'builtin:level-mode') {
+        setLevelMode((v) => !v);
+        return;
+      }
+      if (actionId === 'builtin:mic-toggle') {
+        void onToggleMic(selectedInput || undefined, inputMode);
+        return;
+      }
+      if (actionId === 'builtin:reply') {
+        if (!replyRecord) return;
+        const callerId = replyRecord.lastCallerId;
+        onSetTalk(activePanel.id, callerId, true);
+        activeKbHoldRef.current.set(e.code, () => onSetTalk(activePanel.id, callerId, false));
+        return;
+      }
+
+      const item = shortcutTargets.find((t) => t.actionId === actionId);
+      if (!item || !item.keyConfig) return;
+      const k = item.keyConfig;
+      const act = k.action ?? (k.targetId ? 'channel' : 'empty');
+
+      if (act === 'volume-up' || act === 'volume-down') {
+        const delta = act === 'volume-up' ? 5 : -5;
+        onSetMasterVolumePct?.(Math.max(0, Math.min(100, masterVolumePct + delta)));
+        return;
+      }
+      if (act === 'sip-dial') {
+        if (k.sipNumber && onSipCall) {
+          onSipCall(k.sipNumber, activePanel.id, activePanel.id);
+        } else {
+          setSipBridgeId(activePanel.id);
+          setSipModalOpen(true);
+        }
+        return;
+      }
+      if (!k.targetId) return;
+      const tid = k.targetId;
+
+      if (act === 'listen-only') {
+        toggleListenOnKey(k, tid);
+        return;
+      }
+      if (act === 'default-talk' || k.mode === 'latch') {
+        handleLatchToggle(tid);
+        return;
+      }
+      if (k.mode === 'smart') {
+        handleSmartDown(tid);
+        activeKbHoldRef.current.set(e.code, () => handleSmartUp(k, tid));
+        return;
+      }
+      // Momentary / Both / Default-Listen -> crisp hold-to-talk from keyboard
+      onSetTalk(activePanel.id, tid, true);
+      activeKbHoldRef.current.set(e.code, () => onSetTalk(activePanel.id, tid, false));
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      const release = activeKbHoldRef.current.get(e.code);
+      if (release) {
+        activeKbHoldRef.current.delete(e.code);
+        release();
+      }
+    };
+
+    const onBlur = () => {
+      activeKbHoldRef.current.forEach((release) => release());
+      activeKbHoldRef.current.clear();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  });
+
   const isReplying = Boolean(
     activePanel &&
       replyRecord &&
@@ -635,6 +863,24 @@ export function VirtualPanel({
           >
             {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-[#22c55e]" /> : <VolumeX className="w-3.5 h-3.5 text-[#64748b]" />}
             Audio Cue
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShortcutError(null);
+              setCapturingActionId(null);
+              setShortcutsModalOpen(true);
+            }}
+            className={`flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              shortcutCfg.enabled
+                ? 'bg-[#38bdf8]/12 border-[#38bdf8]/70 text-[#bae6fd]'
+                : 'bg-[#12161b] border-[#2b333e] text-[#cbd5e1] hover:border-[#4b5563]'
+            }`}
+            title="Configure keyboard shortcuts (Numpad or First-Character presets, or turn off)"
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+            {shortcutCfg.enabled ? 'Keys On' : 'Keys Off'}
           </button>
 
           {onOpenPanelConfig && !panelOnly && (
@@ -1006,6 +1252,11 @@ export function VirtualPanel({
               >
                 <CornerUpLeft className="w-4 h-4" />
                 {isReplying ? `Replying to ${replyRecord?.lastCallerLabel}` : 'Reply'}
+                {shortcutCfg.enabled && shortcutCfg.bindings['builtin:reply'] && (
+                  <kbd className="ml-1 px-1.5 py-0.5 rounded border border-[#f43f5e]/50 bg-black/30 font-mono text-[10px] leading-none text-[#fecdd3]">
+                    {formatShortcutBadge(shortcutCfg.bindings['builtin:reply'])}
+                  </kbd>
+                )}
               </button>
             </div>
           </div>
@@ -1016,13 +1267,19 @@ export function VirtualPanel({
               const action = k.action ?? (k.targetId ? 'channel' : 'empty');
               if (action === 'volume-up' || action === 'volume-down') {
                 const delta = action === 'volume-up' ? 5 : -5;
+                const scBadge = shortcutCfg.enabled ? formatShortcutBadge(shortcutCfg.bindings[getKeyActionId(k)]) : '';
                 return (
                   <button
                     key={`sys-${k.slot}`}
                     type="button"
                     onClick={() => onSetMasterVolumePct?.(Math.max(0, Math.min(100, masterVolumePct + delta)))}
-                    className="flex flex-col items-center justify-center gap-2 rounded-md border border-[#f59e0b]/60 bg-[#241b09] hover:bg-[#33250c] p-4 cursor-pointer"
+                    className="relative flex flex-col items-center justify-center gap-2 rounded-md border border-[#f59e0b]/60 bg-[#241b09] hover:bg-[#33250c] p-4 cursor-pointer"
                   >
+                    {scBadge && (
+                      <kbd className="absolute top-2 right-2 px-1.5 py-0.5 rounded border border-[#f59e0b]/50 bg-[#0b0e11] font-mono text-[10px] leading-none text-[#fde047]">
+                        {scBadge}
+                      </kbd>
+                    )}
                     <Volume2 className="w-5 h-5 text-[#f59e0b]" />
                     <div className="font-mono text-sm font-bold text-[#fef3c7]">
                       {k.customLabel || (action === 'volume-up' ? 'VOL +' : 'VOL -')}
@@ -1035,6 +1292,7 @@ export function VirtualPanel({
               }
               if (action === 'sip-dial') {
                 const activeCount = sipState?.activeCalls?.length || 0;
+                const scBadge = shortcutCfg.enabled ? formatShortcutBadge(shortcutCfg.bindings[getKeyActionId(k)]) : '';
                 return (
                   <button
                     key={`sys-${k.slot}`}
@@ -1047,12 +1305,17 @@ export function VirtualPanel({
                         setSipModalOpen(true);
                       }
                     }}
-                    className={`flex flex-col items-center justify-center gap-2 rounded-md border p-4 cursor-pointer ${
+                    className={`relative flex flex-col items-center justify-center gap-2 rounded-md border p-4 cursor-pointer ${
                       activeCount > 0
                         ? 'border-[#22c55e] bg-[#0c2317] text-[#86efac]'
                         : 'border-[#38bdf8]/70 bg-[#0d2231] hover:bg-[#123045] text-[#bae6fd]'
                     }`}
                   >
+                    {scBadge && (
+                      <kbd className="absolute top-2 right-2 px-1.5 py-0.5 rounded border border-[#38bdf8]/50 bg-[#0b0e11] font-mono text-[10px] leading-none text-[#bae6fd]">
+                        {scBadge}
+                      </kbd>
+                    )}
                     <Phone className="w-5 h-5" />
                     <div className="font-mono text-sm font-bold">
                       {k.customLabel || (k.sipNumber ? `DIAL ${k.sipNumber}` : 'SIP DIAL')}
@@ -1167,8 +1430,18 @@ export function VirtualPanel({
                       </div>
                     </div>
                     <div className="font-mono text-[11px] tabular-nums shrink-0 text-right">
-                      <div className={levelMode ? 'text-[#fde047] font-semibold' : 'text-[#8e99a8]'}>
-                        {formatGainDb(gainDb, xp?.muted)} dB
+                      <div className="flex items-center justify-end gap-1.5">
+                        {shortcutCfg.enabled && shortcutCfg.bindings[getKeyActionId(k)] && (
+                          <kbd
+                            className="px-1.5 py-0.5 rounded border border-[#38bdf8]/50 bg-[#0b0e11] font-mono text-[9px] font-semibold leading-none text-[#7dd3fc]"
+                            title={`Keyboard shortcut: ${formatShortcutCode(shortcutCfg.bindings[getKeyActionId(k)])}`}
+                          >
+                            {formatShortcutBadge(shortcutCfg.bindings[getKeyActionId(k)])}
+                          </kbd>
+                        )}
+                        <span className={levelMode ? 'text-[#fde047] font-semibold' : 'text-[#8e99a8]'}>
+                          {formatGainDb(gainDb, xp?.muted)} dB
+                        </span>
                       </div>
                       <div className="text-[10px] text-[#64748b] capitalize">
                         {smartToast || (k.mode === 'smart' ? 'Smart Key' : target.type)}
@@ -1530,6 +1803,11 @@ export function VirtualPanel({
                             <span className="w-2 h-2 rounded-sm shrink-0" style={{ backgroundColor: k.customColor }} />
                           )}
                           <span className="truncate">{k.customLabel || target.label}</span>
+                          {shortcutCfg.enabled && shortcutCfg.bindings[getKeyActionId(k)] && (
+                            <kbd className="px-1 py-0.5 rounded border border-[#38bdf8]/50 bg-[#0b0e11] font-mono text-[9px] leading-none text-[#7dd3fc] shrink-0">
+                              {formatShortcutBadge(shortcutCfg.bindings[getKeyActionId(k)])}
+                            </kbd>
+                          )}
                         </div>
                         <div className="text-[11px] truncate flex items-center flex-wrap gap-1 mt-0.5">
                           {isTalking && (
@@ -1850,6 +2128,160 @@ export function VirtualPanel({
                 <PhoneOff className="w-3.5 h-3.5" />
                 Hang Up
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {shortcutsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => {
+            setCapturingActionId(null);
+            setShortcutError(null);
+            setShortcutsModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-[540px] max-h-[85vh] bg-[#11161d] border border-[#2a3340] rounded-lg p-5 flex flex-col gap-4 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#f8fafc]">
+                  <Keyboard className="w-4 h-4 text-[#38bdf8]" />
+                  Keyboard Shortcuts — {activePanel.label}
+                </div>
+                <p className="text-xs text-[#8e99a8] mt-0.5">
+                  Shortcuts are saved per panel station in this browser. Duplicate key bindings are blocked automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCapturingActionId(null);
+                  setShortcutError(null);
+                  setShortcutsModalOpen(false);
+                }}
+                className="p-1 text-[#94a3b8] hover:text-white cursor-pointer"
+                aria-label="Close keyboard shortcuts"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Enable Toggle & Presets */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#232a33]">
+              <label className="flex items-center gap-2 text-xs text-[#e6ecf2] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={shortcutCfg.enabled}
+                  onChange={(e) => updateShortcutCfg({ ...shortcutCfg, enabled: e.target.checked })}
+                  className="accent-[#38bdf8] cursor-pointer"
+                />
+                Enable Keyboard Shortcuts
+              </label>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => applyShortcutPreset('numpad')}
+                  className={`px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer ${
+                    shortcutCfg.preset === 'numpad'
+                      ? 'bg-[#38bdf8]/15 border-[#38bdf8] text-[#bae6fd]'
+                      : 'bg-[#181d24] border-[#2b333e] text-[#cbd5e1] hover:border-[#4b5563]'
+                  }`}
+                >
+                  Numberpad Preset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyShortcutPreset('first-char')}
+                  className={`px-2.5 py-1.5 rounded border text-xs font-medium cursor-pointer ${
+                    shortcutCfg.preset === 'first-char'
+                      ? 'bg-[#38bdf8]/15 border-[#38bdf8] text-[#bae6fd]'
+                      : 'bg-[#181d24] border-[#2b333e] text-[#cbd5e1] hover:border-[#4b5563]'
+                  }`}
+                >
+                  First-Char Preset
+                </button>
+                <button
+                  type="button"
+                  onClick={clearAllShortcuts}
+                  className="px-2.5 py-1.5 rounded border border-[#2b333e] bg-[#181d24] text-xs text-[#94a3b8] hover:text-[#fca5a5] hover:border-[#ef4444]/60 cursor-pointer"
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+
+            {shortcutError && (
+              <div className="px-3 py-2 rounded border border-[#ef4444]/60 bg-[#2a1215] text-xs text-[#fca5a5]">
+                {shortcutError}
+              </div>
+            )}
+
+            {/* Binding Rows */}
+            <div className="flex flex-col gap-1.5 overflow-y-auto pr-1 min-h-0">
+              {shortcutTargets.map((item) => {
+                const boundCode = shortcutCfg.bindings[item.actionId];
+                const isCapturing = capturingActionId === item.actionId;
+                return (
+                  <div
+                    key={item.actionId}
+                    className={`flex items-center justify-between gap-3 px-3 py-2 rounded border ${
+                      isCapturing
+                        ? 'bg-[#0e2235] border-[#38bdf8]'
+                        : 'bg-[#0b0e11] border-[#1f2630]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#f3f6fa] truncate">
+                        {item.label}
+                      </div>
+                      <div className="text-[11px] text-[#8e99a8] truncate">{item.detail}</div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShortcutError(null);
+                          setCapturingActionId(isCapturing ? null : item.actionId);
+                        }}
+                        className={`min-w-[104px] px-2.5 py-1.5 rounded border font-mono text-xs cursor-pointer ${
+                          isCapturing
+                            ? 'bg-[#38bdf8] border-[#38bdf8] text-[#0b0e11] font-semibold'
+                            : boundCode
+                            ? 'bg-[#181d24] border-[#334155] text-[#7dd3fc] hover:border-[#38bdf8]'
+                            : 'bg-[#12161b] border-dashed border-[#334155] text-[#64748b] hover:text-[#cbd5e1]'
+                        }`}
+                      >
+                        {isCapturing ? 'Press key…' : boundCode ? formatShortcutCode(boundCode) : 'Unassigned'}
+                      </button>
+                      {boundCode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextBindings = { ...shortcutCfg.bindings };
+                            delete nextBindings[item.actionId];
+                            updateShortcutCfg({ ...shortcutCfg, preset: 'custom', bindings: nextBindings });
+                            setShortcutError(null);
+                          }}
+                          className="p-1.5 rounded border border-[#232a33] text-[#64748b] hover:text-[#fca5a5] hover:border-[#ef4444]/60 cursor-pointer"
+                          title="Remove shortcut"
+                          aria-label={`Clear shortcut for ${item.label}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="text-[11px] text-[#64748b] pt-2 border-t border-[#232a33]">
+              Click any key box to rebind · <span className="font-mono text-[#94a3b8]">Backspace/Delete</span> clears · <span className="font-mono text-[#94a3b8]">Esc</span> cancels. Ignored while typing in inputs or when the SIP keypad is open.
             </div>
           </div>
         </div>
