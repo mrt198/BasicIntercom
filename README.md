@@ -354,4 +354,37 @@ Open **Meterbridge** (`channels` permission required; **Solo** restricted strict
 | `/api/codebases`, `/api/download/:bundleId/:filename`, `/api/deb/info`, `/api/download/deb/:filename` | GET | Download engine/controller bundles and prebuilt AMD64 `.deb` package |
 | `/api/readme`, `/api/manual` | GET | Raw `README.md` and `USER_MANUAL.md` documentation |
 
+---
+
+## 11. Unicast Default, Audio Encryption, SIP Telephone & ESP32-P4 PoE Panel
+
+### 11.1 Unicast Default (with Optional Multicast)
+Hardware panels (Raspberry Pi / SBC / Stream Deck / ESP32-P4) now default to **Unicast** UDP RTP for both **Send (TX)** and **Return (RX)** audio so they work out of the box on unmanaged switches without IGMP flooding. Toggle either direction to **Multicast** in **Panel Config → Hardware SBC Audio & AES67** (or per-port in **Channels & 4-Wire**).
+
+### 11.2 Optional Audio Encryption Analysis (AES67 / ST 2110-30 & CPU Load)
+- **Standards note:** Neither **AES67** nor **SMPTE ST 2110-30** encrypts media on the wire by default (both carry clear L16/L24 RTP). Broadcast facilities normally use **SRTP (RFC 3711)** + **AMWA BCP-003** for key management/control or isolated AoIP VLANs.
+- **CPU headroom at mono 48 kHz L24 (`1.152 Mbps` / `144 KB/s` per direction):**
+  - **ESP32-P4**: Dedicated **hardware AES-128/256 DMA accelerator** — `< 5%` CPU overhead with `aes-128-gcm`.
+  - **Raspberry Pi 2 & NanoPi NEO2**: Easily run **`chacha20-poly1305`** or software **`aes-128-gcm`** at `~2–6%` of one core.
+- **Korsak wire format:** Optional AEAD encryption (`none` default, `aes-128-gcm`, `chacha20-poly1305`) keeps the 12-byte RTP header as AAD, derives the key via `SHA-256(psk)`, uses a 12-byte nonce (`"KR" + rtp_header[2:12]`), and appends the 16-byte authentication tag. On SBCs using encrypted mode, install `pip install cryptography`. Keep encryption set to **`none`** for interoperability with third-party Dante/AES67 hardware.
+
+### 11.3 SIP Telephone, Master Volume & New Key Types
+- **SIP Telephone Page (`SIP` tab)**: Configure a SIP trunk/account, place/receive calls, hold/mute/DTMF, bridge calls onto any intercom channel or partyline, manage speed dials, and inspect call history.
+- **New Key Types (Panel Config & Virtual/Stream Deck Panels)**:
+  - `sip-dial`: Dials a preset number or opens a numeric **Telephone Keypad** (in-panel modal on Virtual Panel, full key-grid dialpad on Stream Deck).
+  - `volume-up` / `volume-down`: Drives the overall **Master Volume** slider in Virtual Panels and **ALSA hardware mixer (`amixer`)** on Raspberry Pi / SBCs (software fallback if no mixer control exists).
+  - `listen-only`: Mutes/unmutes incoming listen without talkback (ideal for 4-wires and partylines).
+  - `default-talk` / `default-listen`: Starts latched ON (open talkback) or actively listening when the panel connects.
+- **Virtual Panel `−` / `+` Crosspoint Trim**: Flanking buttons beside every channel meter allow direct one-click gain adjustment.
+- **4-Wire Output Listen Configuration**: On output-capable `aes67` / `ifb` 4-wire ports in **Channels & 4-Wire**, expand **Listen Config** to select which incoming sources feed the output with per-source gain and TX/RX Unicast/Multicast toggles.
+- **Stream Deck Key Colour Fix**: Fixed clipped rectangle borders (`w-1, h-1`) and switched idle keys to vivid tinted fills using configured/channel/action colors.
+
+### 11.4 Waveshare ESP32-P4-ETH PoE Panel & 3D-Printable Case
+Download the complete ESP-IDF v5.4+ bundle from **Hardware & Code → Waveshare ESP32-P4-ETH PoE + 240×240 IPS Panel** (`/api/download/esp32-p4-poe/...`):
+- `CMakeLists.txt`, `main/CMakeLists.txt`, `sdkconfig.defaults`
+- `main/korsak_esp32p4.c` (EMAC/IP101 PoE Ethernet, onboard ES8311 codec, AES67 unicast/multicast + HW AES-128-GCM, mDNS, WebSocket, ST7789 240×240 IPS color tally UI, 6 tactile buttons)
+- `BUILD_GUIDE_ESP32P4.md` (BOM, wiring table, ESP-IDF build/flash steps, STL export commands)
+- `korsak_esp32p4_enclosure.scad` (parametric OpenSCAD 3D-printable front shell, backplate with PoE vents, and desk tilt stand)
+
 For step-by-step operator instructions, see **`USER_MANUAL.md`** (also available in-app under **Docs & README**).
+

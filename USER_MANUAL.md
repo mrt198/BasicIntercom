@@ -175,3 +175,17 @@ Open **Access Control** (Admin only):
 | **Multiple SBC panels all appear as Director (`dir`)** | Set a unique `KORSAK_PANEL_ID` per SBC (defaults to `sbc-<hostname>`), then use **Panel Config → mDNS / DNS-SD Discovery** to pick each panel's target **Panel Port** and click **Assign**. |
 | **USB headset (e.g., card 2 / `Seri`) has no audio or Meterbridge is flat** | Re-download the latest `korsak_streamdeck.py` (fixes ALSA `/proc/asound/cards` parsing and sends live `audio:level` telemetry to the Meterbridge). Confirm via `--list-audio`, make sure a crosspoint route is open and unmuted between the Virtual Panel (mic active) and the Pi 2 port, and check `GET /api/aes67-bridge/status` on the server. |
 | **Two-way WebRTC audio silent on one side** | Confirm the station's microphone toggle is active, check crosspoint cell unmuted/open in **Crosspoint Matrix**, and confirm `inputGainDb` / `outputGainDb` on **Meterbridge**. |
+
+---
+
+## 15. Unicast Default, Encryption, SIP Telephone, Volume & ESP32-P4 Panel
+
+- **Unicast vs Multicast**: Hardware panels default to **Unicast** for TX and RX audio. Switch either direction to **Multicast** under **Panel Config → Hardware SBC Audio & AES67** or **Channels & 4-Wire → Listen Config**.
+- **Optional Audio Encryption**: Leave set to **None** for standard AES67/ST 2110-30 interoperability. Select **AES-128-GCM** (hardware-accelerated on **ESP32-P4**) or **ChaCha20-Poly1305** (lightweight on **Pi 2 / NanoPi NEO2**) with a shared PSK for encrypted Korsak-to-Korsak links. On Raspberry Pi/SBCs, run `/opt/korsak/.venv/bin/pip install cryptography` when enabling encryption.
+- **SIP Telephone & Keypad**: Open the **SIP** tab to configure your SIP trunk, answer/dial/hold/mute calls, send DTMF, bridge calls into an intercom channel or partyline, and manage speed dials. Place a **SIP Dial** key on any panel to dial a preset number or open an on-panel numeric keypad (modal on Virtual Panel, key grid on Stream Deck).
+- **Master Volume & Crosspoint Trim**: Use the header **Master Volume** slider on Virtual Panels or assign **Volume + / Volume −** keys (drives ALSA `amixer` on Raspberry Pi/SBCs and master output level on Virtual Panels). Each Virtual Panel channel key also has **`−` / `+`** buttons beside its meter for direct crosspoint level control.
+- **New Key Types**: **Listen-Only** (no talkback TX), **Default Talk** (starts latched ON), and **Default Listen** (starts listening on load).
+- **4-Wire Output Listen Config**: In **Channels & 4-Wire**, click **Listen Config** on any `aes67` or `ifb` port to toggle which sources feed that output and adjust their levels.
+- **Stream Deck Key Colours**: Re-download the updated `korsak_streamdeck.py` and restart `korsak-streamdeck` so every button renders its configured vivid fill and full 4-sided border.
+- **Waveshare ESP32-P4-ETH PoE Panel**: Download firmware, build guide (`BUILD_GUIDE_ESP32P4.md`), and the parametric OpenSCAD 3D case (`korsak_esp32p4_enclosure.scad`) from **Hardware & Code → Waveshare ESP32-P4-ETH PoE + 240×240 IPS Panel**.
+

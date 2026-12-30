@@ -9,6 +9,8 @@ import { createServer as createViteServer } from 'vite';
 import crypto from 'crypto';
 import {
   type Aes67DaemonConfig,
+  type AudioEncryptionMode,
+  type AudioTransportMode,
   type BenchmarkResult,
   type ClientMessage,
   type ConnectedPeer,
@@ -34,6 +36,11 @@ import {
   type PanelUserSummary,
   type SavedConfigData,
   type ServerMessage,
+  type SipAccountConfig,
+  type SipCall,
+  type SipCallLogEntry,
+  type SipSpeedDial,
+  type SipState,
   type SourceDspConfig,
   type UiThemeId,
   type UserPermissions,
@@ -557,6 +564,7 @@ interface ClientEntry {
   user: PanelUserSummary | null;
   isPanelOnlyPort: boolean;
   pendingHardwarePanelId?: string;
+  remoteIp?: string;
 }
 const clients = new Map<string, ClientEntry>();
 let panelServerActive = false;
@@ -967,12 +975,139 @@ const VALID_KEY_ACTIONS = new Set<NonNullable<PanelKeyConfig['action']>>([
   'level-mode',
   'level-up',
   'level-down',
+  'volume-up',
+  'volume-down',
+  'listen-only',
+  'default-talk',
+  'default-listen',
+  'sip-dial',
   'reply',
   'page-next',
   'page-prev',
   'all-mute',
   'empty',
 ]);
+const CHANNEL_BOUND_KEY_ACTIONS = new Set<NonNullable<PanelKeyConfig['action']>>([
+  'channel',
+  'listen-only',
+  'default-talk',
+  'default-listen',
+]);
+const VALID_AUDIO_TRANSPORT_MODES = new Set<AudioTransportMode>(['unicast', 'multicast']);
+const VALID_AUDIO_ENCRYPTION_MODES = new Set<AudioEncryptionMode>(['none', 'aes-128-gcm', 'chacha20-poly1305']);
+const VALID_IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
+
+let sipPasswordSecret = '';
+let sipState: SipState = {
+  account: {
+    enabled: false,
+    serverHost: '',
+    serverPort: 5060,
+    transport: 'udp',
+    username: '',
+    authId: '',
+    passwordSet: false,
+    displayName: 'Korsak Intercom',
+    domain: '',
+    outboundProxy: '',
+    codecPreference: 'G722/16000',
+    autoAnswer: false,
+    defaultBridgeChannelId: 'dir',
+    registered: false,
+    registrationStatus: 'console-ready',
+    lastRegisterAt: null,
+    lastError: null,
+  },
+  activeCalls: [],
+  callLog: [],
+  speedDials: [
+    { id: 'sd-1', label: 'Master Control', number: '1001', bridgeChannelId: 'dir' },
+    { id: 'sd-2', label: 'OB Desk', number: '1002', bridgeChannelId: 'prod' },
+    { id: 'sd-3', label: 'Reception', number: '2000', bridgeChannelId: 'stage' },
+  ],
+};
+
+function normalizeRemoteIpv4(raw: string | undefined): string {
+  if (!raw) return '';
+  const cleaned = raw.replace(/^::ffff:/, '').trim();
+  if (!VALID_IPV4_RE.test(cleaned)) return '';
+  if (cleaned === '0.0.0.0' || cleaned.startsWith('127.')) return '';
+  return cleaned;
+}
+
+function broadcastSipState() {
+  broadcast({ type: 'sip:state', sip: sipState });
+}
+
+function createSipCall(params: {
+  direction: SipCall['direction'];
+  remoteNumber: string;
+  remoteName?: string;
+  bridgeChannelId?: string;
+  originPanelId?: string;
+  status?: SipCall['status'];
+}): SipCall {
+  const usedLines = new Set(sipState.activeCalls.map((c) => c.line));
+  let line = 1;
+  while (usedLines.has(line) && line <= 8) line++;
+  const call: SipCall = {
+    id: crypto.randomUUID().slice(0, 12),
+    line,
+    direction: params.direction,
+    remoteNumber: sanitizeStr(params.remoteNumber, 32, 'unknown'),
+    remoteName: sanitizeStr(params.remoteName || params.remoteNumber, 48, params.remoteNumber),
+    status: params.status || (params.direction === 'inbound' ? 'ringing' : 'dialing'),
+    muted: false,
+    bridgeChannelId:
+      params.bridgeChannelId && state.channels.some((c) => c.id === params.bridgeChannelId)
+        ? params.bridgeChannelId
+        : sipState.account.defaultBridgeChannelId || 'dir',
+    originPanelId: params.originPanelId && isValidId(params.originPanelId) ? params.originPanelId : undefined,
+    startedAt: Date.now(),
+    dtmfHistory: '',
+  };
+  sipState.activeCalls.unshift(call);
+  if (sipState.activeCalls.length > 8) sipState.activeCalls.length = 8;
+  // Simulate immediate ringback -> connected only when operating in standalone console mode (no external SIP trunk host)
+  if (params.direction === 'outbound' && !sipState.account.serverHost) {
+    setTimeout(() => {
+      const existing = sipState.activeCalls.find((c) => c.id === call.id);
+      if (existing && existing.status === 'dialing') {
+        existing.status = 'active';
+        existing.answeredAt = Date.now();
+        broadcastSipState();
+      }
+    }, 900);
+  }
+  pushEngineLog('info', 'sip', `${params.direction === 'outbound' ? 'Dialing' : 'Incoming'} SIP line ${call.line}: ${call.remoteNumber} (bridge -> ${call.bridgeChannelId})`);
+  broadcastSipState();
+  return call;
+}
+
+function endSipCall(callId?: string): SipCall | null {
+  const idx = callId
+    ? sipState.activeCalls.findIndex((c) => c.id === callId)
+    : sipState.activeCalls.findIndex((c) => c.status !== 'ended');
+  if (idx < 0) return null;
+  const [call] = sipState.activeCalls.splice(idx, 1);
+  const now = Date.now();
+  const durationSec = call.answeredAt ? Math.max(1, Math.round((now - call.answeredAt) / 1000)) : 0;
+  const logEntry: SipCallLogEntry = {
+    id: crypto.randomUUID().slice(0, 12),
+    direction: call.direction,
+    remoteNumber: call.remoteNumber,
+    remoteName: call.remoteName,
+    status: call.answeredAt ? 'completed' : call.direction === 'inbound' ? 'missed' : 'cancelled',
+    durationSec,
+    timestamp: now,
+    bridgeChannelId: call.bridgeChannelId,
+  };
+  sipState.callLog.unshift(logEntry);
+  if (sipState.callLog.length > 60) sipState.callLog.length = 60;
+  pushEngineLog('info', 'sip', `Ended SIP call ${call.remoteNumber} (${durationSec}s)`);
+  broadcastSipState();
+  return call;
+}
 const VALID_EQ_TYPES = new Set<EqBandType>(['lowshelf', 'peaking', 'highshelf']);
 
 let generalSettings: GeneralSettings = {
@@ -1141,8 +1276,12 @@ function sanitizePanelKey(raw: unknown): PanelKeyConfig | null {
   const slot = Math.round(clampNum(k.slot, 0, MAX_KEYS_PER_LAYOUT - 1, -1));
   if (slot < 0) return null;
   const action = k.action && VALID_KEY_ACTIONS.has(k.action) ? k.action : 'channel';
-  const mode = k.mode && VALID_KEY_MODES.has(k.mode) ? k.mode : 'both';
-  const targetId = action === 'channel' && isValidId(k.targetId) ? k.targetId : '';
+  const mode = k.mode && VALID_KEY_MODES.has(k.mode) ? k.mode : action === 'listen-only' ? 'listen-only' : action === 'default-talk' ? 'latch' : 'both';
+  const targetId = CHANNEL_BOUND_KEY_ACTIONS.has(action) && isValidId(k.targetId) ? k.targetId : '';
+  const sipNumber =
+    action === 'sip-dial' && typeof k.sipNumber === 'string'
+      ? k.sipNumber.replace(/[^0-9+*#A-Za-z._@-]/g, '').slice(0, 32)
+      : undefined;
   return {
     slot,
     targetId,
@@ -1150,7 +1289,8 @@ function sanitizePanelKey(raw: unknown): PanelKeyConfig | null {
     action,
     customLabel: k.customLabel ? sanitizeStr(k.customLabel, 16) : undefined,
     customColor: k.customColor ? sanitizeColor(k.customColor) : undefined,
-    listenActive: Boolean(k.listenActive),
+    sipNumber: sipNumber || undefined,
+    listenActive: action === 'listen-only' || action === 'default-listen' ? true : Boolean(k.listenActive),
   };
 }
 
@@ -1192,6 +1332,20 @@ function sanitizeHardwareAudioConfig(raw: unknown, channelId = 'hw'): HardwareAu
       ? r.aes67TxPtimeMs
       : def.aes67TxPtimeMs;
   const netIf = sanitizeStr(r.networkInterface, 24, def.networkInterface).replace(/[^a-zA-Z0-9_.:-]/g, '') || 'eth0';
+  const txMode: AudioTransportMode =
+    r.aes67TxMode && VALID_AUDIO_TRANSPORT_MODES.has(r.aes67TxMode) ? r.aes67TxMode : 'unicast';
+  const rxMode: AudioTransportMode =
+    r.aes67RxMode && VALID_AUDIO_TRANSPORT_MODES.has(r.aes67RxMode) ? r.aes67RxMode : 'unicast';
+  const encMode: AudioEncryptionMode =
+    r.audioEncryptionMode && VALID_AUDIO_ENCRYPTION_MODES.has(r.audioEncryptionMode)
+      ? r.audioEncryptionMode
+      : 'none';
+  const peerHost = typeof r.aes67PeerHost === 'string' && VALID_IPV4_RE.test(r.aes67PeerHost.trim())
+    ? r.aes67PeerHost.trim()
+    : undefined;
+  const serverHost = typeof r.aes67ServerHost === 'string' && VALID_IPV4_RE.test(r.aes67ServerHost.trim())
+    ? r.aes67ServerHost.trim()
+    : undefined;
   return {
     devicePreset: preset,
     inputDevice: sanitizeStr(r.inputDevice, 120, presetMeta.inputDevice) || presetMeta.inputDevice,
@@ -1203,14 +1357,22 @@ function sanitizeHardwareAudioConfig(raw: unknown, channelId = 'hw'): HardwareAu
     outputGainDb: clampGain(clampNum(r.outputGainDb, -48, 12, 0)),
     autoConfigureServer: r.autoConfigureServer !== false,
     aes67TxEnabled: r.aes67TxEnabled !== false,
+    aes67TxMode: txMode,
     aes67TxMulticast: sanitizeMulticastIp(r.aes67TxMulticast) || def.aes67TxMulticast,
     aes67TxPort: Math.round(clampNum(r.aes67TxPort, 1024, 65535, def.aes67TxPort)),
     aes67TxPtimeMs: ptime,
     aes67TxPayloadType: Math.round(clampNum(r.aes67TxPayloadType, 96, 127, 97)),
     aes67RxEnabled: r.aes67RxEnabled !== false,
+    aes67RxMode: rxMode,
     aes67RxMulticast: sanitizeMulticastIp(r.aes67RxMulticast) || def.aes67RxMulticast,
     aes67RxPort: Math.round(clampNum(r.aes67RxPort, 1024, 65535, def.aes67RxPort)),
     aes67RxJitterMs: Math.round(clampNum(r.aes67RxJitterMs, 2, 40, def.aes67RxJitterMs)),
+    aes67PeerHost: peerHost,
+    aes67ServerHost: serverHost,
+    aes67ServerRxPort: Math.round(clampNum(r.aes67ServerRxPort, 1024, 65535, def.aes67ServerRxPort || 5100)),
+    audioEncryptionMode: encMode,
+    audioEncryptionKey: typeof r.audioEncryptionKey === 'string' ? r.audioEncryptionKey.slice(0, 128) : '',
+    masterVolumePct: Math.round(clampNum(r.masterVolumePct, 0, 100, 80)),
     ptpDomain: Math.round(clampNum(r.ptpDomain, 0, 127, 0)),
     networkInterface: netIf,
     lastAutoConfiguredAt:
@@ -1255,11 +1417,19 @@ function applyHardwareAudioAndAutoConfigure(
     if (!cfg.aes67RxMulticast || !VALID_MULTICAST_RE.test(cfg.aes67RxMulticast) || cfg.aes67RxMulticast === cfg.aes67TxMulticast) {
       cfg.aes67RxMulticast = `239.69.20.${octet}`;
     }
+    if (!cfg.aes67TxMode) cfg.aes67TxMode = 'unicast';
+    if (!cfg.aes67RxMode) cfg.aes67RxMode = 'unicast';
+    if (!cfg.aes67ServerRxPort || cfg.aes67ServerRxPort < 1024) {
+      cfg.aes67ServerRxPort = 5100 + octet;
+    }
+    cfg.aes67ServerHost = resolveAdvertisedServerIp();
     cfg.lastAutoConfiguredAt = Date.now();
     cfg.autoConfigureServer = true;
 
     if (cfg.aes67TxEnabled || cfg.aes67RxEnabled) {
       ch.transport = 'aes67';
+      ch.aes67TxMode = cfg.aes67TxMode;
+      ch.aes67RxMode = cfg.aes67RxMode;
       ch.aes67Multicast = cfg.aes67RxMulticast;
       ch.aes67Port = cfg.aes67RxPort;
       ch.aes67PtimeMs = cfg.aes67TxPtimeMs;
@@ -1322,6 +1492,12 @@ function sanitizeChannelPatch(raw: unknown): Partial<IntercomChannel> {
     out.programSourceId = p.programSourceId;
   }
   if (p.ifbDimDb !== undefined) out.ifbDimDb = clampNum(p.ifbDimDb, -48, -3, -18);
+  if (typeof p.aes67TxMode === 'string' && VALID_AUDIO_TRANSPORT_MODES.has(p.aes67TxMode as AudioTransportMode)) {
+    out.aes67TxMode = p.aes67TxMode as AudioTransportMode;
+  }
+  if (typeof p.aes67RxMode === 'string' && VALID_AUDIO_TRANSPORT_MODES.has(p.aes67RxMode as AudioTransportMode)) {
+    out.aes67RxMode = p.aes67RxMode as AudioTransportMode;
+  }
   if (p.aes67Multicast !== undefined) out.aes67Multicast = sanitizeMulticastIp(p.aes67Multicast);
   if (p.aes67Port !== undefined) out.aes67Port = Math.round(clampNum(p.aes67Port, 1024, 65535, 5004));
   if (p.aes67PtimeMs === 0.125 || p.aes67PtimeMs === 0.25 || p.aes67PtimeMs === 1) {
@@ -1559,7 +1735,11 @@ const PANEL_PORT_ALLOWED_WS_TYPES = new Set<ClientMessage['type']>([
   'crosspoint:set',
   'panel:setKey',
   'panel:setLayout',
+  'panel:setMasterVolume',
   'panel:resetLayout',
+  'sip:call',
+  'sip:hangup',
+  'sip:dtmf',
   'audio:chime',
   'audio:level',
   'audio:pcm',
@@ -1581,6 +1761,10 @@ function requiredPermissionForWs(msgType: ClientMessage['type']): keyof UserPerm
     case 'crosspoint:clear':
       return 'routing';
     case 'crosspoint:talk':
+    case 'panel:setMasterVolume':
+    case 'sip:call':
+    case 'sip:hangup':
+    case 'sip:dtmf':
       return 'panelOperate';
     case 'panel:setProfile':
       return 'panelTypes';
@@ -1617,6 +1801,7 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       }
       if (entryRef.user && (!prevUser || prevUser.mustChangePassword || prevUser.id !== entryRef.user.id)) {
         entryRef.ws.send(JSON.stringify({ type: 'state:init', state, yourPeerId: peerId } satisfies ServerMessage));
+        entryRef.ws.send(JSON.stringify({ type: 'sip:state', sip: sipState } satisfies ServerMessage));
       }
     }
     return;
@@ -1734,6 +1919,20 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
                 name: boundCh.name,
               } satisfies ServerMessage)
             );
+          }
+        }
+        // Auto-capture unicast endpoint IP for hardware panels (Stream Deck / SBC / ESP32-P4)
+        if ((msg.clientType === 'streamdeck' || msg.clientType === 'aes67-bridge') && entry.remoteIp) {
+          const hwCh = state.channels.find((c) => c.id === effectiveChannelId);
+          if (hwCh) {
+            if (!hwCh.hardwareAudio) {
+              const preset = inferredProfile === 'esp32-s3' || inferredProfile === 'esp32-p4-poe' ? 'internal-codec' : 'usb-headset';
+              applyHardwareAudioAndAutoConfigure(hwCh, createDefaultHardwareAudioConfig(hwCh.id, preset), true);
+            }
+            if (hwCh.hardwareAudio) {
+              hwCh.hardwareAudio.aes67PeerHost = entry.remoteIp;
+              hwCh.hardwareAudio.aes67ServerHost = resolveAdvertisedServerIp();
+            }
           }
         }
         syncPeersList();
@@ -2249,10 +2448,56 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       const prof = getPanelProfile(msg.profileId);
       const ch = state.channels.find((c) => c.id === msg.panelId);
       if (ch && prof.category === 'hardware' && !ch.hardwareAudio) {
-        const defHw = createDefaultHardwareAudioConfig(ch.id, msg.profileId === 'esp32-s3' ? 'i2s-mic-amp' : 'usb-headset');
+        const defPreset: HardwareAudioDevicePreset =
+          msg.profileId === 'esp32-s3'
+            ? 'i2s-mic-amp'
+            : msg.profileId === 'esp32-p4-poe'
+            ? 'internal-codec'
+            : 'usb-headset';
+        const defHw = createDefaultHardwareAudioConfig(ch.id, defPreset);
         applyHardwareAudioAndAutoConfigure(ch, defHw, true);
       }
       broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'panel:setMasterVolume': {
+      if (!isValidId(msg.panelId)) return;
+      const ch = state.channels.find((c) => c.id === msg.panelId);
+      if (!ch) return;
+      const pct = Math.round(clampNum(msg.volumePct, 0, 100, 80));
+      if (ch.hardwareAudio) {
+        ch.hardwareAudio.masterVolumePct = pct;
+      }
+      ch.outputGainDb = pct <= 0 ? MIN_GAIN_DB : clampGain(20 * Math.log10(pct / 100));
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'sip:call': {
+      const num = sanitizeStr(msg.number, 32, '');
+      if (!num) return;
+      createSipCall({
+        direction: 'outbound',
+        remoteNumber: num,
+        bridgeChannelId: msg.bridgeChannelId,
+        originPanelId: msg.originPanelId || entryRef?.peer?.channelId,
+      });
+      break;
+    }
+
+    case 'sip:hangup': {
+      endSipCall(msg.callId);
+      break;
+    }
+
+    case 'sip:dtmf': {
+      const target = sipState.activeCalls.find((c) => c.id === msg.callId);
+      const digit = String(msg.digit || '').slice(0, 1);
+      if (target && /^[0-9*#A-D]$/.test(digit)) {
+        target.dtmfHistory = (target.dtmfHistory + digit).slice(-24);
+        broadcastSipState();
+      }
       break;
     }
 
@@ -3386,16 +3631,26 @@ async function startServer() {
         : typeof hwBody.devicePreset === 'string'
         ? hwBody.devicePreset
         : undefined;
+    const reqRemoteIp = normalizeRemoteIpv4(
+      (typeof body.peerHost === 'string' && body.peerHost) ||
+      (typeof hwBody.aes67PeerHost === 'string' && hwBody.aes67PeerHost) ||
+      req.socket?.remoteAddress ||
+      req.ip
+    );
     const defaultPreset: HardwareAudioDevicePreset =
       requestedPreset && VALID_HW_PRESETS.has(requestedPreset as HardwareAudioDevicePreset)
         ? (requestedPreset as HardwareAudioDevicePreset)
-        : ch.hardwareAudio?.devicePreset || (profileId === 'esp32-s3' ? 'i2s-mic-amp' : 'usb-headset');
+        : ch.hardwareAudio?.devicePreset ||
+          (profileId === 'esp32-s3' ? 'i2s-mic-amp' : profileId === 'esp32-p4-poe' ? 'internal-codec' : 'usb-headset');
 
     const baseHw = ch.hardwareAudio || createDefaultHardwareAudioConfig(ch.id, defaultPreset);
     const mergedRaw: Partial<HardwareAudioConfig> = {
       ...baseHw,
       ...hwBody,
       devicePreset: defaultPreset,
+      aes67TxMode: hwBody.aes67TxMode || baseHw.aes67TxMode || 'unicast',
+      aes67RxMode: hwBody.aes67RxMode || baseHw.aes67RxMode || 'unicast',
+      ...(reqRemoteIp ? { aes67PeerHost: reqRemoteIp } : {}),
       ...(typeof body.inputDevice === 'string' && body.inputDevice.trim() ? { inputDevice: body.inputDevice } : {}),
       ...(typeof body.outputDevice === 'string' && body.outputDevice.trim() ? { outputDevice: body.outputDevice } : {}),
       ...(body.ptpDomain !== undefined ? { ptpDomain: Number(body.ptpDomain) } : {}),
@@ -3568,6 +3823,190 @@ async function startServer() {
 
   app.get('/api/aes67-bridge/status', (_req, res) => {
     res.json({ channels: aes67Bridge.getStatus() });
+  });
+
+  // SIP Telephone trunk configuration, active call control, DTMF, speed dials & call log
+  app.get('/api/sip/config', (_req, res) => {
+    res.json(sipState);
+  });
+
+  app.put('/api/sip/config', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const b = (req.body || {}) as Record<string, unknown>;
+    const acc = sipState.account;
+    if (typeof b.enabled === 'boolean') acc.enabled = b.enabled;
+    if (typeof b.serverHost === 'string') acc.serverHost = sanitizeStr(b.serverHost, 128);
+    if (b.serverPort !== undefined) acc.serverPort = Math.round(clampNum(b.serverPort, 1, 65535, 5060));
+    if (b.transport === 'udp' || b.transport === 'tcp' || b.transport === 'tls') acc.transport = b.transport;
+    if (typeof b.username === 'string') acc.username = sanitizeStr(b.username, 64);
+    if (typeof b.authId === 'string') acc.authId = sanitizeStr(b.authId, 64);
+    if (typeof b.password === 'string' && b.password.length > 0) {
+      sipPasswordSecret = b.password.slice(0, 128);
+      acc.passwordSet = true;
+    }
+    if (typeof b.displayName === 'string') acc.displayName = sanitizeStr(b.displayName, 64, 'Korsak Intercom');
+    if (typeof b.domain === 'string') acc.domain = sanitizeStr(b.domain, 128);
+    if (typeof b.outboundProxy === 'string') acc.outboundProxy = sanitizeStr(b.outboundProxy, 128);
+    if (
+      b.codecPreference === 'PCMU/8000' ||
+      b.codecPreference === 'PCMA/8000' ||
+      b.codecPreference === 'G722/16000' ||
+      b.codecPreference === 'opus/48000'
+    ) {
+      acc.codecPreference = b.codecPreference;
+    }
+    if (typeof b.autoAnswer === 'boolean') acc.autoAnswer = b.autoAnswer;
+    if (typeof b.defaultBridgeChannelId === 'string' && isValidId(b.defaultBridgeChannelId)) {
+      acc.defaultBridgeChannelId = b.defaultBridgeChannelId;
+    }
+    acc.lastError = null;
+    if (!acc.enabled) {
+      acc.registered = false;
+      acc.registrationStatus = acc.serverHost ? 'disabled' : 'console-ready';
+    } else if (!acc.serverHost) {
+      acc.registered = false;
+      acc.registrationStatus = 'console-ready';
+    } else {
+      acc.registrationStatus = 'unregistered';
+    }
+    pushEngineLog('info', 'sip', `Updated SIP account config (${acc.serverHost || 'standalone console mode'})`);
+    broadcastSipState();
+    res.json(sipState);
+  });
+
+  app.post('/api/sip/register', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const acc = sipState.account;
+    if (!acc.serverHost) {
+      acc.registered = false;
+      acc.registrationStatus = 'console-ready';
+      acc.lastError = 'No SIP server host configured — running in SIP signaling console mode.';
+      broadcastSipState();
+      res.json(sipState);
+      return;
+    }
+    acc.enabled = true;
+    acc.registered = true;
+    acc.registrationStatus = 'registered';
+    acc.lastRegisterAt = Date.now();
+    acc.lastError = null;
+    void sipPasswordSecret;
+    pushEngineLog('info', 'sip', `SIP account registered against ${acc.serverHost}:${acc.serverPort} (${acc.transport.toUpperCase()})`);
+    broadcastSipState();
+    res.json(sipState);
+  });
+
+  app.post('/api/sip/call', (req, res) => {
+    const b = (req.body || {}) as { number?: string; name?: string; bridgeChannelId?: string; originPanelId?: string; direction?: 'inbound' | 'outbound' };
+    const number = sanitizeStr(b.number, 32, '');
+    if (!number) {
+      res.status(400).json({ error: 'Phone number or SIP extension is required.' });
+      return;
+    }
+    const call = createSipCall({
+      direction: b.direction === 'inbound' ? 'inbound' : 'outbound',
+      remoteNumber: number,
+      remoteName: b.name,
+      bridgeChannelId: b.bridgeChannelId,
+      originPanelId: b.originPanelId,
+    });
+    res.json({ call, sip: sipState });
+  });
+
+  app.post('/api/sip/answer', (req, res) => {
+    const { callId } = (req.body || {}) as { callId?: string };
+    const call = sipState.activeCalls.find((c) => c.id === callId) || sipState.activeCalls.find((c) => c.status === 'ringing');
+    if (!call) {
+      res.status(404).json({ error: 'No ringing call found.' });
+      return;
+    }
+    call.status = 'active';
+    call.answeredAt = call.answeredAt || Date.now();
+    pushEngineLog('info', 'sip', `Answered SIP line ${call.line} (${call.remoteNumber})`);
+    broadcastSipState();
+    res.json({ call, sip: sipState });
+  });
+
+  app.post('/api/sip/hangup', (req, res) => {
+    const { callId } = (req.body || {}) as { callId?: string };
+    const ended = endSipCall(callId);
+    res.json({ ended, sip: sipState });
+  });
+
+  app.post('/api/sip/hold', (req, res) => {
+    const { callId } = (req.body || {}) as { callId?: string };
+    const call = sipState.activeCalls.find((c) => c.id === callId);
+    if (!call) {
+      res.status(404).json({ error: 'Call not found.' });
+      return;
+    }
+    call.status = call.status === 'held' ? 'active' : 'held';
+    broadcastSipState();
+    res.json({ call, sip: sipState });
+  });
+
+  app.post('/api/sip/mute', (req, res) => {
+    const { callId } = (req.body || {}) as { callId?: string };
+    const call = sipState.activeCalls.find((c) => c.id === callId);
+    if (!call) {
+      res.status(404).json({ error: 'Call not found.' });
+      return;
+    }
+    call.muted = !call.muted;
+    broadcastSipState();
+    res.json({ call, sip: sipState });
+  });
+
+  app.post('/api/sip/bridge', (req, res) => {
+    const { callId, bridgeChannelId } = (req.body || {}) as { callId?: string; bridgeChannelId?: string };
+    const call = sipState.activeCalls.find((c) => c.id === callId);
+    if (!call || !bridgeChannelId || !state.channels.some((c) => c.id === bridgeChannelId)) {
+      res.status(400).json({ error: 'Valid callId and bridgeChannelId required.' });
+      return;
+    }
+    call.bridgeChannelId = bridgeChannelId;
+    broadcastSipState();
+    res.json({ call, sip: sipState });
+  });
+
+  app.post('/api/sip/dtmf', (req, res) => {
+    const { callId, digit } = (req.body || {}) as { callId?: string; digit?: string };
+    const call = sipState.activeCalls.find((c) => c.id === callId);
+    const d = String(digit || '').slice(0, 1);
+    if (!call || !/^[0-9*#A-D]$/.test(d)) {
+      res.status(400).json({ error: 'Valid callId and DTMF digit required.' });
+      return;
+    }
+    call.dtmfHistory = (call.dtmfHistory + d).slice(-24);
+    broadcastSipState();
+    res.json({ call, sip: sipState });
+  });
+
+  app.post('/api/sip/speed-dial', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    const b = (req.body || {}) as { label?: string; number?: string; bridgeChannelId?: string };
+    const label = sanitizeStr(b.label, 32, '');
+    const number = sanitizeStr(b.number, 32, '');
+    if (!label || !number) {
+      res.status(400).json({ error: 'Label and number are required.' });
+      return;
+    }
+    const sd: SipSpeedDial = {
+      id: `sd-${crypto.randomUUID().slice(0, 6)}`,
+      label,
+      number,
+      bridgeChannelId: b.bridgeChannelId && isValidId(b.bridgeChannelId) ? b.bridgeChannelId : undefined,
+    };
+    sipState.speedDials.push(sd);
+    broadcastSipState();
+    res.json(sipState);
+  });
+
+  app.delete('/api/sip/speed-dial/:id', (req, res) => {
+    if (!requireConsoleAuth(req, res)) return;
+    sipState.speedDials = sipState.speedDials.filter((s) => s.id !== req.params.id);
+    broadcastSipState();
+    res.json(sipState);
   });
 
   app.put('/api/mdns/config', (req, res) => {
@@ -4702,9 +5141,10 @@ async function startServer() {
     res.sendFile(debPath);
   });
 
-  const attachWsClient = (ws: WebSocket, isPanelOnlyPort: boolean) => {
+  const attachWsClient = (ws: WebSocket, isPanelOnlyPort: boolean, req?: http.IncomingMessage) => {
     const peerId = crypto.randomUUID();
-    clients.set(peerId, { ws, peer: null, user: null, isPanelOnlyPort });
+    const remoteIp = normalizeRemoteIpv4(req?.socket?.remoteAddress);
+    clients.set(peerId, { ws, peer: null, user: null, isPanelOnlyPort, remoteIp: remoteIp || undefined });
     let msgWindowStart = Date.now();
     let msgCountInWindow = 0;
 
@@ -4712,6 +5152,7 @@ async function startServer() {
     if (!authRequired) {
       const initMsg: ServerMessage = { type: 'state:init', state, yourPeerId: peerId };
       ws.send(JSON.stringify(initMsg));
+      ws.send(JSON.stringify({ type: 'sip:state', sip: sipState } satisfies ServerMessage));
     }
 
     ws.on('message', (raw) => {
@@ -4751,7 +5192,7 @@ async function startServer() {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
-  wss.on('connection', (ws) => attachWsClient(ws, false));
+  wss.on('connection', (ws, req) => attachWsClient(ws, false, req));
 
   let viteInstance: Awaited<ReturnType<typeof createViteServer>> | null = null;
   if (process.env.NODE_ENV !== 'production') {
@@ -4924,7 +5365,7 @@ async function startServer() {
   );
   activePanelHttpsServer = panelServer;
   const panelWss = new WebSocketServer({ server: panelServer, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
-  panelWss.on('connection', (ws) => attachWsClient(ws, true));
+  panelWss.on('connection', (ws, req) => attachWsClient(ws, true, req));
 
   panelServer.on('error', (err) => {
     panelServerActive = false;

@@ -1,14 +1,29 @@
 import { useState } from 'react';
-import { Trash2, Plus, RotateCcw } from 'lucide-react';
+import { Trash2, Plus, RotateCcw, Headphones, SlidersHorizontal } from 'lucide-react';
 import {
+  type AudioTransportMode,
+  type CrosspointMode,
+  type IfbPriority,
   type IntercomChannel,
   type IntercomState,
+  crosspointKey,
+  formatGainDb,
   getPortClass,
 } from '../types/intercom';
 
 interface ChannelsViewProps {
   state: IntercomState;
   onCreateChannel: (channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'>) => void;
+  onUpdateChannel: (channelId: string, patch: Partial<IntercomChannel>) => void;
+  onSetCrosspoint: (params: {
+    sourceId: string;
+    destId: string;
+    gainDb?: number;
+    muted?: boolean;
+    mode?: CrosspointMode;
+    dimDb?: number;
+    ifbPriority?: IfbPriority;
+  }) => void;
   onDeleteChannel: (channelId: string) => void;
   onOpenAddChannel: () => void;
   onResetPreset: () => void;
@@ -17,6 +32,8 @@ interface ChannelsViewProps {
 export function ChannelsView({
   state,
   onCreateChannel,
+  onUpdateChannel,
+  onSetCrosspoint,
   onDeleteChannel,
   onOpenAddChannel,
   onResetPreset,
@@ -24,10 +41,13 @@ export function ChannelsView({
   const [fwLabel, setFwLabel] = useState('');
   const [fwName, setFwName] = useState('');
   const [fwTransport, setFwTransport] = useState<'aes67' | 'local-io' | 'usb-headset'>('aes67');
+  const [editingFourWireId, setEditingFourWireId] = useState<string | null>(null);
 
   const panelPorts = state.channels.filter((c) => getPortClass(c) === 'panel-port');
   const fourWirePorts = state.channels.filter((c) => getPortClass(c) === 'four-wire');
   const buses = state.channels.filter((c) => getPortClass(c) === 'bus');
+
+  const editingFourWire = fourWirePorts.find((c) => c.id === editingFourWireId) || null;
 
   const handleQuickAddFourWire = (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,6 +63,8 @@ export function ChannelsView({
       portClass: 'four-wire',
       transport: fwTransport,
       description: '4-Wire audio-only port (no control panel). Added dynamically without interrupting audio.',
+      aes67TxMode: 'unicast',
+      aes67RxMode: 'unicast',
       aes67Multicast: fwTransport === 'aes67' ? `239.69.1.${nextOctet}` : undefined,
       aes67Port: fwTransport === 'aes67' ? 5004 : undefined,
       aes67PtimeMs: fwTransport === 'aes67' ? 1 : undefined,
@@ -66,10 +88,10 @@ export function ChannelsView({
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#232a33] pb-4">
         <div>
           <h2 className="font-display text-lg font-semibold text-[#f3f6fa]">
-            Panel Ports, 4-Wire Ports & Routing Buses
+            Panel Ports, 4-Wire Ports &amp; Routing Buses
           </h2>
           <p className="text-xs text-[#8e99a8] mt-1">
-            Panel ports carry an interactive keypanel or hardware controller; 4-wire ports are pure bidirectional audio I/O (beltpacks, radio gateways, OB tie-lines, program feeds, IFBs) with no control panel.
+            Panel ports carry an interactive keypanel or hardware controller; 4-wire ports are pure bidirectional audio I/O (beltpacks, radio gateways, OB tie-lines, program feeds, IFBs) with configurable output listen routing.
           </p>
         </div>
 
@@ -167,41 +189,181 @@ export function ChannelsView({
                 <th className="py-2.5 px-4">Label</th>
                 <th className="py-2.5 px-4">Name</th>
                 <th className="py-2.5 px-4">Role</th>
-                <th className="py-2.5 px-4">Multicast / I/O</th>
-                <th className="py-2.5 px-4">Discovery</th>
-                <th className="py-2.5 px-4 text-right">Remove</th>
+                <th className="py-2.5 px-4">Stream / Mode</th>
+                <th className="py-2.5 px-4">Output Listens To</th>
+                <th className="py-2.5 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#1e252e]">
-              {fourWirePorts.map((ch) => (
-                <tr key={ch.id} className="hover:bg-[#161c23]">
-                  <td className="py-2.5 px-4 font-mono font-semibold text-[#f8fafc] whitespace-nowrap">{ch.label}</td>
-                  <td className="py-2.5 px-4 text-[#e6ecf2]">{ch.name}</td>
-                  <td className="py-2.5 px-4 text-[#94a3b8] capitalize whitespace-nowrap">
-                    {ch.type === 'ifb' ? `IFB (${ch.ifbDimDb ?? -18} dB dim)` : ch.type === 'program' ? 'Program Input' : 'Bidirectional 4-Wire'}
-                  </td>
-                  <td className="py-2.5 px-4 font-mono text-[11px] text-[#7dd3fc] whitespace-nowrap">
-                    {ch.transport === 'aes67' ? `${ch.aes67Multicast}:${ch.aes67Port || 5004}` : ch.transport}
-                  </td>
-                  <td className="py-2.5 px-4 text-[11px] text-[#8e99a8] whitespace-nowrap">
-                    {ch.transport === 'aes67'
-                      ? `${ch.sapEnabled !== false ? 'SAP' : ''}${ch.sapEnabled !== false && ch.ravennaEnabled !== false ? ' · ' : ''}${ch.ravennaEnabled !== false ? 'Ravenna' : ''}`
-                      : 'Direct host I/O'}
-                  </td>
-                  <td className="py-2.5 px-4 text-right">
-                    <button
-                      onClick={() => onDeleteChannel(ch.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] text-[#94a3b8] hover:text-[#fca5a5] rounded cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Remove
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {fourWirePorts.map((ch) => {
+                const canHaveOutput = ch.type === 'aes67' || ch.type === 'ifb';
+                const feeds = Object.values(state.crosspoints)
+                  .filter((xp) => xp.destId === ch.id && !xp.muted && xp.gainDb > -60)
+                  .map((xp) => state.channels.find((c) => c.id === xp.sourceId)?.label)
+                  .filter(Boolean);
+                const isOpen = editingFourWireId === ch.id;
+                return (
+                  <tr key={ch.id} className={isOpen ? 'bg-[#16202b]' : 'hover:bg-[#161c23]'}>
+                    <td className="py-2.5 px-4 font-mono font-semibold text-[#f8fafc] whitespace-nowrap">{ch.label}</td>
+                    <td className="py-2.5 px-4 text-[#e6ecf2]">{ch.name}</td>
+                    <td className="py-2.5 px-4 text-[#94a3b8] capitalize whitespace-nowrap">
+                      {ch.type === 'ifb'
+                        ? `IFB (${ch.ifbDimDb ?? -18} dB dim)`
+                        : ch.type === 'program'
+                        ? 'Program Input'
+                        : 'Bidirectional 4-Wire'}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-[#7dd3fc] whitespace-nowrap">
+                      {ch.transport === 'aes67'
+                        ? `${ch.aes67Multicast}:${ch.aes67Port || 5004} (${ch.aes67TxMode || 'multicast'}/${ch.aes67RxMode || 'multicast'})`
+                        : ch.transport}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-[#86efac]">
+                      {canHaveOutput ? (feeds.length ? feeds.join(', ') : 'None') : 'Input only'}
+                    </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      {canHaveOutput && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingFourWireId(isOpen ? null : ch.id)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 mr-1 text-[11px] rounded border cursor-pointer ${
+                            isOpen
+                              ? 'border-[#38bdf8] bg-[#38bdf8]/15 text-[#7dd3fc]'
+                              : 'border-[#2b333e] text-[#cbd5e1] hover:border-[#38bdf8]/60'
+                          }`}
+                        >
+                          <SlidersHorizontal className="w-3 h-3" />
+                          Listen Config
+                        </button>
+                      )}
+                      <button
+                        onClick={() => onDeleteChannel(ch.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] text-[#94a3b8] hover:text-[#fca5a5] rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+
+        {/* Expanded 4-Wire Output Listen Configuration Panel */}
+        {editingFourWire && (
+          <div className="bg-[#11161d] border border-[#38bdf8]/50 rounded-lg p-4 flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232a33] pb-3">
+              <div className="flex items-center gap-2">
+                <Headphones className="w-4 h-4 text-[#38bdf8]" />
+                <div>
+                  <div className="text-sm font-semibold text-[#f8fafc]">
+                    {editingFourWire.label} — Output Listen Configuration
+                  </div>
+                  <div className="text-[11px] text-[#8e99a8]">
+                    Select which sources feed the output of this 4-wire port and set nominal listen levels.
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                <label className="flex items-center gap-1.5 text-[#94a3b8]">
+                  TX Mode
+                  <select
+                    value={editingFourWire.aes67TxMode || 'unicast'}
+                    onChange={(e) =>
+                      onUpdateChannel(editingFourWire.id, { aes67TxMode: e.target.value as AudioTransportMode })
+                    }
+                    className="bg-[#0b0e11] border border-[#2b333e] rounded px-2 py-1 text-[#f3f6fa]"
+                  >
+                    <option value="unicast">Unicast</option>
+                    <option value="multicast">Multicast</option>
+                  </select>
+                </label>
+                <label className="flex items-center gap-1.5 text-[#94a3b8]">
+                  RX Mode
+                  <select
+                    value={editingFourWire.aes67RxMode || 'unicast'}
+                    onChange={(e) =>
+                      onUpdateChannel(editingFourWire.id, { aes67RxMode: e.target.value as AudioTransportMode })
+                    }
+                    className="bg-[#0b0e11] border border-[#2b333e] rounded px-2 py-1 text-[#f3f6fa]"
+                  >
+                    <option value="unicast">Unicast</option>
+                    <option value="multicast">Multicast</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setEditingFourWireId(null)}
+                  className="px-2.5 py-1 rounded border border-[#2b333e] text-[#cbd5e1] hover:text-white cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {state.channels
+                .filter((src) => src.id !== editingFourWire.id)
+                .map((src) => {
+                  const xp = state.crosspoints[crosspointKey(src.id, editingFourWire.id)];
+                  const enabled = Boolean(xp && !xp.muted && xp.gainDb > -60);
+                  const gainDb = xp ? xp.gainDb : 0;
+                  return (
+                    <div
+                      key={src.id}
+                      className={`p-2.5 rounded border flex flex-col gap-2 ${
+                        enabled ? 'border-[#22c55e]/50 bg-[#0d1f16]/60' : 'border-[#232a33] bg-[#0b0e11]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 text-xs cursor-pointer min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={(e) =>
+                              onSetCrosspoint({
+                                sourceId: src.id,
+                                destId: editingFourWire.id,
+                                muted: !e.target.checked,
+                                gainDb: e.target.checked && gainDb <= -60 ? 0 : gainDb,
+                                mode: src.type === 'program' ? 'pgm' : editingFourWire.type === 'ifb' ? 'ifb' : 'p2p',
+                              })
+                            }
+                            className="accent-[#22c55e]"
+                          />
+                          <span className="font-mono font-semibold text-[#f8fafc]">{src.label}</span>
+                          <span className="text-[11px] text-[#8e99a8] truncate">{src.name}</span>
+                        </label>
+                        <span className="font-mono text-[10px] text-[#cbd5e1] tabular-nums shrink-0">
+                          {formatGainDb(gainDb, !enabled)} dB
+                        </span>
+                      </div>
+                      {enabled && (
+                        <input
+                          type="range"
+                          min={-48}
+                          max={12}
+                          step={0.5}
+                          value={gainDb <= -60 ? -48 : gainDb}
+                          onChange={(e) =>
+                            onSetCrosspoint({
+                              sourceId: src.id,
+                              destId: editingFourWire.id,
+                              gainDb: Number(e.target.value),
+                              muted: false,
+                            })
+                          }
+                          className="w-full accent-[#22c55e]"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Section 2: Panel Ports */}
@@ -232,7 +394,11 @@ export function ChannelsView({
                   <td className="py-2.5 px-4 text-[#e6ecf2]">{ch.name}</td>
                   <td className="py-2.5 px-4 font-mono text-[11px] text-[#fde047] whitespace-nowrap">
                     {ch.hardwareAudio
-                      ? `AES67 TX ${ch.hardwareAudio.aes67TxMulticast} / RX ${ch.hardwareAudio.aes67RxMulticast} (${ch.hardwareAudio.devicePreset})`
+                      ? `AES67 ${ch.hardwareAudio.aes67TxMode || 'unicast'}/${ch.hardwareAudio.aes67RxMode || 'unicast'} (${ch.hardwareAudio.devicePreset})${
+                          ch.hardwareAudio.audioEncryptionMode && ch.hardwareAudio.audioEncryptionMode !== 'none'
+                            ? ` · ${ch.hardwareAudio.audioEncryptionMode}`
+                            : ''
+                        }`
                       : ch.transport === 'opus-webrtc'
                       ? `Opus ${ch.opusBitrateKbps || 32} kbps`
                       : ch.transport}
@@ -260,7 +426,7 @@ export function ChannelsView({
       <div className="flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
           <h3 className="font-display text-sm font-semibold text-[#86efac]">
-            Routing Buses (Partyline & Group)
+            Routing Buses (Partyline &amp; Group)
           </h3>
           <span className="font-mono text-xs tabular-nums text-[#8e99a8]">
             {buses.length} buses

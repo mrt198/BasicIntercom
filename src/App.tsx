@@ -24,6 +24,7 @@ import {
   ExternalLink,
   KeyRound,
   BarChart3,
+  Phone,
 } from 'lucide-react';
 import type { AuthSession, UiThemeId, UserPermissions } from './types/intercom';
 import { useIntercomClient } from './hooks/useIntercomClient';
@@ -46,6 +47,7 @@ import { AccessControlView } from './components/AccessControlView';
 import { ConfigurationsView } from './components/ConfigurationsView';
 import { AuthGate } from './components/AuthGate';
 import { AddChannelModal } from './components/AddChannelModal';
+import { SipTelephoneView } from './components/SipTelephoneView';
 
 type TabId =
   | 'matrix'
@@ -57,6 +59,7 @@ type TabId =
   | 'channels'
   | 'ifb'
   | 'aes67'
+  | 'sip'
   | 'routing'
   | 'remote'
   | 'controllers'
@@ -83,6 +86,7 @@ const NAV_ITEMS: Array<{
   { id: 'channels', label: 'Channels & 4-Wire', icon: Layers, perm: 'channels' },
   { id: 'ifb', label: 'IFB Config', icon: GitBranch, perm: 'ifb' },
   { id: 'aes67', label: 'AES67, SAP & Ravenna', icon: Radio, perm: 'aes67' },
+  { id: 'sip', label: 'SIP Telephone', icon: Phone, perm: 'panelOperate' },
   { id: 'routing', label: 'Network Routing', icon: ArrowLeftRight, perm: 'routing' },
   { id: 'remote', label: 'Remote Access', icon: ShieldCheck, perm: 'systemOptions' },
   { id: 'controllers', label: 'Hardware & Code', icon: Cpu, perm: 'systemOptions' },
@@ -315,6 +319,12 @@ export default function App() {
               audioError={client.audioError}
               connectedAudioPeers={client.connectedAudioPeers}
               detectedLocalProfile={client.detectedLocalProfile}
+              masterVolumePct={client.masterVolumePct}
+              onSetMasterVolumePct={client.setMasterVolumePct}
+              sipState={client.sipState}
+              onSipCall={client.sendSipCall}
+              onSipHangup={client.sendSipHangup}
+              onSipDtmf={client.sendSipDtmf}
               externalAuthSession={authSession}
               onAuthSessionChange={setAuthSession}
               panelOnly
@@ -628,6 +638,12 @@ export default function App() {
                   audioError={client.audioError}
                   connectedAudioPeers={client.connectedAudioPeers}
                   detectedLocalProfile={client.detectedLocalProfile}
+                  masterVolumePct={client.masterVolumePct}
+                  onSetMasterVolumePct={client.setMasterVolumePct}
+                  sipState={client.sipState}
+                  onSipCall={client.sendSipCall}
+                  onSipHangup={client.sendSipHangup}
+                  onSipDtmf={client.sendSipDtmf}
                   onOpenPanelConfig={() => setActiveTab('panel-config')}
                   externalAuthSession={authSession}
                   onAuthSessionChange={setAuthSession}
@@ -690,6 +706,8 @@ export default function App() {
                 <ChannelsView
                   state={client.state}
                   onCreateChannel={client.createChannel}
+                  onUpdateChannel={client.updateChannel}
+                  onSetCrosspoint={client.setCrosspoint}
                   onDeleteChannel={client.deleteChannel}
                   onOpenAddChannel={() => setAddOpen(true)}
                   onResetPreset={client.resetPreset}
@@ -710,6 +728,16 @@ export default function App() {
                   state={client.state}
                   onUpdateChannel={client.updateChannel}
                   onOpenRouting={() => setActiveTab('routing')}
+                />
+              )}
+
+              {activeTab === 'sip' && (
+                <SipTelephoneView
+                  state={client.state}
+                  sipState={client.sipState}
+                  onSipStateChange={client.setSipState}
+                  authToken={authSession?.token ?? null}
+                  canConfigure={!authSession || Boolean(authSession.user.permissions.channels || authSession.user.permissions.systemOptions)}
                 />
               )}
 

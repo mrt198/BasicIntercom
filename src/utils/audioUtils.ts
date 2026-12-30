@@ -64,6 +64,16 @@ class LocalAudioEngine {
   private pcmBridgeProc: ScriptProcessorNode | null = null;
   private pcmBridgeSilentGain: GainNode | null = null;
   private pcmNextPlayAt = new Map<string, number>();
+  private masterVolume = 0.85;
+
+  public getMasterVolume(): number {
+    return this.masterVolume;
+  }
+
+  public setMasterVolume(pctOrLinear: number, isPercent = true): void {
+    const val = isPercent ? pctOrLinear / 100 : pctOrLinear;
+    this.masterVolume = Math.max(0, Math.min(1, Number.isFinite(val) ? val : 0.85));
+  }
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -649,7 +659,7 @@ class LocalAudioEngine {
       const hi = raw.charCodeAt(i * 2 + 1);
       let s = (hi << 8) | lo;
       if (s & 0x8000) s -= 0x10000;
-      chData[i] = (s / 32768) * Math.min(1.5, gainLinear);
+      chData[i] = (s / 32768) * Math.min(1.5, gainLinear * this.masterVolume);
     }
     const src = ctx.createBufferSource();
     src.buffer = buf;

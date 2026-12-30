@@ -23,6 +23,10 @@ import {
   GripVertical,
   Plus,
   Minus,
+  Volume2,
+  Headphones,
+  Phone,
+  Lock,
 } from 'lucide-react';
 import {
   type HardwareAudioConfig,
@@ -103,6 +107,18 @@ function getActionShortLabel(action: PanelKeyAction, customLabel?: string): stri
       return 'LVL +';
     case 'level-down':
       return 'LVL -';
+    case 'volume-up':
+      return 'VOL +';
+    case 'volume-down':
+      return 'VOL -';
+    case 'listen-only':
+      return 'MON';
+    case 'default-talk':
+      return 'D-TALK';
+    case 'default-listen':
+      return 'D-LSTN';
+    case 'sip-dial':
+      return 'SIP';
     case 'reply':
       return 'REPLY';
     case 'page-next':
@@ -124,6 +140,16 @@ function getActionColor(action: PanelKeyAction): string {
     case 'level-up':
     case 'level-down':
       return '#eab308';
+    case 'volume-up':
+    case 'volume-down':
+      return '#f59e0b';
+    case 'listen-only':
+    case 'default-listen':
+      return '#22c55e';
+    case 'default-talk':
+      return '#ef4444';
+    case 'sip-dial':
+      return '#38bdf8';
     case 'reply':
       return '#f43f5e';
     case 'page-next':
@@ -144,6 +170,14 @@ function ActionGlyph({ action, className = 'w-3.5 h-3.5' }: { action: PanelKeyAc
       return <Plus className={className} />;
     case 'level-down':
       return <Minus className={className} />;
+    case 'volume-up':
+    case 'volume-down':
+      return <Volume2 className={className} />;
+    case 'listen-only':
+    case 'default-listen':
+      return <Headphones className={className} />;
+    case 'sip-dial':
+      return <Phone className={className} />;
     case 'reply':
       return <CornerUpLeft className={className} />;
     case 'page-next':
@@ -170,8 +204,14 @@ const PANEL_CONTROL_PALETTE: Array<{
   color: string;
 }> = [
   { action: 'level-mode', shortLabel: 'LEVEL', name: 'Level Mode', hint: 'Toggle per-key dB edit', color: '#eab308' },
-  { action: 'level-up', shortLabel: 'LVL +', name: 'Level +', hint: '+1.5 dB (no rotary)', color: '#eab308' },
-  { action: 'level-down', shortLabel: 'LVL -', name: 'Level -', hint: '-1.5 dB (no rotary)', color: '#eab308' },
+  { action: 'level-up', shortLabel: 'LVL +', name: 'Level +', hint: '+1.5 dB crosspoint', color: '#eab308' },
+  { action: 'level-down', shortLabel: 'LVL -', name: 'Level -', hint: '-1.5 dB crosspoint', color: '#eab308' },
+  { action: 'volume-up', shortLabel: 'VOL +', name: 'Volume +', hint: '+5% master / ALSA vol', color: '#f59e0b' },
+  { action: 'volume-down', shortLabel: 'VOL -', name: 'Volume -', hint: '-5% master / ALSA vol', color: '#f59e0b' },
+  { action: 'listen-only', shortLabel: 'MON', name: 'Listen Only', hint: 'Monitor 4-wire / PL', color: '#22c55e' },
+  { action: 'default-talk', shortLabel: 'D-TALK', name: 'Default Talk', hint: 'Starts latched ON', color: '#ef4444' },
+  { action: 'default-listen', shortLabel: 'D-LSTN', name: 'Default Listen', hint: 'Starts listening', color: '#22c55e' },
+  { action: 'sip-dial', shortLabel: 'SIP', name: 'SIP Dial', hint: 'Keypad or speed dial', color: '#38bdf8' },
   { action: 'reply', shortLabel: 'REPLY', name: 'Reply', hint: 'Talk back to last caller', color: '#f43f5e' },
   { action: 'page-prev', shortLabel: 'PG -', name: 'Page Prev', hint: 'Previous bank', color: '#38bdf8' },
   { action: 'page-next', shortLabel: 'PG +', name: 'Page Next', hint: 'Next bank', color: '#38bdf8' },
@@ -634,21 +674,29 @@ export function PanelConfigView({
   const handleUpdateSelectedKey = (patch: Partial<PanelKeyConfig>) => {
     if (!station) return;
     const action = patch.action ?? selectedKey.action ?? (selectedKey.targetId ? 'channel' : 'empty');
+    const isChannelBound =
+      action === 'channel' || action === 'listen-only' || action === 'default-talk' || action === 'default-listen';
     let targetId = patch.targetId !== undefined ? patch.targetId : selectedKey.targetId;
-    if (action === 'channel' && !targetId) {
+    if (isChannelBound && !targetId) {
       targetId = state.channels.find((c) => c.id !== station.id)?.id || '';
     }
-    if (action !== 'channel') {
+    if (!isChannelBound) {
       targetId = '';
     }
     const updated: PanelKeyConfig = {
       slot: selectedSlot,
       targetId,
-      mode: patch.mode ?? selectedKey.mode ?? 'both',
+      mode: patch.mode ?? selectedKey.mode ?? (action === 'listen-only' ? 'listen-only' : action === 'default-talk' ? 'latch' : 'both'),
       action,
       customLabel: patch.customLabel !== undefined ? patch.customLabel : selectedKey.customLabel,
       customColor: patch.customColor !== undefined ? patch.customColor : selectedKey.customColor,
-      listenActive: patch.listenActive !== undefined ? patch.listenActive : selectedKey.listenActive ?? true,
+      sipNumber: action === 'sip-dial' ? (patch.sipNumber !== undefined ? patch.sipNumber : selectedKey.sipNumber) : undefined,
+      listenActive:
+        action === 'listen-only' || action === 'default-listen'
+          ? true
+          : patch.listenActive !== undefined
+          ? patch.listenActive
+          : selectedKey.listenActive ?? true,
     };
     onSetPanelKey(station.id, updated, selectedProfileId);
   };
@@ -851,6 +899,18 @@ export function PanelConfigView({
         ? '+1.5dB'
         : action === 'level-down'
         ? '-1.5dB'
+        : action === 'volume-up'
+        ? '+5% VOL'
+        : action === 'volume-down'
+        ? '-5% VOL'
+        : action === 'listen-only'
+        ? 'MON'
+        : action === 'default-talk'
+        ? 'INIT ON'
+        : action === 'default-listen'
+        ? 'INIT IN'
+        : action === 'sip-dial'
+        ? cfg?.sipNumber || 'KEYPAD'
         : action === 'reply'
         ? 'LAST'
         : 'SYS';
@@ -1914,24 +1974,52 @@ export function PanelConfigView({
                   TX SDP
                 </a>
               </div>
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="text-[#8e99a8]">Send Transport</span>
+                <select
+                  value={hwAudioDraft.aes67TxMode || 'unicast'}
+                  onChange={(e) => updateHwAudio({ aes67TxMode: e.target.value as 'unicast' | 'multicast' })}
+                  className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-0.5 text-[11px] text-[#f3f6fa]"
+                >
+                  <option value="unicast">Unicast (Default — Low Overhead)</option>
+                  <option value="multicast">Multicast (Shared Bus / AoIP)</option>
+                </select>
+              </div>
               <div className="grid grid-cols-[1fr_92px] gap-2">
-                <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
-                  TX Multicast IP
-                  <input
-                    type="text"
-                    value={hwAudioDraft.aes67TxMulticast}
-                    onChange={(e) => updateHwAudio({ aes67TxMulticast: e.target.value })}
-                    className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
-                  />
-                </label>
+                {(hwAudioDraft.aes67TxMode || 'unicast') === 'multicast' ? (
+                  <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                    TX Multicast IP
+                    <input
+                      type="text"
+                      value={hwAudioDraft.aes67TxMulticast}
+                      onChange={(e) => updateHwAudio({ aes67TxMulticast: e.target.value })}
+                      className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                    />
+                  </label>
+                ) : (
+                  <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                    Server Host (Unicast Dest)
+                    <input
+                      type="text"
+                      value={hwAudioDraft.aes67ServerHost || ''}
+                      placeholder="Auto-detected"
+                      onChange={(e) => updateHwAudio({ aes67ServerHost: e.target.value })}
+                      className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                    />
+                  </label>
+                )}
                 <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
                   UDP Port
                   <input
                     type="number"
                     min={1024}
                     max={65535}
-                    value={hwAudioDraft.aes67TxPort}
-                    onChange={(e) => updateHwAudio({ aes67TxPort: Number(e.target.value) || 5004 })}
+                    value={(hwAudioDraft.aes67TxMode || 'unicast') === 'multicast' ? hwAudioDraft.aes67TxPort : (hwAudioDraft.aes67ServerRxPort || hwAudioDraft.aes67TxPort)}
+                    onChange={(e) => {
+                      const p = Number(e.target.value) || 5004;
+                      if ((hwAudioDraft.aes67TxMode || 'unicast') === 'multicast') updateHwAudio({ aes67TxPort: p });
+                      else updateHwAudio({ aes67ServerRxPort: p });
+                    }}
                     className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
                   />
                 </label>
@@ -1957,16 +2045,40 @@ export function PanelConfigView({
                   RX SDP
                 </a>
               </div>
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="text-[#8e99a8]">Return Transport</span>
+                <select
+                  value={hwAudioDraft.aes67RxMode || 'unicast'}
+                  onChange={(e) => updateHwAudio({ aes67RxMode: e.target.value as 'unicast' | 'multicast' })}
+                  className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-0.5 text-[11px] text-[#f3f6fa]"
+                >
+                  <option value="unicast">Unicast (Default — Low Overhead)</option>
+                  <option value="multicast">Multicast (Shared Bus / AoIP)</option>
+                </select>
+              </div>
               <div className="grid grid-cols-[1fr_92px_92px] gap-2">
-                <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
-                  RX Multicast IP
-                  <input
-                    type="text"
-                    value={hwAudioDraft.aes67RxMulticast}
-                    onChange={(e) => updateHwAudio({ aes67RxMulticast: e.target.value })}
-                    className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
-                  />
-                </label>
+                {(hwAudioDraft.aes67RxMode || 'unicast') === 'multicast' ? (
+                  <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                    RX Multicast IP
+                    <input
+                      type="text"
+                      value={hwAudioDraft.aes67RxMulticast}
+                      onChange={(e) => updateHwAudio({ aes67RxMulticast: e.target.value })}
+                      className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                    />
+                  </label>
+                ) : (
+                  <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                    Panel IP (Unicast Target)
+                    <input
+                      type="text"
+                      value={hwAudioDraft.aes67PeerHost || ''}
+                      placeholder="Auto from panel WS"
+                      onChange={(e) => updateHwAudio({ aes67PeerHost: e.target.value })}
+                      className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 text-xs font-mono text-[#f3f6fa]"
+                    />
+                  </label>
+                )}
                 <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
                   UDP Port
                   <input
@@ -1991,6 +2103,55 @@ export function PanelConfigView({
                 </label>
               </div>
             </div>
+          </div>
+
+          {/* Optional Audio Stream Encryption (AES-128-GCM / ChaCha20-Poly1305) */}
+          <div className="bg-[#0b0e11] border border-[#232a33] rounded-md p-3.5 flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f3f6fa]">
+                <Lock className="w-3.5 h-3.5 text-[#f59e0b]" />
+                Optional Audio Encryption (Korsak AEAD RTP)
+              </div>
+              <span className="text-[10px] text-[#8e99a8]">
+                AES67 / ST 2110-30 are unencrypted by default (industry standard is SRTP RFC 3711 + AMWA BCP-003).
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-[220px_1fr] gap-2.5">
+              <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                Cipher Mode
+                <select
+                  value={hwAudioDraft.audioEncryptionMode || 'none'}
+                  onChange={(e) =>
+                    updateHwAudio({
+                      audioEncryptionMode: e.target.value as 'none' | 'aes-128-gcm' | 'chacha20-poly1305',
+                    })
+                  }
+                  className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1.5 text-xs text-[#f3f6fa]"
+                >
+                  <option value="none">None (Standard Clear AES67)</option>
+                  <option value="aes-128-gcm">AES-128-GCM (HW-accel on ESP32-P4)</option>
+                  <option value="chacha20-poly1305">ChaCha20-Poly1305 (Fast on Pi 2 / NEO2)</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                Shared Passphrase (PSK)
+                <input
+                  type="password"
+                  disabled={!hwAudioDraft.audioEncryptionMode || hwAudioDraft.audioEncryptionMode === 'none'}
+                  value={hwAudioDraft.audioEncryptionKey || ''}
+                  onChange={(e) => updateHwAudio({ audioEncryptionKey: e.target.value })}
+                  placeholder={
+                    hwAudioDraft.audioEncryptionMode && hwAudioDraft.audioEncryptionMode !== 'none'
+                      ? 'Shared key for server & panel'
+                      : 'Encryption disabled — third-party AoIP compatible'
+                  }
+                  className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1.5 text-xs font-mono text-[#f3f6fa] disabled:opacity-40"
+                />
+              </label>
+            </div>
+            <p className="text-[10px] text-[#8e99a8]">
+              CPU note: One mono 48 kHz L24 stream is only 1.15 Mbps (~144 KB/s). Pi 2 &amp; NanoPi NEO2 handle ChaCha20-Poly1305 easily (~2–6% of one core), and ESP32-P4 includes a dedicated hardware AES-128/256 DMA accelerator (&lt;5% load).
+            </p>
           </div>
 
           {hwNotice && (
@@ -2317,13 +2478,30 @@ export function PanelConfigView({
                   />
                 </label>
 
-                {selectedAction === 'channel' && (
+                {selectedAction === 'sip-dial' && (
+                  <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                    Preset SIP Number (optional — blank opens keypad)
+                    <input
+                      type="text"
+                      maxLength={32}
+                      value={selectedKey.sipNumber || ''}
+                      onChange={(e) => handleUpdateSelectedKey({ sipNumber: e.target.value })}
+                      placeholder="e.g. 1001 or leave blank for keypad"
+                      className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#38bdf8]"
+                    />
+                  </label>
+                )}
+
+                {(selectedAction === 'channel' ||
+                  selectedAction === 'listen-only' ||
+                  selectedAction === 'default-talk' ||
+                  selectedAction === 'default-listen') && (
                   <>
                     <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
                       Target Channel
                       <select
                         value={selectedKey.targetId}
-                        onChange={(e) => handleUpdateSelectedKey({ targetId: e.target.value, action: 'channel' })}
+                        onChange={(e) => handleUpdateSelectedKey({ targetId: e.target.value, action: selectedAction })}
                         className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
                       >
                         <option value="">Choose channel...</option>

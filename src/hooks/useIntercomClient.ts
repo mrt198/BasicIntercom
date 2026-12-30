@@ -14,6 +14,7 @@ import {
   type PanelKeyConfig,
   type PanelProfileId,
   type ServerMessage,
+  type SipState,
   type SourceDspConfig,
   type SystemAudioInputMode,
   crosspointKey,
@@ -149,6 +150,13 @@ export interface IntercomClient {
   setSoloChannelId: (channelId: string | null) => void;
   liveInputDbfs: Record<string, number>;
   setMeteringEnabled: (enabled: boolean) => void;
+  masterVolumePct: number;
+  setMasterVolumePct: (pct: number) => void;
+  sipState: SipState | null;
+  setSipState: (sip: SipState) => void;
+  sendSipCall: (number: string, bridgeChannelId?: string, originPanelId?: string) => void;
+  sendSipHangup: (callId?: string) => void;
+  sendSipDtmf: (callId: string, digit: string) => void;
 }
 
 function getWsUrl(): string {
@@ -176,6 +184,16 @@ export function useIntercomClient(): IntercomClient {
   const [soloChannelId, setSoloChannelId] = useState<string | null>(null);
   const [meteringEnabled, setMeteringEnabled] = useState(false);
   const [liveInputDbfs, setLiveInputDbfs] = useState<Record<string, number>>({});
+  const [masterVolumePct, setMasterVolumePctState] = useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem('korsak.masterVolumePct');
+      const n = saved !== null ? Number(saved) : 85;
+      return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : 85;
+    } catch {
+      return 85;
+    }
+  });
+  const [sipState, setSipState] = useState<SipState | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
   const authTokenRef = useRef<string | null>(null);
@@ -184,6 +202,7 @@ export function useIntercomClient(): IntercomClient {
   const micActiveRef = useRef(false);
   const soundEnabledRef = useRef(soundEnabled);
   const activePanelRef = useRef(activePanelId);
+  const masterVolumeRef = useRef(masterVolumePct);
   const soloChannelRef = useRef<string | null>(soloChannelId);
   const soloProgramBedActiveRef = useRef(false);
   const detectedRef = useRef(detectedLocalProfile);
@@ -231,6 +250,16 @@ export function useIntercomClient(): IntercomClient {
     soloChannelRef.current = soloChannelId;
   }, [soloChannelId]);
 
+  useEffect(() => {
+    masterVolumeRef.current = masterVolumePct;
+    audioEngine.setMasterVolume(masterVolumePct, true);
+    try {
+      window.localStorage.setItem('korsak.masterVolumePct', String(masterVolumePct));
+    } catch {
+      // ignore storage errors
+    }
+  }, [masterVolumePct]);
+
   const send = useCallback((msg: ClientMessage) => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -250,7 +279,7 @@ export function useIntercomClient(): IntercomClient {
         const peerEntry = currentState?.peers.find((p) => p.id === remotePeerId);
         const srcChannelId = peerEntry?.channelId || remotePeerChannelsRef.current.get(remotePeerId);
         if (srcChannelId === soloId && !soloCh.isMuted) {
-          audio.volume = Math.min(1, Math.max(0.01, dbToLinear(soloCh.inputGainDb || 0)));
+          audio.volume = Math.min(1, Math.max(0.0, dbToLinear(soloCh.inputGainDb || 0) * (masterVolumeRef.current / 100)));
           if (audio.muted) audio.muted = false;
           if (audio.paused && audio.srcObject) {
             void audio.play().catch(() => {});
@@ -288,7 +317,7 @@ export function useIntercomClient(): IntercomClient {
       const srcChannelId = peerEntry?.channelId || remotePeerChannelsRef.current.get(remotePeerId);
       const route = computeIncomingAudioGain(currentState, srcChannelId, myPanelId);
       if (route.open) {
-        audio.volume = route.gainLinear;
+        audio.volume = Math.min(1, Math.max(0, route.gainLinear * (masterVolumeRef.current / 100)));
         if (audio.muted) {
           audio.muted = false;
         }
@@ -302,10 +331,10 @@ export function useIntercomClient(): IntercomClient {
     }
   }, []);
 
-  // Re-evaluate incoming audio gating on every crosspoint/state/panel/solo change
+  // Re-evaluate incoming audio gating on every crosspoint/state/panel/solo/volume change
   useEffect(() => {
     applyCrosspointAudioGating();
-  }, [state, activePanelId, soloChannelId, micActive, applyCrosspointAudioGating]);
+  }, [state, activePanelId, soloChannelId, micActive, masterVolumePct, applyCrosspointAudioGating]);
 
   // Sample real-time Web Audio RMS dBFS for remote WebRTC peers and local mic while Meterbridge is visible
   useEffect(() => {
@@ -741,6 +770,8 @@ export function useIntercomClient(): IntercomClient {
                 pendingIceCandidatesRef.current.set(msg.fromPeerId, list);
               }
             }
+          } else if (msg.type === 'sip:state') {
+            setSipState(msg.sip);
           } else if (msg.type === 'error') {
             setLastError(msg.message);
             window.setTimeout(() => setLastError(null), 4000);
@@ -963,5 +994,18 @@ export function useIntercomClient(): IntercomClient {
     setSoloChannelId,
     liveInputDbfs,
     setMeteringEnabled,
+    masterVolumePct,
+    setMasterVolumePct: (pct: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      setMasterVolumePctState(clamped);
+      audioEngine.setMasterVolume(clamped, true);
+      send({ type: 'panel:setMasterVolume', panelId: activePanelRef.current, volumePct: clamped });
+    },
+    sipState,
+    setSipState,
+    sendSipCall: (number: string, bridgeChannelId?: string, originPanelId?: string) =>
+      send({ type: 'sip:call', number, bridgeChannelId, originPanelId: originPanelId || activePanelRef.current }),
+    sendSipHangup: (callId?: string) => send({ type: 'sip:hangup', callId }),
+    sendSipDtmf: (callId: string, digit: string) => send({ type: 'sip:dtmf', callId, digit }),
   };
 }

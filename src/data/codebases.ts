@@ -403,9 +403,12 @@ Supports:
   - mDNS/DNS-SD discovery: finds _korsak-ctrl._tcp.local & advertises _korsak-panel._tcp.local
 Install:
   pip install streamdeck websockets pillow sounddevice numpy zeroconf
+  # Optional (only needed when audioEncryptionMode is aes-128-gcm or chacha20-poly1305):
+  pip install cryptography
 """
 import asyncio
 from collections import deque
+import hashlib
 import json
 import math
 import os
@@ -740,8 +743,61 @@ def auto_configure_server(http_base: str, channel_id: str, devices: List[dict]) 
         return None, None
 
 
+def _hex_to_rgb(hx: str, fallback: Tuple[int, int, int] = (59, 130, 246)) -> Tuple[int, int, int]:
+    if not isinstance(hx, str):
+        return fallback
+    s = hx.strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(c * 2 for c in s)
+    if len(s) != 6:
+        return fallback
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return fallback
+
+
+def _rgb_to_hex(rgb: Tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(
+        max(0, min(255, int(rgb[0]))),
+        max(0, min(255, int(rgb[1]))),
+        max(0, min(255, int(rgb[2]))),
+    )
+
+
+def _mix_hex(fg_hex: str, bg_hex: str, ratio: float) -> str:
+    fr, fg, fb = _hex_to_rgb(fg_hex)
+    br, bg, bb = _hex_to_rgb(bg_hex, (15, 23, 42))
+    r = max(0.0, min(1.0, ratio))
+    return _rgb_to_hex((fr * r + br * (1.0 - r), fg * r + bg * (1.0 - r), fb * r + bb * (1.0 - r)))
+
+
+def _derive_aead_cipher(mode: str, psk: str):
+    if not mode or mode == "none" or not psk or not psk.strip():
+        return None, None
+    digest = hashlib.sha256(psk.strip().encode("utf-8")).digest()
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
+    except ImportError:
+        print(
+            f"[aes67-crypto] '{mode}' requested, but python package 'cryptography' is not installed; "
+            "run 'pip install cryptography' to enable encrypted audio.",
+            file=sys.stderr,
+        )
+        return None, None
+    if mode == "aes-128-gcm":
+        return "aes-128-gcm", AESGCM(digest[:16])
+    if mode == "chacha20-poly1305":
+        return "chacha20-poly1305", ChaCha20Poly1305(digest[:32])
+    return None, None
+
+
+def _build_rtp_nonce(header: bytes) -> bytes:
+    return b"KR" + header[2:12]
+
+
 class Aes67Transceiver:
-    """Full-duplex AES67 L24/L16 48kHz RTP multicast transmitter and receiver."""
+    """Full-duplex AES67 L24/L16 48kHz RTP unicast/multicast transceiver with optional AEAD encryption."""
 
     def __init__(self):
         self.cfg: Optional[dict] = None
@@ -763,6 +819,34 @@ class Aes67Transceiver:
         self.rx_pkts = 0
         self._logged_rx = False
         self._logged_tx_audio = False
+        self.master_volume_pct = 80.0
+        self._out_dev_idx: Optional[int] = None
+        self._out_card_num: Optional[int] = None
+        self._alsa_mixer_ctl: Optional[str] = None
+
+    def set_master_volume_pct(self, pct: float) -> Tuple[int, bool]:
+        pct_i = int(round(max(0.0, min(100.0, float(pct)))))
+        self.master_volume_pct = float(pct_i)
+        used_alsa = False
+        card_num = self._out_card_num
+        if card_num is not None:
+            candidates = [self._alsa_mixer_ctl] if self._alsa_mixer_ctl else []
+            candidates.extend(["Speaker", "Headphone", "PCM", "Master", "Digital", "Line"])
+            for ctl in dict.fromkeys(c for c in candidates if c):
+                try:
+                    res = subprocess.run(
+                        ["amixer", "-c", str(card_num), "sset", ctl, f"{pct_i}%"],
+                        capture_output=True,
+                        text=True,
+                        timeout=1.5,
+                    )
+                    if res.returncode == 0:
+                        self._alsa_mixer_ctl = ctl
+                        used_alsa = True
+                        break
+                except Exception:
+                    pass
+        return pct_i, used_alsa
 
     def _resolve_device(self, hint: str, kind: str, preset: str) -> Optional[int]:
         devs = sd.query_devices()
@@ -933,15 +1017,29 @@ class Aes67Transceiver:
         return np.column_stack([np.interp(x_new, x_old, arr[:, c]) for c in range(arr.shape[1])]).astype(np.float32)
 
     def _start_tx(self, cfg: dict, sr: int, ch: int, bit_depth: int, pkt_frames: int, preset: str):
-        tx_ip = cfg.get("aes67TxMulticast", "239.69.10.20")
-        tx_port = int(cfg.get("aes67TxPort", 5004))
+        tx_mode = str(cfg.get("aes67TxMode", "unicast")).lower()
+        if tx_mode not in ("unicast", "multicast"):
+            tx_mode = "unicast"
+        if tx_mode == "unicast":
+            server_host = str(cfg.get("aes67ServerHost") or "").strip()
+            if not server_host and SERVER_HTTP:
+                server_host = (urllib.parse.urlparse(SERVER_HTTP).hostname or "").strip()
+            if not server_host and SERVER_WS:
+                server_host = (urllib.parse.urlparse(SERVER_WS).hostname or "").strip()
+            tx_ip = server_host or cfg.get("aes67TxMulticast", "239.69.10.20")
+            tx_port = int(cfg.get("aes67ServerRxPort") or cfg.get("aes67TxPort", 5004))
+        else:
+            tx_ip = cfg.get("aes67TxMulticast", "239.69.10.20")
+            tx_port = int(cfg.get("aes67TxPort", 5004))
         pt = int(cfg.get("aes67TxPayloadType", 97))
         gain_lin = math.pow(10.0, float(cfg.get("inputGainDb", 0.0)) / 20.0)
+        enc_mode, cipher = _derive_aead_cipher(str(cfg.get("audioEncryptionMode", "none")), str(cfg.get("audioEncryptionKey", "")))
         in_dev = self._resolve_device(str(cfg.get("inputDevice", "")), "input", preset)
         state_box = {"sr": sr, "ch": ch, "buf": np.zeros((0, ch), dtype=np.float32)}
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 32)
+        if tx_mode == "multicast":
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 32)
         self.tx_sock = sock
 
         def on_capture(indata, _frames, _time_info, _status):
@@ -963,7 +1061,7 @@ class Aes67Transceiver:
                 self.tx_dbfs = max(db, self.tx_dbfs * 0.72 + db * 0.28)
                 if db > -48.0 and not self._logged_tx_audio:
                     self._logged_tx_audio = True
-                    print(f"[aes67-tx] live mic audio detected ({db:.1f} dBFS) -> {tx_ip}:{tx_port}")
+                    print(f"[aes67-tx] live mic audio detected ({db:.1f} dBFS) -> {tx_mode} {tx_ip}:{tx_port}")
                 if bit_depth == 16:
                     payload = (chunk * 32767.0).astype(">i2").tobytes()
                 else:
@@ -972,8 +1070,12 @@ class Aes67Transceiver:
                 hdr = struct.pack(">BBHII", 0x80, pt & 0x7F, self.seq & 0xFFFF, self.rtp_ts & 0xFFFFFFFF, self.ssrc)
                 self.seq = (self.seq + 1) & 0xFFFF
                 self.rtp_ts = (self.rtp_ts + pkt_frames) & 0xFFFFFFFF
+                if cipher is not None:
+                    wire_pkt = hdr + cipher.encrypt(_build_rtp_nonce(hdr), payload, hdr)
+                else:
+                    wire_pkt = hdr + payload
                 try:
-                    self.tx_sock.sendto(hdr + payload, (tx_ip, tx_port))
+                    self.tx_sock.sendto(wire_pkt, (tx_ip, tx_port))
                     self.tx_pkts += 1
                 except OSError:
                     pass
@@ -985,15 +1087,28 @@ class Aes67Transceiver:
             state_box["sr"] = open_sr
             state_box["ch"] = open_ch
             dname = sd.query_devices()[in_dev]["name"] if in_dev is not None else "default"
-            print(f"[aes67-tx] capturing dev={in_dev} ({dname}, {open_sr}Hz/{open_ch}ch) -> {tx_ip}:{tx_port} L{bit_depth}/{sr}/{ch}")
+            enc_tag = f" enc={enc_mode}" if enc_mode else ""
+            print(f"[aes67-tx] capturing dev={in_dev} ({dname}, {open_sr}Hz/{open_ch}ch) -> {tx_mode} {tx_ip}:{tx_port} L{bit_depth}/{sr}/{ch}{enc_tag}")
         except Exception as exc:
             print(f"[aes67-tx] could not open input device hint='{cfg.get('inputDevice')}' dev={in_dev} ({exc})", file=sys.stderr)
 
     def _start_rx(self, cfg: dict, sr: int, ch: int, bit_depth: int, _pkt_frames: int, preset: str):
-        rx_ip = cfg.get("aes67RxMulticast", "239.69.20.20")
+        rx_mode = str(cfg.get("aes67RxMode", "unicast")).lower()
+        if rx_mode not in ("unicast", "multicast"):
+            rx_mode = "unicast"
+        rx_ip = cfg.get("aes67RxMulticast", "239.69.10.20")
         rx_port = int(cfg.get("aes67RxPort", 5004))
         gain_lin = math.pow(10.0, float(cfg.get("outputGainDb", 0.0)) / 20.0)
+        enc_mode, cipher = _derive_aead_cipher(str(cfg.get("audioEncryptionMode", "none")), str(cfg.get("audioEncryptionKey", "")))
+        if cfg.get("masterVolumePct") is not None:
+            self.master_volume_pct = max(0.0, min(100.0, float(cfg.get("masterVolumePct", 80))))
         out_dev = self._resolve_device(str(cfg.get("outputDevice", "")), "output", preset)
+        self._out_dev_idx = out_dev
+        if out_dev is not None:
+            try:
+                self._out_card_num = _extract_hw_card(sd.query_devices()[out_dev]["name"])
+            except Exception:
+                self._out_card_num = None
         state_box = {"sr": sr, "ch": ch}
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
@@ -1002,14 +1117,15 @@ class Aes67Transceiver:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
         except OSError:
             pass
-        sock.bind(("", rx_port))
-        mcast_if = NET_IFACE_IP if NET_IFACE_IP != "0.0.0.0" else _detect_local_ipv4()
-        try:
-            mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton(mcast_if))
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
-        except OSError:
-            mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton("0.0.0.0"))
-            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+        sock.bind(("0.0.0.0", rx_port))
+        if rx_mode == "multicast":
+            mcast_if = NET_IFACE_IP if NET_IFACE_IP != "0.0.0.0" else _detect_local_ipv4()
+            try:
+                mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton(mcast_if))
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+            except OSError:
+                mreq = struct.pack("4s4s", socket.inet_aton(rx_ip), socket.inet_aton("0.0.0.0"))
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
         sock.settimeout(0.25)
         self.rx_sock = sock
 
@@ -1023,7 +1139,16 @@ class Aes67Transceiver:
                     break
                 if len(pkt) <= 12:
                     continue
-                pcm = pkt[12:]
+                hdr = pkt[:12]
+                if cipher is not None:
+                    if len(pkt) <= 28:
+                        continue
+                    try:
+                        pcm = cipher.decrypt(_build_rtp_nonce(hdr), pkt[12:], hdr)
+                    except Exception:
+                        continue
+                else:
+                    pcm = pkt[12:]
                 if bit_depth == 16 and len(pcm) % 2 == 0:
                     arr = np.frombuffer(pcm, dtype=">i2").astype(np.float32) / 32768.0
                 elif len(pcm) % 3 == 0:
@@ -1037,7 +1162,8 @@ class Aes67Transceiver:
                 self.rx_pkts += 1
                 if not self._logged_rx:
                     self._logged_rx = True
-                    print(f"[aes67-rx] receiving RTP audio from {src_addr[0]}:{src_addr[1]} on {rx_ip}:{rx_port}")
+                    target_desc = f"{rx_ip}:{rx_port}" if rx_mode == "multicast" else f"0.0.0.0:{rx_port}"
+                    print(f"[aes67-rx] receiving {rx_mode} RTP audio from {src_addr[0]}:{src_addr[1]} on {target_desc}")
                 rms = float(np.sqrt(np.mean(arr * arr))) if arr.size else 0.0
                 db = max(-60.0, min(0.0, 20.0 * math.log10(rms))) if rms > 0.0005 else -60.0
                 self.rx_dbfs = max(db, self.rx_dbfs * 0.72 + db * 0.28)
@@ -1066,14 +1192,17 @@ class Aes67Transceiver:
             outdata.fill(0.0)
             written = 0
             out_ch = outdata.shape[1]
+            # Use ALSA hardware volume when active; otherwise scale audio in software.
+            sw_vol = 1.0 if self._alsa_mixer_ctl else (self.master_volume_pct / 100.0)
+            eff_gain = gain_lin * sw_vol
             with self.rx_lock:
                 while written < frames and self.rx_queue:
                     chunk = self.rx_queue[0]
                     take = min(frames - written, chunk.shape[0])
                     if chunk.shape[1] >= out_ch:
-                        outdata[written:written + take, :out_ch] = np.clip(chunk[:take, :out_ch] * gain_lin, -1.0, 1.0)
+                        outdata[written:written + take, :out_ch] = np.clip(chunk[:take, :out_ch] * eff_gain, -1.0, 1.0)
                     else:
-                        outdata[written:written + take, :out_ch] = np.clip(np.repeat(chunk[:take, :1], out_ch, axis=1) * gain_lin, -1.0, 1.0)
+                        outdata[written:written + take, :out_ch] = np.clip(np.repeat(chunk[:take, :1], out_ch, axis=1) * eff_gain, -1.0, 1.0)
                     if take == chunk.shape[0]:
                         self.rx_queue.popleft()
                     else:
@@ -1091,7 +1220,9 @@ class Aes67Transceiver:
             state_box["ch"] = open_ch
             dname = sd.query_devices()[out_dev]["name"] if out_dev is not None else "default"
             lat_ms = int(round(float(getattr(self.out_stream, "latency", 0.0)) * 1000.0))
-            print(f"[aes67-rx] listening {rx_ip}:{rx_port} -> dev={out_dev} ({dname}, {open_sr}Hz/{open_ch}ch, out_lat={lat_ms}ms)")
+            enc_tag = f" enc={enc_mode}" if enc_mode else ""
+            target_desc = f"{rx_ip}:{rx_port}" if rx_mode == "multicast" else f"0.0.0.0:{rx_port}"
+            print(f"[aes67-rx] listening {rx_mode} {target_desc} -> dev={out_dev} ({dname}, {open_sr}Hz/{open_ch}ch, out_lat={lat_ms}ms){enc_tag}")
         except Exception as exc:
             print(f"[aes67-rx] could not open output device hint='{cfg.get('outputDevice')}' dev={out_dev} ({exc})", file=sys.stderr)
 
@@ -1102,10 +1233,16 @@ class KorsakStreamDeck:
         self.ws = None
         self.channel_id = _load_initial_channel_id()
         self.state = {"channels": [], "crosspoints": {}, "replyHistory": {}, "panelLayouts": {}}
+        self.sip_state = {"calls": [], "registered": False}
         self.level_mode = False
         self.selected_target: Optional[str] = None
         self.held_channel_targets: List[str] = []
         self.latched: Set[str] = set()
+        self.defaults_applied_for: Optional[str] = None
+        self.master_volume_pct = 80
+        self.transceiver: Optional[Aes67Transceiver] = None
+        self.sip_keypad_open = False
+        self.sip_dial_buffer = ""
         self.press_started: Dict[str, float] = {}
         self.pending_tap_tasks: Dict[str, asyncio.Task] = {}
         self.was_latched_before_press: Dict[str, bool] = {}
@@ -1160,13 +1297,14 @@ class KorsakStreamDeck:
         img = PILHelper.create_image(self.deck)
         draw = ImageDraw.Draw(img)
         w, h = img.size
-        draw.rectangle((0, 0, w, h), fill=bg, outline=border, width=5 if rx_dot else 3)
+        # Use (w - 1, h - 1) so right and bottom border edges are not clipped off the LCD.
+        draw.rectangle((0, 0, w - 1, h - 1), fill=bg, outline=border, width=5 if rx_dot else 4)
         if rx_dot:
-            draw.ellipse((w - 16, 6, w - 6, 16), fill="#22C55E")
-        draw.text((8, int(h * 0.16)), title[:8], fill="#FFFFFF")
-        draw.text((8, int(h * 0.46)), subtitle[:12], fill="#86EFAC" if rx_dot else "#D8DEE9")
+            draw.ellipse((w - 17, 6, w - 7, 16), fill="#22C55E")
+        draw.text((8, int(h * 0.16)), str(title)[:9], fill="#FFFFFF")
+        draw.text((8, int(h * 0.46)), str(subtitle)[:12], fill="#86EFAC" if rx_dot else "#E2E8F0")
         bar_w = int((w - 16) * max(0.0, min(1.0, meter)))
-        draw.rectangle((8, h - 14, w - 8, h - 6), fill="#1b222a")
+        draw.rectangle((8, h - 14, w - 8, h - 6), fill="#111827")
         if bar_w > 0:
             draw.rectangle((8, h - 14, 8 + bar_w, h - 6), fill=meter_color)
         return PILHelper.to_native_format(self.deck, img)
@@ -1176,11 +1314,88 @@ class KorsakStreamDeck:
         keys = prof_layouts.get(PANEL_PROFILE) or self.state.get("panelLayouts", {}).get(self.channel_id, [])
         return {int(k.get("slot", i)): k for i, k in enumerate(keys)}
 
+    def _keypad_layout(self) -> Dict[int, Tuple[str, str]]:
+        # 5x3 Stream Deck MK.2 friendly numeric dialpad; falls back gracefully on smaller decks
+        entries = [
+            ("1", "1"), ("2", "2"), ("3", "3"), ("CALL", "CALL"), ("EXIT", "EXIT"),
+            ("4", "4"), ("5", "5"), ("6", "6"), ("BKSP", "BKSP"), ("HOLD", "HOLD"),
+            ("7", "7"), ("8", "8"), ("9", "9"), ("*", "*"), ("0", "0"),
+            ("#", "#"),
+        ]
+        if self.key_count <= 6:
+            entries = [("1", "1"), ("2", "2"), ("3", "3"), ("CALL", "CALL"), ("BKSP", "BKSP"), ("EXIT", "EXIT")]
+        elif self.key_count < 15:
+            entries = [("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"),
+                       ("7", "7"), ("8", "8"), ("9", "9"), ("0", "0"), ("CALL", "CALL"), ("EXIT", "EXIT")]
+        mapping: Dict[int, Tuple[str, str]] = {}
+        for idx, item in enumerate(entries):
+            if idx < self.key_count:
+                mapping[idx] = item
+        return mapping
+
+    def _active_sip_call(self) -> Optional[dict]:
+        calls = self.sip_state.get("calls") or []
+        for c in calls:
+            if c.get("status") in ("connected", "ringing", "dialing", "hold"):
+                return c
+        return None
+
+    def _refresh_sip_keypad(self):
+        kp = self._keypad_layout()
+        active_call = self._active_sip_call()
+        shown_num = (self.sip_dial_buffer or (active_call.get("remoteNumber", "") if active_call else ""))[-10:] or "DIAL..."
+        for slot in range(self.key_count):
+            entry = kp.get(slot)
+            if not entry:
+                self.deck.set_key_image(slot, self.render_key("NUM", shown_num, "#0c4a6e", "#38bdf8", 0.0))
+                continue
+            code, label = entry
+            if code == "CALL":
+                if active_call:
+                    self.deck.set_key_image(slot, self.render_key("HANGUP", active_call.get("status", "").upper(), "#991b1b", "#ef4444", 1.0, "#ef4444", True))
+                else:
+                    self.deck.set_key_image(slot, self.render_key("CALL", shown_num, "#065f46", "#22c55e", 1.0, "#22c55e"))
+            elif code == "EXIT":
+                self.deck.set_key_image(slot, self.render_key("EXIT", "BACK", "#334155", "#94a3b8", 0.0))
+            elif code == "BKSP":
+                self.deck.set_key_image(slot, self.render_key("BKSP", shown_num, "#422006", "#f59e0b", 0.0))
+            elif code == "HOLD":
+                self.deck.set_key_image(slot, self.render_key("HOLD", "LINE", "#312e81", "#818cf8", 0.0))
+            else:
+                self.deck.set_key_image(slot, self.render_key(label, shown_num if active_call else "DTMF/NUM", "#0f2744", "#38bdf8", 0.0, "#38bdf8"))
+
+    def _apply_key_defaults(self, loop):
+        slot_map = self._slot_map()
+        if not slot_map:
+            return
+        sig = f"{self.channel_id}:{len(slot_map)}"
+        if self.defaults_applied_for == sig:
+            return
+        self.defaults_applied_for = sig
+        for cfg in slot_map.values():
+            act = cfg.get("action")
+            tid = cfg.get("targetId")
+            if not tid:
+                continue
+            if act == "default-talk":
+                self.latched.add(tid)
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "crosspoint:talk", "sourceId": self.channel_id, "destId": tid, "active": True}), loop
+                )
+            elif act in ("default-listen", "listen-only"):
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "crosspoint:set", "sourceId": tid, "destId": self.channel_id, "muted": False}), loop
+                )
+
     def refresh_keys(self):
+        if self.sip_keypad_open:
+            self._refresh_sip_keypad()
+            return
         slot_map = self._slot_map()
         ch_map = {c["id"]: c for c in self.state.get("channels", [])}
         xps = self.state.get("crosspoints", {})
         reply = self.state.get("replyHistory", {}).get(self.channel_id)
+        active_sip = self._active_sip_call()
 
         for slot in range(self.key_count):
             cfg = slot_map.get(slot)
@@ -1191,9 +1406,9 @@ class KorsakStreamDeck:
                 self.deck.set_key_image(
                     slot,
                     self.render_key(lbl, "ACTIVE" if self.level_mode else "OFF",
-                                    "#854d0e" if self.level_mode else "#161b22",
-                                    "#eab308" if self.level_mode else "#2b333e",
-                                    1.0 if self.level_mode else 0.0, "#eab308"),
+                                    "#854d0e" if self.level_mode else "#332208",
+                                    "#facc15" if self.level_mode else "#a16207",
+                                    1.0 if self.level_mode else 0.0, "#facc15"),
                 )
             elif action in ("level-up", "level-down"):
                 is_up = action == "level-up"
@@ -1212,48 +1427,96 @@ class KorsakStreamDeck:
                     slot,
                     self.render_key(lbl, sub, "#422006", "#eab308", meter, "#eab308"),
                 )
+            elif action in ("volume-up", "volume-down"):
+                is_up = action == "volume-up"
+                lbl = (cfg.get("customLabel") if cfg else None) or ("VOL +" if is_up else "VOL -")
+                vol = int(round(self.master_volume_pct))
+                self.deck.set_key_image(
+                    slot,
+                    self.render_key(lbl, f"VOL {vol}%", "#172554", "#38bdf8", vol / 100.0, "#38bdf8"),
+                )
+            elif action == "sip-dial":
+                preset_num = (cfg.get("sipNumber") if cfg else None) or ""
+                lbl = (cfg.get("customLabel") if cfg else None) or (preset_num[:8] if preset_num else "PHONE")
+                is_active = bool(active_sip and (not preset_num or active_sip.get("remoteNumber") == preset_num))
+                sub = active_sip.get("status", "ACTIVE").upper()[:10] if is_active else (preset_num[:10] if preset_num else "KEYPAD")
+                bg = "#065f46" if is_active else "#0c4a6e"
+                border = "#22c55e" if is_active else "#38bdf8"
+                self.deck.set_key_image(slot, self.render_key(lbl, sub, bg, border, 1.0 if is_active else 0.0, "#22c55e", is_active))
             elif action == "reply":
                 label = reply["lastCallerLabel"] if reply else "NONE"
                 self.deck.set_key_image(
                     slot,
                     self.render_key((cfg.get("customLabel") if cfg else None) or "REPLY", label,
-                                    "#881337" if reply else "#161b22",
-                                    "#f43f5e" if reply else "#2b333e",
+                                    "#881337" if reply else "#3b1122",
+                                    "#f43f5e" if reply else "#9f1239",
                                     1.0 if reply else 0.0, "#f43f5e", bool(reply)),
                 )
-            elif action == "channel" and cfg:
+            elif action in ("channel", "listen-only", "default-talk", "default-listen") and cfg:
                 target = ch_map.get(cfg.get("targetId", ""))
                 if not target:
-                    self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#0b0e11", 0.0))
+                    self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#1e293b", 0.0))
                     continue
                 tid = target["id"]
-                xp_key = f"{tid}::{self.channel_id}" if self.level_mode else f"{self.channel_id}::{tid}"
+                xp_key = f"{tid}::{self.channel_id}" if (self.level_mode or action == "listen-only") else f"{self.channel_id}::{tid}"
                 xp = xps.get(xp_key, {})
                 tx_xp = xps.get(f"{self.channel_id}::{tid}", {})
+                rx_xp = xps.get(f"{tid}::{self.channel_id}", {})
                 gain_db = float(xp.get("gainDb", 0.0))
-                tx_active = bool(tx_xp.get("active", False))
+                tx_active = bool(tx_xp.get("active", False)) and action != "listen-only"
+                listen_muted = bool(rx_xp.get("muted", False))
                 rx_active, rx_caller = self.incoming_tally(tid)
                 is_held = tid in self.held_channel_targets
                 is_selected = self.selected_target == tid
-                meter = 0.0 if xp.get("muted") else (max(0.75, (gain_db + 60.0) / 72.0) if ((tx_active or rx_active) and not self.level_mode) else (gain_db + 60.0) / 72.0)
+
+                # Vivid base key color from customColor -> channel color -> action/type default
+                base_hex = cfg.get("customColor") or target.get("color") or ""
+                if not base_hex:
+                    if action == "listen-only":
+                        base_hex = "#10b981"
+                    elif action == "default-talk":
+                        base_hex = "#ef4444"
+                    elif action == "default-listen":
+                        base_hex = "#22c55e"
+                    elif target.get("type") in ("partyline", "group"):
+                        base_hex = "#8b5cf6"
+                    elif target.get("type") in ("aes67", "ifb"):
+                        base_hex = "#f59e0b"
+                    else:
+                        base_hex = "#3b82f6"
+
+                meter = 0.0 if (xp.get("muted") and action == "listen-only") else (
+                    max(0.75, (gain_db + 60.0) / 72.0) if ((tx_active or rx_active) and not self.level_mode) else max(0.05, (gain_db + 60.0) / 72.0)
+                )
                 if self.level_mode:
                     bg = "#854d0e" if (is_held or is_selected) else "#422006"
                     border = "#fef08a" if is_held else ("#f59e0b" if is_selected else "#eab308")
                     mcol = "#fef08a" if is_held else "#eab308"
                     sub = f"L {gain_db:+.1f}dB"
+                elif action == "listen-only":
+                    if listen_muted:
+                        bg, border, mcol = _mix_hex(base_hex, "#0f172a", 0.22), _mix_hex(base_hex, "#334155", 0.55), "#64748b"
+                        sub = "MUTED"
+                    else:
+                        bg, border, mcol = _mix_hex("#10b981", "#052e16", 0.65), ("#22c55e" if rx_active else "#34d399"), "#22c55e"
+                        sub = f"RX {rx_caller}" if rx_active else "LISTEN"
                 elif tx_active:
                     bg, border, mcol = "#991b1b", ("#22c55e" if rx_active else "#ef4444"), "#ef4444"
                     sub = f"RX {rx_caller}" if rx_active else "TALK"
                 elif rx_active:
-                    bg, border, mcol = "#064e3b", "#22c55e", "#22c55e"
+                    bg, border, mcol = _mix_hex("#10b981", "#064e3b", 0.55), "#22c55e", "#22c55e"
                     sub = f"RX {rx_caller}"
                 else:
-                    bg, border, mcol = "#131920", ("#f59e0b" if is_selected else "#2b333e"), "#22c55e"
-                    sub = cfg.get("mode", "both").upper()[:6]
+                    # Distinct idle tint so every button shows its configured color clearly on Stream Deck LCDs
+                    bg = _mix_hex(base_hex, "#0f172a", 0.42)
+                    border = "#f59e0b" if is_selected else _mix_hex(base_hex, "#ffffff", 0.80)
+                    mcol = base_hex
+                    tag = "DEF-T" if action == "default-talk" else ("DEF-L" if action == "default-listen" else cfg.get("mode", "both").upper()[:6])
+                    sub = tag
                 lbl = cfg.get("customLabel") or target["label"]
                 self.deck.set_key_image(slot, self.render_key(lbl, sub, bg, border, meter, mcol, rx_active))
             else:
-                self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#0b0e11", 0.0))
+                self.deck.set_key_image(slot, self.render_key("", "", "#0b0e11", "#1e293b", 0.0))
 
     async def send(self, payload: dict):
         if self.ws:
@@ -1320,7 +1583,60 @@ class KorsakStreamDeck:
             return first_ch["targetId"]
         return None
 
+    def _adjust_master_volume(self, loop, delta_pct: int):
+        new_pct = max(0, min(100, int(round(self.master_volume_pct + delta_pct))))
+        self.master_volume_pct = new_pct
+        used_alsa = False
+        if self.transceiver is not None:
+            new_pct, used_alsa = self.transceiver.set_master_volume_pct(new_pct)
+        print(f"[vol] master volume {new_pct}% ({'ALSA' if used_alsa else 'software'})")
+        self.refresh_keys()
+        asyncio.run_coroutine_threadsafe(
+            self.send({"type": "panel:setMasterVolume", "channelId": self.channel_id, "volumePct": new_pct}), loop
+        )
+
+    def _handle_keypad_press(self, loop, key: int):
+        entry = self._keypad_layout().get(key)
+        if not entry:
+            return
+        code, _ = entry
+        active_call = self._active_sip_call()
+        if code == "EXIT":
+            self.sip_keypad_open = False
+            self.refresh_keys()
+            return
+        if code == "BKSP":
+            self.sip_dial_buffer = self.sip_dial_buffer[:-1]
+            self.refresh_keys()
+            return
+        if code == "CALL":
+            if active_call:
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "sip:hangup", "callId": active_call["id"]}), loop
+                )
+            elif self.sip_dial_buffer:
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "sip:call", "number": self.sip_dial_buffer, "bridgeChannelId": self.channel_id}), loop
+                )
+                self.sip_dial_buffer = ""
+            self.refresh_keys()
+            return
+        if code == "HOLD":
+            return
+        # Digit key: send DTMF if on an active call, otherwise append to dial buffer
+        if active_call and active_call.get("status") == "connected":
+            asyncio.run_coroutine_threadsafe(
+                self.send({"type": "sip:dtmf", "callId": active_call["id"], "digit": code}), loop
+            )
+        else:
+            self.sip_dial_buffer = (self.sip_dial_buffer + code)[:16]
+        self.refresh_keys()
+
     def on_key_change(self, loop, _deck, key: int, pressed: bool):
+        if self.sip_keypad_open:
+            if pressed:
+                self._handle_keypad_press(loop, key)
+            return
         slot_map = self._slot_map()
         cfg = slot_map.get(key)
         action = (cfg.get("action") if cfg else None) or ("channel" if cfg and cfg.get("targetId") else ("level-mode" if not slot_map and key == self.level_slot else ("reply" if not slot_map and key == self.reply_slot else "empty")))
@@ -1337,6 +1653,25 @@ class KorsakStreamDeck:
                     self.selected_target = tid
                     self.adjust_selected_gain(loop, 1.5 if action == "level-up" else -1.5, target_id=tid)
             return
+        if action in ("volume-up", "volume-down"):
+            if pressed:
+                self._adjust_master_volume(loop, 5 if action == "volume-up" else -5)
+            return
+        if action == "sip-dial":
+            if pressed:
+                preset_num = (cfg.get("sipNumber") if cfg else None) or ""
+                if preset_num:
+                    active = self._active_sip_call()
+                    if active and active.get("remoteNumber") == preset_num:
+                        asyncio.run_coroutine_threadsafe(self.send({"type": "sip:hangup", "callId": active["id"]}), loop)
+                    else:
+                        asyncio.run_coroutine_threadsafe(
+                            self.send({"type": "sip:call", "number": preset_num, "bridgeChannelId": self.channel_id}), loop
+                        )
+                else:
+                    self.sip_keypad_open = True
+                    self.refresh_keys()
+            return
         if action == "reply":
             reply = self.state.get("replyHistory", {}).get(self.channel_id)
             if reply:
@@ -1344,9 +1679,21 @@ class KorsakStreamDeck:
                     self.send({"type": "crosspoint:talk", "sourceId": self.channel_id, "destId": reply["lastCallerId"], "active": pressed}), loop
                 )
             return
-        if action != "channel" or not cfg or not cfg.get("targetId"):
+        if action not in ("channel", "listen-only", "default-talk", "default-listen") or not cfg or not cfg.get("targetId"):
             return
         target_id = cfg["targetId"]
+        if action == "listen-only":
+            if pressed:
+                self.selected_target = target_id
+                if self.level_mode:
+                    self.refresh_keys()
+                    return
+                rx_xp = self.state.get("crosspoints", {}).get(f"{target_id}::{self.channel_id}", {})
+                new_muted = not bool(rx_xp.get("muted", False))
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "crosspoint:set", "sourceId": target_id, "destId": self.channel_id, "muted": new_muted}), loop
+                )
+            return
         if pressed:
             self.selected_target = target_id
             if target_id not in self.held_channel_targets:
@@ -1356,6 +1703,14 @@ class KorsakStreamDeck:
                 self.held_channel_targets.remove(target_id)
         if self.level_mode:
             self.refresh_keys()
+            return
+        if action == "default-talk":
+            if pressed:
+                on = target_id not in self.latched
+                self.latched.add(target_id) if on else self.latched.discard(target_id)
+                asyncio.run_coroutine_threadsafe(
+                    self.send({"type": "crosspoint:talk", "sourceId": self.channel_id, "destId": target_id, "active": on}), loop
+                )
             return
         if cfg.get("mode") == "smart":
             self._handle_smart_key(loop, cfg, pressed)
@@ -1438,12 +1793,15 @@ class KorsakStreamDeck:
             print(f"  - {d['name']} -> id='{d['id']}' ({d['kind']}, {d['suggestedPreset']})")
         self.register_mdns_panel()
         transceiver = Aes67Transceiver()
+        self.transceiver = transceiver
         loop = asyncio.get_running_loop()
         self.deck.set_key_callback(lambda d, k, s: self.on_key_change(loop, d, k, s))
         if hasattr(self.deck, "set_dial_callback"):
             def on_dial(_d, dial, event, value):
                 if dial == 0 and event.name == "TURN":
                     self.adjust_selected_gain(loop, value * 1.5)
+                elif dial == 1 and event.name == "TURN":
+                    self._adjust_master_volume(loop, value * 5)
             self.deck.set_dial_callback(on_dial)
 
         ws_url: Optional[str] = None
@@ -1471,6 +1829,7 @@ class KorsakStreamDeck:
                 print(f"[ws] connecting to {ws_url} as hardwarePanelId='{DEVICE_PANEL_ID}' port='{self.channel_id}'")
                 async with websockets.connect(ws_url) as ws:
                     self.ws = ws
+                    self.defaults_applied_for = None
                     token = _login_for_token(http_base)
                     if token:
                         await self.send({"type": "auth:token", "token": token})
@@ -1486,18 +1845,29 @@ class KorsakStreamDeck:
                                 self.channel_id = new_ch
                                 self.latched.clear()
                                 self.selected_target = None
+                                self.defaults_applied_for = None
                                 _save_assigned_channel_id(new_ch)
                                 await self._send_hello(devices)
                                 my_ch = next((c for c in self.state.get("channels", []) if c["id"] == self.channel_id), None)
                                 if my_ch and my_ch.get("hardwareAudio"):
                                     transceiver.apply_config(my_ch["hardwareAudio"])
+                                self._apply_key_defaults(loop)
                                 self.refresh_keys()
                         elif mtype in ("state:init", "state:delta"):
                             self.state = msg["state"]
                             my_ch = next((c for c in self.state.get("channels", []) if c["id"] == self.channel_id), None)
                             if my_ch and my_ch.get("hardwareAudio"):
-                                transceiver.apply_config(my_ch["hardwareAudio"])
+                                hw_cfg = my_ch["hardwareAudio"]
+                                if hw_cfg.get("masterVolumePct") is not None:
+                                    self.master_volume_pct = int(round(max(0.0, min(100.0, float(hw_cfg["masterVolumePct"])))))
+                                    transceiver.master_volume_pct = float(self.master_volume_pct)
+                                transceiver.apply_config(hw_cfg)
+                            self._apply_key_defaults(loop)
                             self.refresh_keys()
+                        elif mtype == "sip:state":
+                            if isinstance(msg.get("sip"), dict):
+                                self.sip_state = msg["sip"]
+                                self.refresh_keys()
                         elif mtype == "error":
                             err_msg = str(msg.get("message", ""))
                             print(f"[ws] server error: {err_msg}", file=sys.stderr)
@@ -2698,6 +3068,1129 @@ tailscale status
       },
     ],
   },
+  {
+    id: 'esp32-p4-poe',
+    title: 'Waveshare ESP32-P4-ETH PoE + 240×240 IPS Panel',
+    category: 'controller',
+    hardware: 'Waveshare ESP32-P4-ETH (PoE) + onboard ES8311 codec + 240×240 ST7789 IPS Display & Button Module',
+    estimatedCost: '$42 – $58 BOM',
+    audioIo: 'Onboard ES8311 codec (onboard mic + MX1.25 8Ω 2W speaker) or external I2S header',
+    levelModeSupport: 'Tactile Vol+/Vol− adjust ES8311 hardware gain; Menu cycles channels & modes',
+    replySupport: 'Dedicated screen tally + quick talkback/answer button for active caller or SIP ring',
+    pros: [
+      'Single-cable IEEE 802.3af PoE Ethernet — zero Wi-Fi jitter, zero host PC',
+      '400 MHz dual-core RISC-V + 32 MB PSRAM + dedicated hardware AES-128/256 DMA engine',
+      'Unicast/Multicast AES67 L24 48 kHz + vivid 240×240 color tally UI + 3D-printable OpenSCAD case',
+    ],
+    files: [
+      {
+        filename: 'CMakeLists.txt',
+        language: 'cmake',
+        description: 'Top-level ESP-IDF v5.4+ project file for Waveshare ESP32-P4-ETH PoE intercom panel.',
+        content: `cmake_minimum_required(VERSION 3.16)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(korsak_esp32p4_panel)
+`,
+      },
+      {
+        filename: 'main/CMakeLists.txt',
+        language: 'cmake',
+        description: 'ESP-IDF component registration for Ethernet, ES8311, mDNS, WebSocket, SPI LCD, and mbedTLS GCM.',
+        content: `idf_component_register(
+    SRCS "korsak_esp32p4.c"
+    INCLUDE_DIRS "."
+    REQUIRES
+        esp_eth
+        esp_netif
+        esp_event
+        nvs_flash
+        esp_driver_gpio
+        esp_driver_spi
+        esp_driver_i2c
+        esp_driver_i2s
+        lwip
+        mbedtls
+        json
+        esp_websocket_client
+        mdns
+)
+`,
+      },
+      {
+        filename: 'sdkconfig.defaults',
+        language: 'ini',
+        description: 'ESP-IDF v5.4+ defaults enabling PSRAM, Ethernet IP101 PHY, multicast UDP, and hardware AES acceleration.',
+        content: `CONFIG_IDF_TARGET="esp32p4"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_400=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# 32 MB PSRAM (Waveshare ESP32-P4-ETH)
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+
+# Flash (16 MB or 32 MB depending on board SKU)
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# Onboard 10/100 Ethernet EMAC + IP101 PHY
+CONFIG_ETH_ENABLED=y
+CONFIG_ETH_USE_ESP32_EMAC=y
+CONFIG_ETH_PHY_INTERFACE_RMII=y
+CONFIG_ETH_PHY_IP101=y
+
+# Hardware AES / GCM crypto accelerator
+CONFIG_MBEDTLS_HARDWARE_AES=y
+CONFIG_MBEDTLS_HARDWARE_SHA=y
+CONFIG_MBEDTLS_GCM_SUPPORT=y
+CONFIG_MBEDTLS_GCM_C=y
+
+# Low-latency UDP sockets & IGMP multicast support
+CONFIG_LWIP_IGMP=y
+CONFIG_LWIP_SO_RCVBUF=y
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
+CONFIG_LWIP_TCP_WND_DEFAULT=16384
+`,
+      },
+      {
+        filename: 'main/korsak_esp32p4.c',
+        language: 'c',
+        description: 'Full ESP-IDF firmware: PoE Ethernet, ES8311 AES67 unicast/multicast + HW AES-128-GCM, mDNS, WebSocket control, ST7789 240×240 color UI, and tactile buttons.',
+        content: `/**
+ * Korsak Intercom — Waveshare ESP32-P4-ETH (PoE) Simple Panel Firmware
+ * Target: ESP-IDF v5.4+ (esp32p4, dual-core RISC-V 400 MHz, 32 MB PSRAM)
+ * Hardware:
+ *   - Waveshare ESP32-P4-ETH + optional IEEE 802.3af PoE daughterboard
+ *   - Onboard ES8311 audio codec (onboard mic + MX1.25 8-ohm 2W speaker header)
+ *   - 240x240 ST7789 IPS SPI display + independent tactile button module
+ *
+ * Audio:
+ *   - AES67 L24 48 kHz mono 1 ms RTP (48 samples/pkt, 1.152 Mbps each way)
+ *   - Supports UNICAST (default, lowest switch load) and MULTICAST (IGMP)
+ *   - Optional hardware-accelerated AES-128-GCM matching Korsak server wire format:
+ *       key   = SHA-256(psk)[0..15]
+ *       nonce = { 'K', 'R', rtp_hdr[2..11] } (12 bytes)
+ *       AAD   = rtp_hdr (12 bytes)
+ *       wire  = rtp_hdr[12] || ciphertext[N] || gcm_tag[16]
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/event_groups.h"
+#include "esp_log.h"
+#include "esp_err.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_eth.h"
+#include "esp_eth_phy.h"
+#include "esp_eth_mac.h"
+#include "esp_random.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
+#include "driver/i2c_master.h"
+#include "driver/i2s_std.h"
+#include "esp_websocket_client.h"
+#include "mdns.h"
+#include "cJSON.h"
+#include "mbedtls/gcm.h"
+#include "mbedtls/sha256.h"
+
+static const char *TAG = "korsak-p4";
+
+/* --------------------------------------------------------------------------
+ * Configurable GPIO Mapping (match to your Waveshare 2x20 header & LCD module)
+ * Verify LCD module silkscreen labels (VCC=3.3V, GND, SCL, SDA, RES, DC, BLK).
+ * Avoid pins reserved for RMII Ethernet PHY / onboard ES8311 / SD / PSRAM.
+ * -------------------------------------------------------------------------- */
+#define PIN_ETH_MDC       31
+#define PIN_ETH_MDIO      52
+#define PIN_ETH_PHY_RST   51
+#define ETH_PHY_ADDR      1
+
+/* Onboard ES8311 I2C/I2S (override if using external I2S mic/amp board) */
+#define ES8311_I2C_ADDR   0x18
+#define PIN_I2C_SDA       7
+#define PIN_I2C_SCL       8
+#define PIN_I2S_MCLK      13
+#define PIN_I2S_BCLK      12
+#define PIN_I2S_WS        10
+#define PIN_I2S_DOUT      9
+#define PIN_I2S_DIN       11
+#define PIN_PA_ENABLE     53
+
+/* 240x240 ST7789 SPI IPS Display (Mode 0 or 3; CS optional on 7-pin modules) */
+#define LCD_HOST          SPI2_HOST
+#define LCD_WIDTH         240
+#define LCD_HEIGHT        240
+#define PIN_LCD_SCLK      20
+#define PIN_LCD_MOSI      21
+#define PIN_LCD_DC        22
+#define PIN_LCD_RST       23
+#define PIN_LCD_CS        -1   /* set GPIO if module exposes CS pin */
+#define PIN_LCD_BLK       24
+
+/* Independent tactile buttons (active LOW, internal pull-up enabled) */
+#define PIN_BTN_TALK1     26   /* Primary channel talk / latch */
+#define PIN_BTN_TALK2     27   /* Secondary channel talk / answer SIP */
+#define PIN_BTN_LISTEN    28   /* Toggle listen mute */
+#define PIN_BTN_VOL_UP    29   /* Master volume +5% (ES8311 + server) */
+#define PIN_BTN_VOL_DN    30   /* Master volume -5% (ES8311 + server) */
+#define PIN_BTN_MENU      32   /* Cycle target slot / mode */
+
+/* Default panel identity (overridden live by Korsak Web UI Panel Config) */
+#define DEFAULT_PANEL_ID      "esp32p4-poe-01"
+#define DEFAULT_PANEL_PROFILE "esp32-p4-poe"
+#define DEFAULT_SERVER_IP     "10.20.0.10"
+#define DEFAULT_SERVER_PORT   3000
+#define AES67_SR              48000
+#define AES67_PKT_SAMPLES     48    /* 1 ms @ 48 kHz */
+#define AES67_L24_BYTES       (AES67_PKT_SAMPLES * 3)
+#define RTP_HDR_LEN           12
+#define GCM_TAG_LEN           16
+
+typedef struct {
+    char panel_id[32];
+    char channel_id[32];
+    char server_ip[32];
+    uint16_t server_port;
+    bool tx_multicast;
+    bool rx_multicast;
+    char tx_mcast_ip[20];
+    uint16_t tx_port;
+    char rx_mcast_ip[20];
+    uint16_t rx_port;
+    uint16_t server_rx_port;
+    uint8_t payload_type;
+    bool enc_enabled;
+    uint8_t enc_key[16];     /* SHA-256(psk)[0..15] for AES-128-GCM */
+    char enc_psk[64];
+    int master_volume_pct;   /* 0..100 */
+    char target_ids[4][32];
+    char target_labels[4][16];
+    uint16_t target_colors[4];
+    int target_count;
+    int active_slot;
+    bool talking;
+    bool rx_active;
+    bool listen_muted;
+    char rx_caller[16];
+    float tx_dbfs;
+    float rx_dbfs;
+} panel_cfg_t;
+
+static panel_cfg_t g_cfg;
+static EventGroupHandle_t g_net_ev;
+#define NET_GOT_IP_BIT BIT0
+
+static esp_websocket_client_handle_t g_ws = NULL;
+static spi_device_handle_t g_lcd = NULL;
+static i2c_master_dev_handle_t g_es8311 = NULL;
+static i2s_chan_handle_t g_i2s_tx = NULL;
+static i2s_chan_handle_t g_i2s_rx = NULL;
+static volatile bool g_ui_dirty = true;
+static uint32_t g_rtp_ssrc = 0;
+static uint16_t g_rtp_seq = 0;
+static uint32_t g_rtp_ts = 0;
+
+/* --------------------------------------------------------------------------
+ * Utilities: RGB565 colors, NVS load/save, SHA-256 key derivation
+ * -------------------------------------------------------------------------- */
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static uint16_t hex_to_rgb565(const char *hx, uint16_t fallback) {
+    if (!hx || hx[0] != '#' || strlen(hx) < 7) return fallback;
+    unsigned int r = 0, g = 0, b = 0;
+    if (sscanf(hx + 1, "%02x%02x%02x", &r, &g, &b) != 3) return fallback;
+    return rgb565((uint8_t)r, (uint8_t)g, (uint8_t)b);
+}
+
+static void derive_aes128_key(const char *psk, uint8_t out_key[16]) {
+    uint8_t hash[32];
+    mbedtls_sha256((const unsigned char *)psk, strlen(psk), hash, 0);
+    memcpy(out_key, hash, 16);
+}
+
+static void build_rtp_nonce(const uint8_t hdr[RTP_HDR_LEN], uint8_t nonce[12]) {
+    nonce[0] = 'K';
+    nonce[1] = 'R';
+    memcpy(nonce + 2, hdr + 2, 10);
+}
+
+static void cfg_defaults(void) {
+    memset(&g_cfg, 0, sizeof(g_cfg));
+    strncpy(g_cfg.panel_id, DEFAULT_PANEL_ID, sizeof(g_cfg.panel_id) - 1);
+    strncpy(g_cfg.channel_id, DEFAULT_PANEL_ID, sizeof(g_cfg.channel_id) - 1);
+    strncpy(g_cfg.server_ip, DEFAULT_SERVER_IP, sizeof(g_cfg.server_ip) - 1);
+    g_cfg.server_port = DEFAULT_SERVER_PORT;
+    g_cfg.tx_multicast = false;  /* Unicast default */
+    g_cfg.rx_multicast = false;  /* Unicast default */
+    strncpy(g_cfg.tx_mcast_ip, "239.69.10.20", sizeof(g_cfg.tx_mcast_ip) - 1);
+    strncpy(g_cfg.rx_mcast_ip, "239.69.10.20", sizeof(g_cfg.rx_mcast_ip) - 1);
+    g_cfg.tx_port = 5004;
+    g_cfg.rx_port = 5004;
+    g_cfg.server_rx_port = 5100;
+    g_cfg.payload_type = 97;
+    g_cfg.enc_enabled = false;
+    g_cfg.master_volume_pct = 80;
+    g_cfg.tx_dbfs = -60.0f;
+    g_cfg.rx_dbfs = -60.0f;
+    strncpy(g_cfg.target_ids[0], "dir", 31);
+    strncpy(g_cfg.target_labels[0], "DIRECTOR", 15);
+    g_cfg.target_colors[0] = rgb565(59, 130, 246);
+    strncpy(g_cfg.target_ids[1], "prod", 31);
+    strncpy(g_cfg.target_labels[1], "PRODUCER", 15);
+    g_cfg.target_colors[1] = rgb565(139, 92, 246);
+    g_cfg.target_count = 2;
+}
+
+static void cfg_save_nvs(void) {
+    nvs_handle_t h;
+    if (nvs_open("korsak", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_str(h, "ch_id", g_cfg.channel_id);
+    nvs_set_i32(h, "vol", g_cfg.master_volume_pct);
+    nvs_set_u8(h, "tx_mc", g_cfg.tx_multicast ? 1 : 0);
+    nvs_set_u8(h, "rx_mc", g_cfg.rx_multicast ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void cfg_load_nvs(void) {
+    nvs_handle_t h;
+    if (nvs_open("korsak", NVS_READONLY, &h) != ESP_OK) return;
+    size_t len = sizeof(g_cfg.channel_id);
+    nvs_get_str(h, "ch_id", g_cfg.channel_id, &len);
+    int32_t vol = g_cfg.master_volume_pct;
+    if (nvs_get_i32(h, "vol", &vol) == ESP_OK && vol >= 0 && vol <= 100) {
+        g_cfg.master_volume_pct = (int)vol;
+    }
+    uint8_t mc = 0;
+    if (nvs_get_u8(h, "tx_mc", &mc) == ESP_OK) g_cfg.tx_multicast = (mc != 0);
+    if (nvs_get_u8(h, "rx_mc", &mc) == ESP_OK) g_cfg.rx_multicast = (mc != 0);
+    nvs_close(h);
+}
+
+/* --------------------------------------------------------------------------
+ * ST7789 240x240 IPS SPI Display (minimal high-speed color renderer)
+ * -------------------------------------------------------------------------- */
+static void lcd_cmd(uint8_t cmd) {
+    gpio_set_level(PIN_LCD_DC, 0);
+    spi_transaction_t t = { .length = 8, .tx_buffer = &cmd };
+    spi_device_polling_transmit(g_lcd, &t);
+}
+
+static void lcd_data(const void *buf, size_t len) {
+    if (!len) return;
+    gpio_set_level(PIN_LCD_DC, 1);
+    spi_transaction_t t = { .length = len * 8, .tx_buffer = buf };
+    spi_device_polling_transmit(g_lcd, &t);
+}
+
+static void lcd_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
+    uint8_t ca[4] = { x0 >> 8, x0 & 0xFF, x1 >> 8, x1 & 0xFF };
+    uint8_t ra[4] = { y0 >> 8, y0 & 0xFF, y1 >> 8, y1 & 0xFF };
+    lcd_cmd(0x2A); lcd_data(ca, 4);
+    lcd_cmd(0x2B); lcd_data(ra, 4);
+    lcd_cmd(0x2C);
+}
+
+static void lcd_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color) {
+    if (x >= LCD_WIDTH || y >= LCD_HEIGHT || w == 0 || h == 0) return;
+    if (x + w > LCD_WIDTH) w = LCD_WIDTH - x;
+    if (y + h > LCD_HEIGHT) h = LCD_HEIGHT - y;
+    lcd_set_window(x, y, x + w - 1, y + h - 1);
+    static uint16_t line[240];
+    uint16_t be = (color >> 8) | (color << 8);
+    for (int i = 0; i < w; i++) line[i] = be;
+    for (int row = 0; row < h; row++) lcd_data(line, w * 2);
+}
+
+static void lcd_draw_border(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t t, uint16_t c) {
+    lcd_fill_rect(x, y, w, t, c);
+    lcd_fill_rect(x, y + h - t, w, t, c);
+    lcd_fill_rect(x, y, t, h, c);
+    lcd_fill_rect(x + w - t, y, t, h, c);
+}
+
+static void lcd_init(void) {
+    gpio_config_t io = {
+        .pin_bit_mask = (1ULL << PIN_LCD_DC) | (1ULL << PIN_LCD_RST) | (1ULL << PIN_LCD_BLK),
+        .mode = GPIO_MODE_OUTPUT,
+    };
+    gpio_config(&io);
+    gpio_set_level(PIN_LCD_BLK, 1);
+
+    spi_bus_config_t bus = {
+        .sclk_io_num = PIN_LCD_SCLK,
+        .mosi_io_num = PIN_LCD_MOSI,
+        .miso_io_num = -1,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 240 * 4 * 2,
+    };
+    ESP_ERROR_CHECK(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO));
+    spi_device_interface_config_t dev = {
+        .clock_speed_hz = 40 * 1000 * 1000,
+        .mode = 3,
+        .spics_io_num = PIN_LCD_CS,
+        .queue_size = 4,
+    };
+    ESP_ERROR_CHECK(spi_bus_add_device(LCD_HOST, &dev, &g_lcd));
+
+    gpio_set_level(PIN_LCD_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(PIN_LCD_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(120));
+
+    lcd_cmd(0x11); vTaskDelay(pdMS_TO_TICKS(120));  /* Sleep Out */
+    uint8_t colmod = 0x55;
+    lcd_cmd(0x3A); lcd_data(&colmod, 1);           /* RGB565 */
+    uint8_t madctl = 0x00;
+    lcd_cmd(0x36); lcd_data(&madctl, 1);
+    lcd_cmd(0x21);                                 /* Display Inversion On (IPS) */
+    lcd_cmd(0x29);                                 /* Display On */
+    lcd_fill_rect(0, 0, LCD_WIDTH, LCD_HEIGHT, rgb565(11, 14, 17));
+}
+
+static void ui_render(void) {
+    /* Header bar: Amber normal, Red talking, Emerald receiving */
+    uint16_t hdr_col = g_cfg.talking ? rgb565(220, 38, 38)
+                     : g_cfg.rx_active ? rgb565(16, 185, 129)
+                     : rgb565(30, 41, 59);
+    lcd_fill_rect(0, 0, 240, 36, hdr_col);
+    /* Encryption badge (cyan dot) + Unicast/Multicast indicator (amber/violet bar) */
+    lcd_fill_rect(10, 10, 28, 16, g_cfg.tx_multicast ? rgb565(168, 85, 247) : rgb565(14, 165, 233));
+    if (g_cfg.enc_enabled) {
+        lcd_fill_rect(210, 10, 18, 16, rgb565(34, 197, 94));
+    }
+
+    /* 2x2 Color Channel Key Tiles */
+    for (int i = 0; i < 4; i++) {
+        uint16_t x = (i % 2 == 0) ? 10 : 124;
+        uint16_t y = (i < 2) ? 46 : 124;
+        bool active = (i == g_cfg.active_slot);
+        uint16_t base = (i < g_cfg.target_count) ? g_cfg.target_colors[i] : rgb565(30, 41, 59);
+        uint16_t bg = (active && g_cfg.talking) ? rgb565(153, 27, 27)
+                    : (active && g_cfg.rx_active) ? rgb565(6, 95, 70)
+                    : base;
+        uint16_t bdr = active ? rgb565(250, 204, 21) : rgb565(226, 232, 240);
+        lcd_fill_rect(x, y, 106, 68, bg);
+        lcd_draw_border(x, y, 106, 68, active ? 4 : 2, bdr);
+    }
+
+    /* Bottom Master Volume + TX/RX Meter Strip */
+    lcd_fill_rect(0, 200, 240, 40, rgb565(15, 23, 42));
+    int vol_w = (220 * g_cfg.master_volume_pct) / 100;
+    lcd_fill_rect(10, 208, 220, 10, rgb565(30, 41, 59));
+    if (vol_w > 0) lcd_fill_rect(10, 208, vol_w, 10, rgb565(56, 189, 248));
+
+    int tx_w = (int)((g_cfg.tx_dbfs + 60.0f) * 105.0f / 60.0f);
+    int rx_w = (int)((g_cfg.rx_dbfs + 60.0f) * 105.0f / 60.0f);
+    if (tx_w < 0) tx_w = 0; if (tx_w > 105) tx_w = 105;
+    if (rx_w < 0) rx_w = 0; if (rx_w > 105) rx_w = 105;
+    lcd_fill_rect(10, 224, 105, 8, rgb565(30, 41, 59));
+    if (tx_w > 0) lcd_fill_rect(10, 224, tx_w, 8, rgb565(239, 68, 68));
+    lcd_fill_rect(125, 224, 105, 8, rgb565(30, 41, 59));
+    if (rx_w > 0) lcd_fill_rect(125, 224, rx_w, 8, rgb565(34, 197, 94));
+}
+
+/* --------------------------------------------------------------------------
+ * Onboard ES8311 Audio Codec + Full-Duplex 48 kHz I2S
+ * -------------------------------------------------------------------------- */
+static esp_err_t es8311_write(uint8_t reg, uint8_t val) {
+    uint8_t buf[2] = { reg, val };
+    return i2c_master_transmit(g_es8311, buf, sizeof(buf), 100);
+}
+
+static void es8311_set_hw_volume(int pct) {
+    if (!g_es8311) return;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    uint8_t dac_reg = (uint8_t)((pct * 220) / 100);  /* 0x00=-95.5dB, ~0xDC=0dB */
+    es8311_write(0x32, dac_reg);
+}
+
+static void audio_init(void) {
+    gpio_config_t pa = { .pin_bit_mask = 1ULL << PIN_PA_ENABLE, .mode = GPIO_MODE_OUTPUT };
+    gpio_config(&pa);
+    gpio_set_level(PIN_PA_ENABLE, 1);
+
+    i2c_master_bus_config_t bus_cfg = {
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = PIN_I2C_SDA,
+        .scl_io_num = PIN_I2C_SCL,
+        .flags.enable_internal_pullup = true,
+    };
+    i2c_master_bus_handle_t i2c_bus = NULL;
+    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &i2c_bus));
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = ES8311_I2C_ADDR,
+        .scl_speed_hz = 100000,
+    };
+    ESP_ERROR_CHECK(i2c_master_bus_add_device(i2c_bus, &dev_cfg, &g_es8311));
+
+    /* Basic ES8311 wake-up & 24-bit/48kHz slave init (see Espressif esp_codec_dev for full register map) */
+    es8311_write(0x00, 0x80);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    es8311_write(0x01, 0x3F);
+    es8311_write(0x0D, 0x01);
+    es8311_write(0x0E, 0x02);
+    es8311_write(0x12, 0x00);
+    es8311_write(0x13, 0x10);
+    es8311_set_hw_volume(g_cfg.master_volume_pct);
+
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    chan_cfg.dma_desc_num = 6;
+    chan_cfg.dma_frame_num = AES67_PKT_SAMPLES * 2;
+    ESP_ERROR_CHECK(i2s_new_channel(&chan_cfg, &g_i2s_tx, &g_i2s_rx));
+
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AES67_SR),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO),
+        .gpio_cfg = {
+            .mclk = PIN_I2S_MCLK,
+            .bclk = PIN_I2S_BCLK,
+            .ws = PIN_I2S_WS,
+            .dout = PIN_I2S_DOUT,
+            .din = PIN_I2S_DIN,
+            .invert_flags = { 0 },
+        },
+    };
+    ESP_ERROR_CHECK(i2s_channel_init_std_mode(g_i2s_tx, &std_cfg));
+    ESP_ERROR_CHECK(i2s_channel_init_std_mode(g_i2s_rx, &std_cfg));
+    ESP_ERROR_CHECK(i2s_channel_enable(g_i2s_tx));
+    ESP_ERROR_CHECK(i2s_channel_enable(g_i2s_rx));
+    ESP_LOGI(TAG, "ES8311 codec & 48 kHz I2S ready");
+}
+
+/* --------------------------------------------------------------------------
+ * AES67 RTP TX/RX Tasks (Unicast default or Multicast + optional HW AES-128-GCM)
+ * -------------------------------------------------------------------------- */
+static void aes67_tx_task(void *arg) {
+    xEventGroupWaitBits(g_net_ev, NET_GOT_IP_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    uint8_t ttl = 32;
+    setsockopt(sock, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+
+    mbedtls_gcm_context gcm;
+    mbedtls_gcm_init(&gcm);
+    int32_t i2s_buf[AES67_PKT_SAMPLES];
+    uint8_t pcm_l24[AES67_L24_BYTES];
+    uint8_t wire[RTP_HDR_LEN + AES67_L24_BYTES + GCM_TAG_LEN];
+    uint8_t nonce[12];
+    g_rtp_ssrc = esp_random();
+
+    while (1) {
+        size_t bytes_read = 0;
+        if (i2s_channel_read(g_i2s_rx, i2s_buf, sizeof(i2s_buf), &bytes_read, pdMS_TO_TICKS(20)) != ESP_OK) continue;
+        if (bytes_read < sizeof(i2s_buf)) continue;
+
+        double sum_sq = 0.0;
+        for (int i = 0; i < AES67_PKT_SAMPLES; i++) {
+            int32_t s24 = i2s_buf[i] >> 8;
+            pcm_l24[i * 3 + 0] = (uint8_t)((s24 >> 16) & 0xFF);
+            pcm_l24[i * 3 + 1] = (uint8_t)((s24 >> 8) & 0xFF);
+            pcm_l24[i * 3 + 2] = (uint8_t)(s24 & 0xFF);
+            double norm = (double)s24 / 8388608.0;
+            sum_sq += norm * norm;
+        }
+        double rms = sqrt(sum_sq / AES67_PKT_SAMPLES);
+        g_cfg.tx_dbfs = (rms > 0.0005) ? (float)(20.0 * log10(rms)) : -60.0f;
+
+        /* RTP v2 fixed header */
+        wire[0] = 0x80;
+        wire[1] = g_cfg.payload_type & 0x7F;
+        wire[2] = (g_rtp_seq >> 8) & 0xFF;
+        wire[3] = g_rtp_seq & 0xFF;
+        wire[4] = (g_rtp_ts >> 24) & 0xFF;
+        wire[5] = (g_rtp_ts >> 16) & 0xFF;
+        wire[6] = (g_rtp_ts >> 8) & 0xFF;
+        wire[7] = g_rtp_ts & 0xFF;
+        wire[8] = (g_rtp_ssrc >> 24) & 0xFF;
+        wire[9] = (g_rtp_ssrc >> 16) & 0xFF;
+        wire[10] = (g_rtp_ssrc >> 8) & 0xFF;
+        wire[11] = g_rtp_ssrc & 0xFF;
+        g_rtp_seq++;
+        g_rtp_ts += AES67_PKT_SAMPLES;
+
+        size_t pkt_len = RTP_HDR_LEN + AES67_L24_BYTES;
+        if (g_cfg.enc_enabled) {
+            build_rtp_nonce(wire, nonce);
+            mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, g_cfg.enc_key, 128);
+            mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, AES67_L24_BYTES,
+                                      nonce, 12, wire, RTP_HDR_LEN,
+                                      pcm_l24, wire + RTP_HDR_LEN,
+                                      GCM_TAG_LEN, wire + RTP_HDR_LEN + AES67_L24_BYTES);
+            pkt_len += GCM_TAG_LEN;
+        } else {
+            memcpy(wire + RTP_HDR_LEN, pcm_l24, AES67_L24_BYTES);
+        }
+
+        struct sockaddr_in dst = { .sin_family = AF_INET };
+        if (g_cfg.tx_multicast) {
+            dst.sin_port = htons(g_cfg.tx_port);
+            inet_pton(AF_INET, g_cfg.tx_mcast_ip, &dst.sin_addr);
+        } else {
+            dst.sin_port = htons(g_cfg.server_rx_port);
+            inet_pton(AF_INET, g_cfg.server_ip, &dst.sin_addr);
+        }
+        sendto(sock, wire, pkt_len, 0, (struct sockaddr *)&dst, sizeof(dst));
+    }
+}
+
+static void aes67_rx_task(void *arg) {
+    xEventGroupWaitBits(g_net_ev, NET_GOT_IP_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    int reuse = 1;
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET,
+        .sin_port = htons(g_cfg.rx_port),
+        .sin_addr.s_addr = htonl(INADDR_ANY),
+    };
+    bind(sock, (struct sockaddr *)&addr, sizeof(addr));
+    if (g_cfg.rx_multicast) {
+        struct ip_mreq mreq = { 0 };
+        inet_pton(AF_INET, g_cfg.rx_mcast_ip, &mreq.imr_multiaddr);
+        mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+        setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+    }
+
+    mbedtls_gcm_context gcm;
+    mbedtls_gcm_init(&gcm);
+    uint8_t pkt[256];
+    uint8_t plain[AES67_L24_BYTES];
+    int32_t out_samples[AES67_PKT_SAMPLES];
+    uint8_t nonce[12];
+
+    while (1) {
+        int n = recv(sock, pkt, sizeof(pkt), 0);
+        if (n <= RTP_HDR_LEN) continue;
+        const uint8_t *pcm = pkt + RTP_HDR_LEN;
+        int pcm_len = n - RTP_HDR_LEN;
+
+        if (g_cfg.enc_enabled) {
+            if (pcm_len <= GCM_TAG_LEN || (pcm_len - GCM_TAG_LEN) > AES67_L24_BYTES) continue;
+            pcm_len -= GCM_TAG_LEN;
+            build_rtp_nonce(pkt, nonce);
+            mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, g_cfg.enc_key, 128);
+            if (mbedtls_gcm_auth_decrypt(&gcm, pcm_len, nonce, 12,
+                                         pkt, RTP_HDR_LEN,
+                                         pkt + RTP_HDR_LEN + pcm_len, GCM_TAG_LEN,
+                                         pkt + RTP_HDR_LEN, plain) != 0) {
+                continue;  /* failed auth tag — drop tampered/wrong-key packet */
+            }
+            pcm = plain;
+        }
+
+        int count = pcm_len / 3;
+        if (count > AES67_PKT_SAMPLES) count = AES67_PKT_SAMPLES;
+        double sum_sq = 0.0;
+        for (int i = 0; i < count; i++) {
+            int32_t v = ((int32_t)pcm[i * 3] << 24) |
+                        ((int32_t)pcm[i * 3 + 1] << 16) |
+                        ((int32_t)pcm[i * 3 + 2] << 8);
+            out_samples[i] = v;
+            double norm = (double)(v >> 8) / 8388608.0;
+            sum_sq += norm * norm;
+        }
+        double rms = (count > 0) ? sqrt(sum_sq / count) : 0.0;
+        g_cfg.rx_dbfs = (rms > 0.0005) ? (float)(20.0 * log10(rms)) : -60.0f;
+        size_t written = 0;
+        i2s_channel_write(g_i2s_tx, out_samples, count * sizeof(int32_t), &written, pdMS_TO_TICKS(10));
+    }
+}
+
+/* --------------------------------------------------------------------------
+ * WebSocket Control & mDNS Discovery
+ * -------------------------------------------------------------------------- */
+static void ws_send_json(const char *json) {
+    if (g_ws && esp_websocket_client_is_connected(g_ws)) {
+        esp_websocket_client_send_text(g_ws, json, strlen(json), pdMS_TO_TICKS(200));
+    }
+}
+
+static void ws_send_hello(void) {
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+             "{\\"type\\":\\"peer:hello\\",\\"hardwarePanelId\\":\\"%s\\","
+             "\\"name\\":\\"ESP32-P4 PoE (%s)\\",\\"channelId\\":\\"%s\\","
+             "\\"clientType\\":\\"esp32-p4\\",\\"transport\\":\\"aes67\\","
+             "\\"panelProfileId\\":\\"%s\\"}",
+             g_cfg.panel_id, g_cfg.channel_id, g_cfg.channel_id, DEFAULT_PANEL_PROFILE);
+    ws_send_json(buf);
+}
+
+static void ws_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    esp_websocket_event_data_t *ev = (esp_websocket_event_data_t *)data;
+    if (id == WEBSOCKET_EVENT_CONNECTED) {
+        ESP_LOGI(TAG, "WebSocket connected to Korsak server");
+        ws_send_hello();
+    } else if (id == WEBSOCKET_EVENT_DATA && ev->op_code == 1 && ev->data_len > 0) {
+        cJSON *root = cJSON_ParseWithLength((const char *)ev->data_ptr, ev->data_len);
+        if (!root) return;
+        const char *mtype = cJSON_GetStringValue(cJSON_GetObjectItem(root, "type"));
+        if (mtype && strcmp(mtype, "panel:assign") == 0) {
+            const char *new_ch = cJSON_GetStringValue(cJSON_GetObjectItem(root, "channelId"));
+            if (new_ch && strcmp(new_ch, g_cfg.channel_id) != 0) {
+                strncpy(g_cfg.channel_id, new_ch, sizeof(g_cfg.channel_id) - 1);
+                cfg_save_nvs();
+                ws_send_hello();
+                g_ui_dirty = true;
+            }
+        } else if (mtype && (strcmp(mtype, "state:init") == 0 || strcmp(mtype, "state:delta") == 0)) {
+            cJSON *st = cJSON_GetObjectItem(root, "state");
+            cJSON *chs = st ? cJSON_GetObjectItem(st, "channels") : NULL;
+            cJSON *ch = NULL;
+            cJSON_ArrayForEach(ch, chs) {
+                const char *cid = cJSON_GetStringValue(cJSON_GetObjectItem(ch, "id"));
+                if (cid && strcmp(cid, g_cfg.channel_id) == 0) {
+                    cJSON *hw = cJSON_GetObjectItem(ch, "hardwareAudio");
+                    if (hw) {
+                        const char *txm = cJSON_GetStringValue(cJSON_GetObjectItem(hw, "aes67TxMode"));
+                        const char *rxm = cJSON_GetStringValue(cJSON_GetObjectItem(hw, "aes67RxMode"));
+                        if (txm) g_cfg.tx_multicast = (strcmp(txm, "multicast") == 0);
+                        if (rxm) g_cfg.rx_multicast = (strcmp(rxm, "multicast") == 0);
+                        cJSON *srv_rx = cJSON_GetObjectItem(hw, "aes67ServerRxPort");
+                        if (cJSON_IsNumber(srv_rx)) g_cfg.server_rx_port = (uint16_t)srv_rx->valueint;
+                        cJSON *vol = cJSON_GetObjectItem(hw, "masterVolumePct");
+                        if (cJSON_IsNumber(vol)) {
+                            g_cfg.master_volume_pct = vol->valueint;
+                            es8311_set_hw_volume(g_cfg.master_volume_pct);
+                        }
+                        const char *enc = cJSON_GetStringValue(cJSON_GetObjectItem(hw, "audioEncryptionMode"));
+                        const char *psk = cJSON_GetStringValue(cJSON_GetObjectItem(hw, "audioEncryptionKey"));
+                        if (enc && strcmp(enc, "aes-128-gcm") == 0 && psk && psk[0]) {
+                            g_cfg.enc_enabled = true;
+                            derive_aes128_key(psk, g_cfg.enc_key);
+                        } else {
+                            g_cfg.enc_enabled = false;
+                        }
+                    }
+                }
+            }
+            g_ui_dirty = true;
+        }
+        cJSON_Delete(root);
+    }
+}
+
+static void start_mdns(void) {
+    ESP_ERROR_CHECK(mdns_init());
+    mdns_hostname_set(g_cfg.panel_id);
+    mdns_instance_name_set("Korsak ESP32-P4 PoE Panel");
+    mdns_txt_item_t txt[] = {
+        { "txtvers", "1" },
+        { "id", g_cfg.panel_id },
+        { "profile", DEFAULT_PANEL_PROFILE },
+        { "transport", "aes67" },
+    };
+    mdns_service_add("Korsak ESP32-P4", "_korsak-panel", "_tcp", 8089, txt, 4);
+
+    mdns_result_t *res = NULL;
+    if (mdns_query_ptr("_korsak-ctrl", "_tcp", 2500, 4, &res) == ESP_OK && res) {
+        if (res->addr && res->addr->addr.type == ESP_IPADDR_TYPE_V4) {
+            esp_ip4_addr_t ip = res->addr->addr.u_addr.ip4;
+            snprintf(g_cfg.server_ip, sizeof(g_cfg.server_ip), IPSTR, IP2STR(&ip));
+            if (res->port > 0) g_cfg.server_port = res->port;
+            ESP_LOGI(TAG, "Discovered Korsak server via mDNS: %s:%u", g_cfg.server_ip, g_cfg.server_port);
+        }
+        mdns_query_results_free(res);
+    }
+}
+
+/* --------------------------------------------------------------------------
+ * Tactile Button Scanner & UI Refresh Task
+ * -------------------------------------------------------------------------- */
+static void buttons_ui_task(void *arg) {
+    const int pins[6] = { PIN_BTN_TALK1, PIN_BTN_TALK2, PIN_BTN_LISTEN, PIN_BTN_VOL_UP, PIN_BTN_VOL_DN, PIN_BTN_MENU };
+    int last[6] = { 1, 1, 1, 1, 1, 1 };
+    gpio_config_t io = {
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pin_bit_mask = 0,
+    };
+    for (int i = 0; i < 6; i++) io.pin_bit_mask |= (1ULL << pins[i]);
+    gpio_config(&io);
+
+    int tick = 0;
+    while (1) {
+        for (int i = 0; i < 6; i++) {
+            int cur = gpio_get_level(pins[i]);
+            if (cur == 0 && last[i] == 1) {
+                char msg[160];
+                if (i == 0 || i == 1) {
+                    g_cfg.active_slot = i;
+                    g_cfg.talking = !g_cfg.talking;
+                    snprintf(msg, sizeof(msg),
+                             "{\\"type\\":\\"crosspoint:talk\\",\\"sourceId\\":\\"%s\\",\\"destId\\":\\"%s\\",\\"active\\":%s}",
+                             g_cfg.channel_id, g_cfg.target_ids[i], g_cfg.talking ? "true" : "false");
+                    ws_send_json(msg);
+                } else if (i == 2) {
+                    g_cfg.listen_muted = !g_cfg.listen_muted;
+                    snprintf(msg, sizeof(msg),
+                             "{\\"type\\":\\"crosspoint:set\\",\\"sourceId\\":\\"%s\\",\\"destId\\":\\"%s\\",\\"muted\\":%s}",
+                             g_cfg.target_ids[g_cfg.active_slot], g_cfg.channel_id, g_cfg.listen_muted ? "true" : "false");
+                    ws_send_json(msg);
+                } else if (i == 3 || i == 4) {
+                    g_cfg.master_volume_pct += (i == 3 ? 5 : -5);
+                    if (g_cfg.master_volume_pct > 100) g_cfg.master_volume_pct = 100;
+                    if (g_cfg.master_volume_pct < 0) g_cfg.master_volume_pct = 0;
+                    es8311_set_hw_volume(g_cfg.master_volume_pct);
+                    cfg_save_nvs();
+                    snprintf(msg, sizeof(msg),
+                             "{\\"type\\":\\"panel:setMasterVolume\\",\\"channelId\\":\\"%s\\",\\"volumePct\\":%d}",
+                             g_cfg.channel_id, g_cfg.master_volume_pct);
+                    ws_send_json(msg);
+                } else if (i == 5) {
+                    g_cfg.active_slot = (g_cfg.active_slot + 1) % g_cfg.target_count;
+                }
+                g_ui_dirty = true;
+            }
+            last[i] = cur;
+        }
+
+        if (g_ui_dirty || (++tick % 5 == 0)) {
+            g_ui_dirty = false;
+            ui_render();
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+}
+
+/* --------------------------------------------------------------------------
+ * Ethernet (Waveshare ESP32-P4-ETH EMAC + IP101 PHY)
+ * -------------------------------------------------------------------------- */
+static void ip_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data) {
+    if (id == IP_EVENT_ETH_GOT_IP) {
+        ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
+        ESP_LOGI(TAG, "Ethernet IP: " IPSTR, IP2STR(&ev->ip_info.ip));
+        xEventGroupSetBits(g_net_ev, NET_GOT_IP_BIT);
+    }
+}
+
+static void eth_init(void) {
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
+    esp_netif_t *eth_netif = esp_netif_new(&netif_cfg);
+
+    eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
+    eth_esp32_emac_config_t emac_cfg = ETH_ESP32_EMAC_DEFAULT_CONFIG();
+    emac_cfg.smi_gpio.mdc_num = PIN_ETH_MDC;
+    emac_cfg.smi_gpio.mdio_num = PIN_ETH_MDIO;
+    esp_eth_mac_t *mac = esp_eth_mac_new_esp32(&emac_cfg, &mac_cfg);
+
+    eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
+    phy_cfg.phy_addr = ETH_PHY_ADDR;
+    phy_cfg.reset_gpio_num = PIN_ETH_PHY_RST;
+    esp_eth_phy_t *phy = esp_eth_phy_new_ip101(&phy_cfg);
+
+    esp_eth_config_t eth_cfg = ETH_DEFAULT_CONFIG(mac, phy);
+    esp_eth_handle_t eth_handle = NULL;
+    ESP_ERROR_CHECK(esp_eth_driver_install(&eth_cfg, &eth_handle));
+    ESP_ERROR_CHECK(esp_netif_attach(eth_netif, esp_eth_new_netif_glue(eth_handle)));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &ip_event_handler, NULL));
+    ESP_ERROR_CHECK(esp_eth_start(eth_handle));
+}
+
+void app_main(void) {
+    ESP_ERROR_CHECK(nvs_flash_init());
+    cfg_defaults();
+    cfg_load_nvs();
+    g_net_ev = xEventGroupCreate();
+
+    lcd_init();
+    ui_render();
+    audio_init();
+    eth_init();
+
+    xEventGroupWaitBits(g_net_ev, NET_GOT_IP_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
+    start_mdns();
+
+    char ws_uri[96];
+    snprintf(ws_uri, sizeof(ws_uri), "ws://%s:%u/ws", g_cfg.server_ip, g_cfg.server_port);
+    esp_websocket_client_config_t ws_cfg = { .uri = ws_uri };
+    g_ws = esp_websocket_client_init(&ws_cfg);
+    esp_websocket_register_events(g_ws, WEBSOCKET_EVENT_ANY, ws_event_handler, NULL);
+    esp_websocket_client_start(g_ws);
+
+    xTaskCreatePinnedToCore(aes67_tx_task, "aes67_tx", 6144, NULL, 10, NULL, 1);
+    xTaskCreatePinnedToCore(aes67_rx_task, "aes67_rx", 6144, NULL, 10, NULL, 1);
+    xTaskCreatePinnedToCore(buttons_ui_task, "ui_btn", 4096, NULL, 4, NULL, 0);
+}
+`,
+      },
+      {
+        filename: 'BUILD_GUIDE_ESP32P4.md',
+        language: 'markdown',
+        description: 'Hardware BOM, Waveshare ESP32-P4-ETH + PoE + 240×240 ST7789/button wiring guide, ESP-IDF build commands, AES-128-GCM benchmark, and 3D case export.',
+        content: `# Korsak Intercom — Waveshare ESP32-P4-ETH PoE Panel Build Guide
+
+## 1. Bill of Materials
+| Part | Details | Notes |
+| --- | --- | --- |
+| **Main Board** | Waveshare **ESP32-P4-ETH** | Dual-core RISC-V 400 MHz, 32 MB PSRAM, 10/100 RJ45, **onboard ES8311 codec**, mic & MX1.25 speaker header |
+| **PoE Module** | Waveshare **PoE Module (802.3af)** | Clips onto the board's dedicated PoE header so one Ethernet cable carries power + audio + control |
+| **Display & Buttons** | **240×240 ST7789 IPS SPI Display + Independent Button Module** | Amazon UK \`B0HS2RRB92\` — 3.3 V logic, SPI TFT + tactile keys |
+| **Speaker** | 8 Ω 2 W mini speaker w/ **MX1.25 2-pin** plug | Plugs directly into the onboard ES8311 amplifier header |
+| **Hardware** | 4× M2.5×6 mm self-tapping + 4× M3×12 mm screws | For PCB standoffs and closing the 3D-printed enclosure |
+
+## 2. Wiring Table (Display & Buttons → Waveshare 2×20 GPIO Header)
+> **Note:** Check the silkscreen labels on your exact 240×240 display/button module revision before powering on — pin order varies between batches. **Power the display from 3.3 V only.**
+
+| Display / Button Pin | ESP32-P4-ETH GPIO | Function |
+| --- | --- | --- |
+| VCC | **3V3** | Logic & backlight power (3.3 V) |
+| GND | **GND** | Common ground |
+| SCL / SCK | **GPIO 20** | SPI2 SCLK |
+| SDA / MOSI | **GPIO 21** | SPI2 MOSI |
+| DC / RS | **GPIO 22** | Data / Command |
+| RES / RST | **GPIO 23** | Display Reset |
+| BLK / LED | **GPIO 24** | Backlight Enable |
+| CS *(if present)* | Optional (\`PIN_LCD_CS\`) | Set GPIO in \`korsak_esp32p4.c\` or leave tie to GND if module has no CS |
+| BTN_TALK1 | **GPIO 26** | Active-LOW to GND (\`INPUT_PULLUP\`) |
+| BTN_TALK2 | **GPIO 27** | Active-LOW to GND (\`INPUT_PULLUP\`) |
+| BTN_LISTEN | **GPIO 28** | Active-LOW to GND (\`INPUT_PULLUP\`) |
+| BTN_VOL+ | **GPIO 29** | Active-LOW to GND (\`INPUT_PULLUP\`) |
+| BTN_VOL− | **GPIO 30** | Active-LOW to GND (\`INPUT_PULLUP\`) |
+| BTN_MENU | **GPIO 32** | Active-LOW to GND (\`INPUT_PULLUP\`) |
+
+*(Reserved pins on the Waveshare ESP32-P4-ETH — do not reuse for buttons: Ethernet EMAC MDC=31 / MDIO=52 / PHY_RST=51, onboard ES8311 I2C=7/8 & I2S=9/10/11/12/13, PA_EN=53.)*
+
+## 3. Build & Flash (ESP-IDF v5.4+)
+\`\`\`bash
+# Source your ESP-IDF environment (v5.4 or newer required for ESP32-P4)
+. $HOME/esp/esp-idf/export.sh
+
+mkdir -p korsak-p4-panel/main
+# Place CMakeLists.txt, sdkconfig.defaults in korsak-p4-panel/
+# Place main/CMakeLists.txt, main/korsak_esp32p4.c in korsak-p4-panel/main/
+
+cd korsak-p4-panel
+idf.py add-dependency "espressif/esp_websocket_client^1.3.0"
+idf.py add-dependency "espressif/mdns^1.5.0"
+idf.py set-target esp32p4
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor
+\`\`\`
+
+## 4. Network & Audio Configuration
+1. Plug the board into an **IEEE 802.3af PoE** switch port on the same VLAN as the Korsak server.
+2. The panel discovers \`_korsak-ctrl._tcp.local\` via mDNS and announces itself as \`esp32p4-poe-01\`.
+3. Open **Panel Config → mDNS Discovery** in the Korsak Web UI, select a port (e.g. **CAM 1**), and click **Assign**.
+4. **Unicast is enabled by default** so the panel never floods switches with multicast traffic. Toggle **Send / Return Mode** to **Multicast** in Panel Config if you need multi-listener AoIP feeds.
+5. **Optional Hardware Audio Encryption (AES-128-GCM):**
+   - A mono 48 kHz L24 AES67 stream is only **1.152 Mbps (144 KB/s)** each direction.
+   - The **ESP32-P4 includes a dedicated hardware AES-128/256 DMA crypto accelerator**, so enabling \`AES-128-GCM\` in Panel Config uses **< 5% CPU** with sub-millisecond added latency.
+   - *(Note: Neither standard AES67 nor ST 2110-30 encrypts media on the wire by default; broadcast plants normally rely on SRTP + AMWA BCP-003 or VLAN isolation. Use Korsak's AEAD mode only between Korsak endpoints, not third-party Dante/AES67 receivers.)*
+
+## 5. 3D Printing the Enclosure (\`korsak_esp32p4_enclosure.scad\`)
+Export printable STL parts directly with OpenSCAD:
+\`\`\`bash
+openscad -o korsak_p4_front.stl -D 'part="front"' korsak_esp32p4_enclosure.scad
+openscad -o korsak_p4_back.stl  -D 'part="back"'  korsak_esp32p4_enclosure.scad
+openscad -o korsak_p4_stand.stl -D 'part="stand"' korsak_esp32p4_enclosure.scad
+\`\`\`
+Recommended print settings: **PETG or PLA+**, **0.2 mm layer height**, **3 perimeters**, **20% gyroid infill**, no supports needed when printed face-down.
+`,
+      },
+      {
+        filename: 'korsak_esp32p4_enclosure.scad',
+        language: 'scad',
+        description: 'Parametric OpenSCAD 3D-printable enclosure for Waveshare ESP32-P4-ETH + PoE module + 240×240 ST7789 display & 6 tactile buttons.',
+        content: `// ============================================================================
+// Korsak Intercom — Waveshare ESP32-P4-ETH (PoE) + 240x240 ST7789 Panel Case
+// Parametric OpenSCAD model — verify PCB/LCD caliper measurements before final print.
+// Export:
+//   openscad -o korsak_p4_front.stl -D 'part="front"' korsak_esp32p4_enclosure.scad
+//   openscad -o korsak_p4_back.stl  -D 'part="back"'  korsak_esp32p4_enclosure.scad
+//   openscad -o korsak_p4_stand.stl -D 'part="stand"' korsak_esp32p4_enclosure.scad
+// ============================================================================
+
+part = "all"; // "all" | "front" | "back" | "stand"
+
+// --- Outer Shell Dimensions (mm) ---
+case_w   = 118;   // Width
+case_h   = 88;    // Height
+case_d   = 40;    // Total depth (leaves room for PoE daughterboard + mini speaker)
+wall     = 2.6;
+corner_r = 5.0;
+lid_t    = 3.0;
+
+// --- 240x240 ST7789 IPS Display Cutout ---
+lcd_win_w = 29.0;  // Active area ~27.7 mm + clearance (adjust to your module)
+lcd_win_h = 29.0;
+lcd_cx    = -26;   // Shifted left of center; buttons sit on right side
+lcd_cy    = 4;
+
+// --- 6x Tactile Button Cutouts (2x3 grid on right side of front panel) ---
+btn_d      = 7.2;  // Button cap diameter + 0.4 mm clearance
+btn_cols   = 2;
+btn_rows   = 3;
+btn_pitch_x = 18;
+btn_pitch_y = 18;
+btn_origin_x = 18;
+btn_origin_y = -18;
+
+// --- Waveshare ESP32-P4-ETH PCB Standoffs (mm, measure revision spacing if needed) ---
+pcb_hole_dx = 68;
+pcb_hole_dy = 48;
+standoff_h  = 8.0;
+
+// --- Connector Cutouts ---
+rj45_w = 17.5; rj45_h = 15.0;   // Rear/bottom Ethernet PoE jack
+usbc_w = 10.5; usbc_h = 4.6;    // USB-C debug / power
+
+$fn = 36;
+
+module rounded_box(w, h, d, r) {
+    hull() {
+        for (sx = [-1, 1], sy = [-1, 1])
+            translate([sx * (w/2 - r), sy * (h/2 - r), 0])
+                cylinder(h = d, r = r);
+    }
+}
+
+module corner_screw_bosses(z0, h, inner_d) {
+    for (sx = [-1, 1], sy = [-1, 1]) {
+        translate([sx * (case_w/2 - wall - 4.5), sy * (case_h/2 - wall - 4.5), z0])
+            difference() {
+                cylinder(h = h, d = 9.0);
+                translate([0, 0, -0.2]) cylinder(h = h + 0.5, d = inner_d);
+            }
+    }
+}
+
+module speaker_grille() {
+    for (i = [-2 : 2]) {
+        translate([lcd_cx + i * 5.0, -28, -0.5])
+            hull() {
+                translate([0, -5, 0]) cylinder(h = wall + 2, d = 2.6);
+                translate([0,  5, 0]) cylinder(h = wall + 2, d = 2.6);
+            }
+    }
+}
+
+module front_shell() {
+    shell_d = case_d - lid_t;
+    difference() {
+        union() {
+            difference() {
+                rounded_box(case_w, case_h, shell_d, corner_r);
+                translate([0, 0, wall])
+                    rounded_box(case_w - wall*2, case_h - wall*2, shell_d + 1, max(1, corner_r - wall));
+            }
+            // Corner bosses for M3 backplate screws
+            corner_screw_bosses(wall, shell_d - wall, 2.7);
+            // Display bezel lip inside front face
+            translate([lcd_cx - (lcd_win_w+6)/2, lcd_cy - (lcd_win_h+6)/2, wall])
+                difference() {
+                    cube([lcd_win_w + 6, lcd_win_h + 6, 3.0]);
+                    translate([3, 3, -0.5]) cube([lcd_win_w, lcd_win_h, 4.0]);
+                }
+        }
+
+        // LCD active window cutout (chamfered slightly on front)
+        translate([lcd_cx - lcd_win_w/2, lcd_cy - lcd_win_h/2, -0.5])
+            cube([lcd_win_w, lcd_win_h, wall + 2]);
+        translate([lcd_cx - (lcd_win_w+2)/2, lcd_cy - (lcd_win_h+2)/2, -0.2])
+            cube([lcd_win_w + 2, lcd_win_h + 2, 1.0]);
+
+        // 6 tactile button holes (Talk1, Talk2, Listen, Vol+, Vol-, Menu)
+        for (c = [0 : btn_cols - 1], r = [0 : btn_rows - 1]) {
+            translate([btn_origin_x + c * btn_pitch_x, btn_origin_y + r * btn_pitch_y, -0.5])
+                cylinder(h = wall + 2, d = btn_d);
+        }
+
+        // Speaker grille + onboard MEMS mic pinhole
+        speaker_grille();
+        translate([lcd_cx, 28, -0.5]) cylinder(h = wall + 2, d = 2.6);
+
+        // RJ45 PoE Ethernet cutout (left side wall)
+        translate([-case_w/2 - 1, -rj45_h/2, shell_d - rj45_h - 4])
+            cube([wall + 3, rj45_h, rj45_w]);
+
+        // Dual USB-C openings (bottom wall)
+        for (ux = [-18, 8]) {
+            translate([ux - usbc_w/2, -case_h/2 - 1, shell_d - 12])
+                cube([usbc_w, wall + 3, usbc_h + 2]);
+        }
+    }
+}
+
+module back_plate() {
+    difference() {
+        union() {
+            rounded_box(case_w, case_h, lid_t, corner_r);
+            // Inner registration lip
+            translate([0, 0, lid_t])
+                difference() {
+                    rounded_box(case_w - wall*2 - 0.8, case_h - wall*2 - 0.8, 2.2, max(1, corner_r - wall));
+                    translate([0, 0, -0.5])
+                        rounded_box(case_w - wall*2 - 4.0, case_h - wall*2 - 4.0, 3.2, max(1, corner_r - wall - 1));
+                }
+            // Waveshare ESP32-P4-ETH + PoE M2.5 mounting standoffs
+            for (sx = [-1, 1], sy = [-1, 1]) {
+                translate([sx * pcb_hole_dx/2, sy * pcb_hole_dy/2, lid_t])
+                    cylinder(h = standoff_h, d = 6.4);
+            }
+        }
+        // M3 countersunk corner holes
+        for (sx = [-1, 1], sy = [-1, 1]) {
+            translate([sx * (case_w/2 - wall - 4.5), sy * (case_h/2 - wall - 4.5), -0.5]) {
+                cylinder(h = lid_t + 1.5, d = 3.4);
+                cylinder(h = 1.6, d1 = 6.6, d2 = 3.4);
+            }
+        }
+        // PCB standoff pilot holes
+        for (sx = [-1, 1], sy = [-1, 1]) {
+            translate([sx * pcb_hole_dx/2, sy * pcb_hole_dy/2, lid_t + 1.2])
+                cylinder(h = standoff_h + 1, d = 2.3);
+        }
+        // PoE ventilation slots
+        for (vy = [-12 : 6 : 12]) {
+            translate([-22, vy - 1.3, -0.5])
+                cube([44, 2.6, lid_t + 1.5]);
+        }
+    }
+}
+
+module desk_tilt_stand() {
+    // 25-degree angled desk cradle (print 2x or single wide stand)
+    linear_extrude(height = 18)
+        polygon(points = [
+            [0, 0], [58, 0], [58, 4], [12, 4], [28, 36], [23, 38], [5, 4], [0, 4]
+        ]);
+}
+
+if (part == "front") {
+    front_shell();
+} else if (part == "back") {
+    back_plate();
+} else if (part == "stand") {
+    desk_tilt_stand();
+} else {
+    front_shell();
+    translate([case_w + 18, 0, 0]) back_plate();
+    translate([-28, -case_h/2 - 48, 0]) desk_tilt_stand();
+}
+`,
+      },
+    ],
+  },
   RAVENNA_VM_PTP_BUNDLE,
 ];
 
@@ -2742,6 +4235,14 @@ export const HARDWARE_COMPARISON: HardwareComparisonRow[] = [
     audioIo: 'Host USB headset / balanced I/O',
     protocol: 'USB HID',
     bestFor: 'Heavy broadcast duty with replaceable clear caps',
+  },
+  {
+    option: 'Waveshare ESP32-P4-ETH PoE + 240×240 IPS',
+    cost: '$42 – $58 BOM',
+    controls: '240×240 color TFT + 6 tactile keys',
+    audioIo: 'Onboard ES8311 mic & 2W speaker (HW AES-128-GCM)',
+    protocol: 'PoE Ethernet AES67 (Unicast/Multicast) + WS',
+    bestFor: 'Single-cable PoE wall/desk cue box w/ 3D-printed case',
   },
   {
     option: 'ESP32-S3 + Cherry MX + EC11 Encoder',

@@ -187,6 +187,23 @@ export const PANEL_PROFILES: PanelProfile[] = [
     description: 'DIY 6-key Cherry MX switch panel with SSD1306 OLED strip, EC11 rotary encoder, I2S mic, and speaker amp.',
   },
   {
+    id: 'esp32-p4-poe',
+    name: 'Waveshare ESP32-P4-ETH PoE Panel (240×240)',
+    shortName: 'ESP32-P4 PoE',
+    category: 'hardware',
+    manufacturer: 'Waveshare / Open Hardware',
+    rows: 2,
+    cols: 3,
+    totalKeys: 6,
+    dimensionsLabel: '86 × 64 × 42 mm · 240×240 IPS',
+    keyStyle: 'lcd',
+    detectionHint: 'PoE Ethernet · mDNS _korsak-panel._tcp (ES8311 AES67)',
+    hasOledStrip: true,
+    encoders: [],
+    hasLevelBar: true,
+    description: 'Simple PoE Ethernet desktop intercom built on Waveshare ESP32-P4-ETH with onboard ES8311 codec, mic/speaker header, 240×240 ST7789 IPS display, and hardware AES-128/256 encryption.',
+  },
+  {
     id: 'rpi-gpio',
     name: 'RPi Zero 2 W GPIO + USB Headset',
     shortName: 'RPi GPIO Panel',
@@ -220,6 +237,12 @@ export const KEY_ACTION_LABELS: Record<PanelKeyAction, string> = {
   'level-mode': 'Level Mode Toggle',
   'level-up': 'Level + (+1.5 dB)',
   'level-down': 'Level - (-1.5 dB)',
+  'volume-up': 'Volume + (+5% Master)',
+  'volume-down': 'Volume - (-5% Master)',
+  'listen-only': 'Listen Only (Monitor)',
+  'default-talk': 'Default Talk (Starts ON)',
+  'default-listen': 'Default Listen (Starts ON)',
+  'sip-dial': 'SIP Dial / Keypad',
   reply: 'Reply (Last Caller)',
   'page-next': 'Next Page / Bank',
   'page-prev': 'Previous Page / Bank',
@@ -294,9 +317,9 @@ export function buildDefaultLayoutForProfile(
   } else if (profileId === 'xkeys-xk24') {
     keys.push({ slot: 22, targetId: '', mode: 'momentary', listenActive: false, action: 'level-mode', customLabel: 'LEVEL' });
     keys.push({ slot: 23, targetId: '', mode: 'momentary', listenActive: false, action: 'reply', customLabel: 'REPLY' });
-  } else if (profileId === 'esp32-s3') {
-    keys.push({ slot: 4, targetId: '', mode: 'momentary', listenActive: false, action: 'level-mode', customLabel: 'LEVEL' });
-    keys.push({ slot: 5, targetId: '', mode: 'momentary', listenActive: false, action: 'reply', customLabel: 'REPLY' });
+  } else if (profileId === 'esp32-s3' || profileId === 'esp32-p4-poe') {
+    keys.push({ slot: 4, targetId: '', mode: 'momentary', listenActive: false, action: 'volume-down', customLabel: 'VOL -' });
+    keys.push({ slot: 5, targetId: '', mode: 'momentary', listenActive: false, action: 'volume-up', customLabel: 'VOL +' });
   } else if (profileId === 'rpi-gpio') {
     keys.push({ slot: 6, targetId: '', mode: 'momentary', listenActive: false, action: 'level-mode', customLabel: 'LEVEL' });
     keys.push({ slot: 7, targetId: '', mode: 'momentary', listenActive: false, action: 'reply', customLabel: 'REPLY' });

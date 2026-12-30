@@ -18,6 +18,11 @@ import {
   AlertTriangle,
   Copy,
   Check,
+  Phone,
+  PhoneCall,
+  PhoneOff,
+  Delete,
+  X,
 } from 'lucide-react';
 import {
   type AuthSession,
@@ -26,6 +31,7 @@ import {
   type PanelKeyConfig,
   type PanelProfileId,
   type SecuritySettings,
+  type SipState,
   type SystemAudioInputMode,
   crosspointKey,
   formatGainDb,
@@ -61,6 +67,12 @@ interface VirtualPanelProps {
   audioError?: string | null;
   connectedAudioPeers: number;
   detectedLocalProfile?: EndpointDetectionResult;
+  masterVolumePct?: number;
+  onSetMasterVolumePct?: (pct: number) => void;
+  sipState?: SipState | null;
+  onSipCall?: (number: string, bridgeChannelId?: string, originPanelId?: string) => void;
+  onSipHangup?: (callId?: string) => void;
+  onSipDtmf?: (callId: string, digit: string) => void;
   onOpenPanelConfig?: () => void;
   externalAuthSession?: AuthSession | null;
   onAuthSessionChange?: (session: AuthSession | null) => void;
@@ -86,6 +98,12 @@ export function VirtualPanel({
   audioError,
   connectedAudioPeers,
   detectedLocalProfile,
+  masterVolumePct = 85,
+  onSetMasterVolumePct,
+  sipState,
+  onSipCall,
+  onSipHangup,
+  onSipDtmf,
   onOpenPanelConfig,
   externalAuthSession,
   onAuthSessionChange,
@@ -103,6 +121,10 @@ export function VirtualPanel({
   const [refreshingDevices, setRefreshingDevices] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [pgmAudition, setPgmAudition] = useState(false);
+  const [sipModalOpen, setSipModalOpen] = useState(false);
+  const [sipDialText, setSipDialText] = useState('');
+  const [sipBridgeId, setSipBridgeId] = useState('');
+  const initAppliedForPanelRef = useRef<string | null>(null);
   const [assignTargetId, setAssignTargetId] = useState<string>('');
   const [smartHoldingId, setSmartHoldingId] = useState<string | null>(null);
   const [smartMomentaryIds, setSmartMomentaryIds] = useState<Set<string>>(new Set());
@@ -235,6 +257,29 @@ export function VirtualPanel({
       audioEngine.toggleProgramBed(false);
     };
   }, []);
+
+  // Auto-activate default-talk (latched ON) and default-listen keys once when switching to a panel
+  useEffect(() => {
+    if (!activePanel || initAppliedForPanelRef.current === activePanel.id) return;
+    initAppliedForPanelRef.current = activePanel.id;
+    const defaultTalkIds: string[] = [];
+    for (const k of keys) {
+      if (!k.targetId) continue;
+      if (k.action === 'default-talk') {
+        defaultTalkIds.push(k.targetId);
+        onSetTalk(activePanel.id, k.targetId, true);
+      } else if (k.action === 'default-listen' || k.action === 'listen-only') {
+        onSetCrosspoint({ sourceId: k.targetId, destId: activePanel.id, muted: false });
+      }
+    }
+    if (defaultTalkIds.length > 0) {
+      setLatchedTargets((prev) => {
+        const next = new Set(prev);
+        defaultTalkIds.forEach((id) => next.add(id));
+        return next;
+      });
+    }
+  }, [activePanel, keys, onSetCrosspoint, onSetTalk]);
 
   useEffect(() => {
     void audioEngine.listAudioDevices().then((d) => {
@@ -540,7 +585,37 @@ export function VirtualPanel({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onSetMasterVolumePct && (
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#2b333e] bg-[#12161b] text-xs">
+              <button
+                type="button"
+                onClick={() => onSetMasterVolumePct(masterVolumePct > 0 ? 0 : 85)}
+                className="text-[#cbd5e1] hover:text-[#f59e0b] cursor-pointer"
+                title="Mute / Unmute Master Output Volume"
+              >
+                {masterVolumePct > 0 ? (
+                  <Volume2 className="w-3.5 h-3.5 text-[#f59e0b]" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5 text-[#ef4444]" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={masterVolumePct}
+                onChange={(e) => onSetMasterVolumePct(Number(e.target.value))}
+                className="w-20 accent-[#f59e0b] cursor-pointer"
+                aria-label="Master Volume"
+              />
+              <span className="font-mono text-[10px] tabular-nums text-[#e6ecf2] w-7 text-right">
+                {masterVolumePct}%
+              </span>
+            </div>
+          )}
+
           <button
             onClick={() => setLevelMode((v) => !v)}
             className={`flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -939,9 +1014,64 @@ export function VirtualPanel({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
             {keys.map((k) => {
               const action = k.action ?? (k.targetId ? 'channel' : 'empty');
-              if (action !== 'channel') {
+              if (action === 'volume-up' || action === 'volume-down') {
+                const delta = action === 'volume-up' ? 5 : -5;
+                return (
+                  <button
+                    key={`sys-${k.slot}`}
+                    type="button"
+                    onClick={() => onSetMasterVolumePct?.(Math.max(0, Math.min(100, masterVolumePct + delta)))}
+                    className="flex flex-col items-center justify-center gap-2 rounded-md border border-[#f59e0b]/60 bg-[#241b09] hover:bg-[#33250c] p-4 cursor-pointer"
+                  >
+                    <Volume2 className="w-5 h-5 text-[#f59e0b]" />
+                    <div className="font-mono text-sm font-bold text-[#fef3c7]">
+                      {k.customLabel || (action === 'volume-up' ? 'VOL +' : 'VOL -')}
+                    </div>
+                    <div className="font-mono text-[11px] text-[#fbbf24] tabular-nums">
+                      Master {masterVolumePct}%
+                    </div>
+                  </button>
+                );
+              }
+              if (action === 'sip-dial') {
+                const activeCount = sipState?.activeCalls?.length || 0;
+                return (
+                  <button
+                    key={`sys-${k.slot}`}
+                    type="button"
+                    onClick={() => {
+                      if (k.sipNumber && onSipCall) {
+                        onSipCall(k.sipNumber, activePanel.id, activePanel.id);
+                      } else {
+                        setSipBridgeId(activePanel.id);
+                        setSipModalOpen(true);
+                      }
+                    }}
+                    className={`flex flex-col items-center justify-center gap-2 rounded-md border p-4 cursor-pointer ${
+                      activeCount > 0
+                        ? 'border-[#22c55e] bg-[#0c2317] text-[#86efac]'
+                        : 'border-[#38bdf8]/70 bg-[#0d2231] hover:bg-[#123045] text-[#bae6fd]'
+                    }`}
+                  >
+                    <Phone className="w-5 h-5" />
+                    <div className="font-mono text-sm font-bold">
+                      {k.customLabel || (k.sipNumber ? `DIAL ${k.sipNumber}` : 'SIP DIAL')}
+                    </div>
+                    <div className="font-mono text-[10px] opacity-80">
+                      {k.sipNumber || (activeCount > 0 ? `${activeCount} active call(s)` : 'Open keypad')}
+                    </div>
+                  </button>
+                );
+              }
+              const isChannelAction =
+                action === 'channel' ||
+                action === 'listen-only' ||
+                action === 'default-talk' ||
+                action === 'default-listen';
+              if (!isChannelAction) {
                 return null;
               }
+              const effectiveMode = action === 'listen-only' ? 'listen-only' : action === 'default-talk' ? 'latch' : k.mode;
               const target = state.channels.find((c) => c.id === k.targetId);
               if (!target) return null;
               const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
@@ -1046,22 +1176,48 @@ export function VirtualPanel({
                     </div>
                   </div>
 
-                  {/* On-Button Gain & Live Tally Level Meter */}
-                  <div className="w-full h-1.5 bg-[#1a2028] rounded-sm overflow-hidden mb-3">
-                    <div
-                      className={`h-full transition-all duration-100 ${
-                        isTalking
-                          ? isMutedTx
-                            ? 'bg-[#f59e0b]/70'
-                            : 'bg-[#ef4444]'
-                          : incoming.active
-                          ? 'bg-[#22c55e] animate-pulse'
-                          : levelMode
-                          ? 'bg-[#eab308]'
-                          : 'bg-[#22c55e]/70'
-                      }`}
-                      style={{ width: `${signalPct}%` }}
-                    />
+                  {/* On-Button Crosspoint Level - / Meter / + */}
+                  <div className="flex items-center gap-1.5 mb-3">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        adjustKeyGain(target.id, -1.5);
+                      }}
+                      className="w-6 h-5 shrink-0 flex items-center justify-center rounded bg-[#181d24] border border-[#2b333e] text-[#cbd5e1] hover:border-[#eab308] hover:text-[#fde047] cursor-pointer"
+                      title="Decrease crosspoint level (-1.5 dB)"
+                      aria-label={`Decrease ${target.label} level`}
+                    >
+                      <Minus className="w-3 h-3" />
+                    </button>
+                    <div className="flex-1 h-2 bg-[#1a2028] rounded-sm overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-100 ${
+                          isTalking
+                            ? isMutedTx
+                              ? 'bg-[#f59e0b]/70'
+                              : 'bg-[#ef4444]'
+                            : incoming.active
+                            ? 'bg-[#22c55e] animate-pulse'
+                            : levelMode
+                            ? 'bg-[#eab308]'
+                            : 'bg-[#22c55e]/70'
+                        }`}
+                        style={{ width: `${signalPct}%` }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        adjustKeyGain(target.id, +1.5);
+                      }}
+                      className="w-6 h-5 shrink-0 flex items-center justify-center rounded bg-[#181d24] border border-[#2b333e] text-[#cbd5e1] hover:border-[#eab308] hover:text-[#fde047] cursor-pointer"
+                      title="Increase crosspoint level (+1.5 dB)"
+                      aria-label={`Increase ${target.label} level`}
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
                   </div>
 
                   {/* Action Controls: Normal Talk/Latch/Smart vs Level Mode Rotary Step */}
@@ -1101,7 +1257,7 @@ export function VirtualPanel({
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 gap-1.5">
-                      {k.mode === 'listen-only' ? (
+                      {effectiveMode === 'listen-only' ? (
                         <button
                           onClick={() => toggleListenOnKey(k, target.id)}
                           className={`col-span-2 py-2.5 rounded border text-xs font-medium cursor-pointer ${
@@ -1271,7 +1427,46 @@ export function VirtualPanel({
             <div className="flex flex-col gap-2.5 max-h-[420px] overflow-y-auto pr-0.5">
               {keys.map((k) => {
                 const action = k.action ?? (k.targetId ? 'channel' : 'empty');
-                if (action !== 'channel') return null;
+                if (action === 'volume-up' || action === 'volume-down') {
+                  const delta = action === 'volume-up' ? 5 : -5;
+                  return (
+                    <button
+                      key={`mob-sys-${k.slot}`}
+                      type="button"
+                      onClick={() => onSetMasterVolumePct?.(Math.max(0, Math.min(100, masterVolumePct + delta)))}
+                      className="w-full min-h-[48px] px-3.5 py-2.5 rounded-lg border border-[#f59e0b]/60 bg-[#241b09] flex items-center justify-between text-xs font-mono font-bold text-[#fef3c7] cursor-pointer"
+                    >
+                      <span>{k.customLabel || (action === 'volume-up' ? 'VOLUME +' : 'VOLUME -')}</span>
+                      <span>{masterVolumePct}%</span>
+                    </button>
+                  );
+                }
+                if (action === 'sip-dial') {
+                  return (
+                    <button
+                      key={`mob-sys-${k.slot}`}
+                      type="button"
+                      onClick={() => {
+                        if (k.sipNumber && onSipCall) {
+                          onSipCall(k.sipNumber, activePanel.id, activePanel.id);
+                        } else {
+                          setSipBridgeId(activePanel.id);
+                          setSipModalOpen(true);
+                        }
+                      }}
+                      className="w-full min-h-[48px] px-3.5 py-2.5 rounded-lg border border-[#38bdf8]/70 bg-[#0d2231] flex items-center justify-between text-xs font-mono font-bold text-[#bae6fd] cursor-pointer"
+                    >
+                      <span>{k.customLabel || (k.sipNumber ? `DIAL ${k.sipNumber}` : 'SIP DIAL')}</span>
+                      <span>Keypad</span>
+                    </button>
+                  );
+                }
+                const isChannelAction =
+                  action === 'channel' ||
+                  action === 'listen-only' ||
+                  action === 'default-talk' ||
+                  action === 'default-listen';
+                if (!isChannelAction) return null;
                 const target = state.channels.find((c) => c.id === k.targetId);
                 if (!target) return null;
                 const xp = state.crosspoints[crosspointKey(activePanel.id, target.id)];
@@ -1460,22 +1655,46 @@ export function VirtualPanel({
                       )}
                     </div>
 
-                    {/* Compact inline level bar on mobile button */}
-                    <div className="w-full h-1 bg-[#1a2028] rounded-sm overflow-hidden mt-2.5">
-                      <div
-                        className={`h-full transition-all duration-100 ${
-                          isTalking
-                            ? isMutedTx
-                              ? 'bg-[#f59e0b]/70'
-                              : 'bg-[#ef4444]'
-                            : incoming.active
-                            ? 'bg-[#22c55e] animate-pulse'
-                            : levelMode
-                            ? 'bg-[#eab308]'
-                            : 'bg-[#22c55e]/70'
-                        }`}
-                        style={{ width: `${signalPct}%` }}
-                      />
+                    {/* Compact inline level bar flanked by - / + crosspoint buttons on mobile */}
+                    <div className="flex items-center gap-1.5 mt-2.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          adjustKeyGain(target.id, -1.5);
+                        }}
+                        className="w-7 h-6 shrink-0 flex items-center justify-center rounded bg-[#181d24] border border-[#2b333e] text-[#cbd5e1] active:border-[#eab308] cursor-pointer"
+                        aria-label={`Decrease ${target.label} level`}
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <div className="flex-1 h-1.5 bg-[#1a2028] rounded-sm overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-100 ${
+                            isTalking
+                              ? isMutedTx
+                                ? 'bg-[#f59e0b]/70'
+                                : 'bg-[#ef4444]'
+                              : incoming.active
+                              ? 'bg-[#22c55e] animate-pulse'
+                              : levelMode
+                              ? 'bg-[#eab308]'
+                              : 'bg-[#22c55e]/70'
+                          }`}
+                          style={{ width: `${signalPct}%` }}
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          adjustKeyGain(target.id, +1.5);
+                        }}
+                        className="w-7 h-6 shrink-0 flex items-center justify-center rounded bg-[#181d24] border border-[#2b333e] text-[#cbd5e1] active:border-[#eab308] cursor-pointer"
+                        aria-label={`Increase ${target.label} level`}
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
                     </div>
 
                     {levelMode && (
@@ -1541,6 +1760,99 @@ export function VirtualPanel({
         </div>
       )}
         </>
+      )}
+      {sipModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setSipModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-[320px] bg-[#11161d] border border-[#2a3340] rounded-lg p-4 flex flex-col gap-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#f8fafc]">
+                <Phone className="w-4 h-4 text-[#38bdf8]" />
+                SIP Telephone Keypad
+              </div>
+              <button
+                type="button"
+                onClick={() => setSipModalOpen(false)}
+                className="p-1 text-[#94a3b8] hover:text-white cursor-pointer"
+                aria-label="Close keypad"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={sipDialText}
+                onChange={(e) => setSipDialText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && sipDialText.trim() && onSipCall) {
+                    onSipCall(sipDialText.trim(), sipBridgeId || activePanel?.id, activePanel?.id);
+                    setSipDialText('');
+                  }
+                }}
+                placeholder="Number or extension…"
+                className="flex-1 bg-[#0b0e11] border border-[#2a3340] rounded px-3 py-2 font-mono text-sm text-[#f8fafc]"
+                autoFocus
+              />
+              <button
+                type="button"
+                onClick={() => setSipDialText((p) => p.slice(0, -1))}
+                className="p-2 rounded border border-[#2a3340] bg-[#161c24] text-[#cbd5e1] cursor-pointer"
+              >
+                <Delete className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => {
+                    const activeCall = sipState?.activeCalls?.[0];
+                    if (activeCall && activeCall.status === 'active' && onSipDtmf) {
+                      onSipDtmf(activeCall.id, d);
+                    } else {
+                      setSipDialText((p) => (p + d).slice(0, 32));
+                    }
+                  }}
+                  className="h-11 rounded border border-[#2a3340] bg-[#161c24] hover:border-[#38bdf8] font-mono text-base font-bold text-[#f8fafc] cursor-pointer"
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={!sipDialText.trim()}
+                onClick={() => {
+                  if (onSipCall && sipDialText.trim()) {
+                    onSipCall(sipDialText.trim(), sipBridgeId || activePanel?.id, activePanel?.id);
+                    setSipDialText('');
+                  }
+                }}
+                className="flex items-center justify-center gap-1.5 py-2 rounded bg-[#22c55e] text-[#0b0e11] text-xs font-bold disabled:opacity-40 cursor-pointer"
+              >
+                <PhoneCall className="w-3.5 h-3.5" />
+                Dial
+              </button>
+              <button
+                type="button"
+                disabled={!sipState?.activeCalls?.length}
+                onClick={() => onSipHangup?.(sipState?.activeCalls?.[0]?.id)}
+                className="flex items-center justify-center gap-1.5 py-2 rounded bg-[#ef4444] text-white text-xs font-bold disabled:opacity-40 cursor-pointer"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+                Hang Up
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

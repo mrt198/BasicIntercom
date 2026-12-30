@@ -1,18 +1,23 @@
 import dgram from 'dgram';
-import type { IntercomChannel } from '../src/types/intercom';
+import crypto from 'crypto';
+import type { AudioEncryptionMode, AudioTransportMode, IntercomChannel } from '../src/types/intercom';
 
 const RTP_SAMPLE_RATE = 48000;
 const BRIDGE_SAMPLE_RATE = 16000;
 const BRIDGE_FRAME_SAMPLES = 320; // 20 ms at 16 kHz
 const TX_PACKET_SAMPLES_48K = 48; // 1 ms at 48 kHz (AES67 standard)
 const MULTICAST_RE = /^(22[4-9]|23[0-9])\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+const IPV4_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
 
 interface RxSocketEntry {
   channelId: string;
-  multicast: string;
+  mode: AudioTransportMode;
+  address: string;
   port: number;
   bitDepth: 16 | 24;
   channels: 1 | 2;
+  encryptionMode: AudioEncryptionMode;
+  encryptionKey: Buffer | null;
   socket: dgram.Socket;
   pcmAccum: Int16Array;
   pcmPos: number;
@@ -23,15 +28,92 @@ interface RxSocketEntry {
 
 interface TxStreamState {
   channelId: string;
-  multicast: string;
+  mode: AudioTransportMode;
+  address: string;
   port: number;
   bitDepth: 16 | 24;
   channels: 1 | 2;
   payloadType: number;
+  encryptionMode: AudioEncryptionMode;
+  encryptionKey: Buffer | null;
   seq: number;
   timestamp: number;
   ssrc: number;
   lastSendAt: number;
+}
+
+function deriveEncryptionKey(psk: string | undefined, mode: AudioEncryptionMode): Buffer | null {
+  if (!psk || mode === 'none') return null;
+  const trimmed = psk.trim();
+  if (!trimmed) return null;
+  const digest = crypto.createHash('sha256').update(trimmed, 'utf8').digest();
+  return mode === 'aes-128-gcm' ? digest.subarray(0, 16) : digest.subarray(0, 32);
+}
+
+/**
+ * Derive a deterministic 12-byte AEAD nonce from the 12-byte RTP header (SSRC + timestamp + seq + fixed salt)
+ * so both sides stay synchronized per packet without adding nonce bytes on the wire.
+ * The 16-byte authentication tag is appended right after the encrypted payload.
+ */
+function buildRtpNonce(header: Buffer): Buffer {
+  const nonce = Buffer.alloc(12);
+  // RTP seq (2 bytes) + timestamp (4 bytes) + ssrc (4 bytes) + 2-byte Korsak tag
+  nonce[0] = 0x4b; // 'K'
+  nonce[1] = 0x52; // 'R'
+  header.copy(nonce, 2, 2, 12);
+  return nonce;
+}
+
+function encryptRtpPayload(
+  header: Buffer,
+  payload: Buffer,
+  mode: AudioEncryptionMode,
+  key: Buffer | null
+): Buffer {
+  if (mode === 'none' || !key) {
+    return Buffer.concat([header, payload]);
+  }
+  const nonce = buildRtpNonce(header);
+  if (mode === 'aes-128-gcm') {
+    const cipher = crypto.createCipheriv('aes-128-gcm', key, nonce, { authTagLength: 16 });
+    cipher.setAAD(header);
+    const encrypted = Buffer.concat([cipher.update(payload), cipher.final()]);
+    return Buffer.concat([header, encrypted, cipher.getAuthTag()]);
+  }
+  const cipher = crypto.createCipheriv('chacha20-poly1305', key, nonce, { authTagLength: 16 });
+  cipher.setAAD(header, { plaintextLength: payload.length });
+  const encrypted = Buffer.concat([cipher.update(payload), cipher.final()]);
+  return Buffer.concat([header, encrypted, cipher.getAuthTag()]);
+}
+
+function decryptRtpPacketPayload(
+  pkt: Buffer,
+  headerLen: number,
+  mode: AudioEncryptionMode,
+  key: Buffer | null
+): Buffer | null {
+  if (mode === 'none' || !key) {
+    return pkt.subarray(headerLen);
+  }
+  if (pkt.length <= headerLen + 16) return null;
+  const header = pkt.subarray(0, headerLen);
+  const ciphertext = pkt.subarray(headerLen, pkt.length - 16);
+  const tag = pkt.subarray(pkt.length - 16);
+  try {
+    const nonce = buildRtpNonce(header);
+    if (mode === 'aes-128-gcm') {
+      const decipher = crypto.createDecipheriv('aes-128-gcm', key, nonce, { authTagLength: 16 });
+      decipher.setAAD(header);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    }
+    const decipher = crypto.createDecipheriv('chacha20-poly1305', key, nonce, { authTagLength: 16 });
+    decipher.setAAD(header, { plaintextLength: ciphertext.length });
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    return null;
+  }
 }
 
 function resampleLinear(input: Float32Array, srcRate: number, dstRate: number): Float32Array {
@@ -52,10 +134,11 @@ function resampleLinear(input: Float32Array, srcRate: number, dstRate: number): 
 function decodeRtpPayloadToMonoFloat(
   pkt: Buffer,
   bitDepth: 16 | 24,
-  channels: 1 | 2
+  channels: 1 | 2,
+  encryptionMode: AudioEncryptionMode,
+  encryptionKey: Buffer | null
 ): Float32Array | null {
   if (pkt.length <= 12) return null;
-  // Handle optional CSRC list & header extension per RFC 3550
   const vpxcc = pkt[0];
   if ((vpxcc & 0xc0) !== 0x80) return null;
   const cc = vpxcc & 0x0f;
@@ -68,7 +151,9 @@ function decodeRtpPayloadToMonoFloat(
   }
   if (offset >= pkt.length) return null;
 
-  const pcm = pkt.subarray(offset);
+  const pcm = decryptRtpPacketPayload(pkt, offset, encryptionMode, encryptionKey);
+  if (!pcm) return null;
+
   const bytesPerSample = bitDepth === 16 ? 2 : 3;
   const frameBytes = bytesPerSample * channels;
   const frames = Math.floor(pcm.length / frameBytes);
@@ -104,33 +189,36 @@ function encodeMonoFloatToRtpPacket(
   payloadType: number,
   seq: number,
   timestamp: number,
-  ssrc: number
+  ssrc: number,
+  encryptionMode: AudioEncryptionMode,
+  encryptionKey: Buffer | null
 ): Buffer {
   const bytesPerSample = bitDepth === 16 ? 2 : 3;
-  const pkt = Buffer.allocUnsafe(12 + count * channels * bytesPerSample);
-  pkt[0] = 0x80;
-  pkt[1] = payloadType & 0x7f;
-  pkt.writeUInt16BE(seq & 0xffff, 2);
-  pkt.writeUInt32BE(timestamp >>> 0, 4);
-  pkt.writeUInt32BE(ssrc >>> 0, 8);
+  const header = Buffer.allocUnsafe(12);
+  header[0] = 0x80;
+  header[1] = payloadType & 0x7f;
+  header.writeUInt16BE(seq & 0xffff, 2);
+  header.writeUInt32BE(timestamp >>> 0, 4);
+  header.writeUInt32BE(ssrc >>> 0, 8);
 
-  let p = 12;
+  const payload = Buffer.allocUnsafe(count * channels * bytesPerSample);
+  let p = 0;
   for (let i = 0; i < count; i++) {
     const s = Math.max(-1, Math.min(1, samples[start + i] || 0));
     for (let c = 0; c < channels; c++) {
       if (bitDepth === 16) {
-        pkt.writeInt16BE(Math.round(s * 32767), p);
+        payload.writeInt16BE(Math.round(s * 32767), p);
         p += 2;
       } else {
         const v = Math.round(s * 8388607) & 0xffffff;
-        pkt[p] = (v >> 16) & 0xff;
-        pkt[p + 1] = (v >> 8) & 0xff;
-        pkt[p + 2] = v & 0xff;
+        payload[p] = (v >> 16) & 0xff;
+        payload[p + 1] = (v >> 8) & 0xff;
+        payload[p + 2] = v & 0xff;
         p += 3;
       }
     }
   }
-  return pkt;
+  return encryptRtpPayload(header, payload, encryptionMode, encryptionKey);
 }
 
 export class Aes67BridgeService {
@@ -186,49 +274,79 @@ export class Aes67BridgeService {
       const hw = ch.hardwareAudio;
       if (!hw || ch.type !== 'panel') continue;
 
-      // Listen to the hardware panel's AES67 TX stream for live metering & browser playback
-      if (hw.aes67TxEnabled && MULTICAST_RE.test(hw.aes67TxMulticast) && hw.aes67TxPort >= 1024) {
+      const bitDepth: 16 | 24 = hw.bitDepth === 16 ? 16 : 24;
+      const chCount: 1 | 2 = hw.channels === 2 ? 2 : 1;
+      const encMode: AudioEncryptionMode =
+        hw.audioEncryptionMode === 'aes-128-gcm' || hw.audioEncryptionMode === 'chacha20-poly1305'
+          ? hw.audioEncryptionMode
+          : 'none';
+      const encKey = deriveEncryptionKey(hw.audioEncryptionKey, encMode);
+      const effectiveEncMode: AudioEncryptionMode = encKey ? encMode : 'none';
+
+      // Listen to the hardware panel's AES67 TX stream (unicast server port or multicast group)
+      const txMode: AudioTransportMode = hw.aes67TxMode === 'multicast' ? 'multicast' : 'unicast';
+      const rxBindAddr = txMode === 'multicast' ? hw.aes67TxMulticast : '0.0.0.0';
+      const rxBindPort = txMode === 'multicast' ? hw.aes67TxPort : hw.aes67ServerRxPort || hw.aes67TxPort;
+
+      if (
+        hw.aes67TxEnabled &&
+        rxBindPort >= 1024 &&
+        (txMode === 'unicast' || MULTICAST_RE.test(hw.aes67TxMulticast))
+      ) {
         activeIds.add(ch.id);
         const existing = this.rxSockets.get(ch.id);
-        const bitDepth: 16 | 24 = hw.bitDepth === 16 ? 16 : 24;
-        const chCount: 1 | 2 = hw.channels === 2 ? 2 : 1;
         if (
           !existing ||
-          existing.multicast !== hw.aes67TxMulticast ||
-          existing.port !== hw.aes67TxPort ||
+          existing.mode !== txMode ||
+          existing.address !== rxBindAddr ||
+          existing.port !== rxBindPort ||
           existing.bitDepth !== bitDepth ||
-          existing.channels !== chCount
+          existing.channels !== chCount ||
+          existing.encryptionMode !== effectiveEncMode
         ) {
           if (existing) this.closeRx(ch.id);
-          this.openRx(ch.id, hw.aes67TxMulticast, hw.aes67TxPort, bitDepth, chCount);
+          this.openRx(ch.id, txMode, rxBindAddr, rxBindPort, bitDepth, chCount, effectiveEncMode, encKey);
+        } else {
+          existing.encryptionKey = encKey;
         }
       }
 
-      // Maintain TX state for sending browser audio to the hardware panel's AES67 RX stream
-      if (hw.aes67RxEnabled && MULTICAST_RE.test(hw.aes67RxMulticast) && hw.aes67RxPort >= 1024) {
+      // Maintain TX state for sending browser audio to the hardware panel's RX endpoint (unicast IP or multicast)
+      const rxMode: AudioTransportMode = hw.aes67RxMode === 'multicast' ? 'multicast' : 'unicast';
+      const txDestAddr = rxMode === 'multicast' ? hw.aes67RxMulticast : (hw.aes67PeerHost || '').trim();
+      const txDestValid =
+        rxMode === 'multicast'
+          ? MULTICAST_RE.test(txDestAddr)
+          : IPV4_RE.test(txDestAddr) && txDestAddr !== '0.0.0.0';
+
+      if (hw.aes67RxEnabled && txDestValid && hw.aes67RxPort >= 1024) {
         activeTxIds.add(ch.id);
         const prev = this.txStates.get(ch.id);
-        const bitDepth: 16 | 24 = hw.bitDepth === 16 ? 16 : 24;
-        const chCount: 1 | 2 = hw.channels === 2 ? 2 : 1;
         if (!prev) {
           this.txStates.set(ch.id, {
             channelId: ch.id,
-            multicast: hw.aes67RxMulticast,
+            mode: rxMode,
+            address: txDestAddr,
             port: hw.aes67RxPort,
             bitDepth,
             channels: chCount,
             payloadType: hw.aes67TxPayloadType || 97,
+            encryptionMode: effectiveEncMode,
+            encryptionKey: encKey,
             seq: Math.floor(Math.random() * 0xffff),
             timestamp: Math.floor(Math.random() * 0xffffffff),
             ssrc: Math.floor(Math.random() * 0xffffffff) >>> 0,
             lastSendAt: 0,
           });
         } else {
-          prev.multicast = hw.aes67RxMulticast;
+          prev.mode = rxMode;
+          prev.address = txDestAddr;
           prev.port = hw.aes67RxPort;
           prev.bitDepth = bitDepth;
           prev.channels = chCount;
           prev.payloadType = hw.aes67TxPayloadType || 97;
+          prev.encryptionMode = effectiveEncMode;
+          prev.encryptionKey = encKey;
         }
         this.ensureTxSocket();
       }
@@ -244,19 +362,25 @@ export class Aes67BridgeService {
 
   private openRx(
     channelId: string,
-    multicast: string,
+    mode: AudioTransportMode,
+    address: string,
     port: number,
     bitDepth: 16 | 24,
-    channels: 1 | 2
+    channels: 1 | 2,
+    encryptionMode: AudioEncryptionMode,
+    encryptionKey: Buffer | null
   ): void {
     try {
       const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       const entry: RxSocketEntry = {
         channelId,
-        multicast,
+        mode,
+        address,
         port,
         bitDepth,
         channels,
+        encryptionMode,
+        encryptionKey,
         socket,
         pcmAccum: new Int16Array(BRIDGE_FRAME_SAMPLES),
         pcmPos: 0,
@@ -267,11 +391,17 @@ export class Aes67BridgeService {
       this.rxSockets.set(channelId, entry);
 
       socket.on('error', () => {
-        // fail quietly if OS blocks multicast port binding
+        // fail quietly if OS blocks port binding
       });
 
       socket.on('message', (pkt) => {
-        const mono = decodeRtpPayloadToMonoFloat(pkt, entry.bitDepth, entry.channels);
+        const mono = decodeRtpPayloadToMonoFloat(
+          pkt,
+          entry.bitDepth,
+          entry.channels,
+          entry.encryptionMode,
+          entry.encryptionKey
+        );
         if (!mono) return;
         const now = Date.now();
         let sumSq = 0;
@@ -281,7 +411,6 @@ export class Aes67BridgeService {
         entry.lastDbfs = Math.max(dbfs, entry.lastDbfs * 0.7 + dbfs * 0.3);
         entry.lastPktAt = now;
 
-        // Decimate 48 kHz -> 16 kHz (3:1) into 20 ms Int16 frames for WS browsers
         for (let i = 0; i < mono.length; i++) {
           entry.decimPhase += BRIDGE_SAMPLE_RATE;
           if (entry.decimPhase >= RTP_SAMPLE_RATE) {
@@ -300,16 +429,17 @@ export class Aes67BridgeService {
       });
 
       socket.bind(port, () => {
+        if (mode !== 'multicast') return;
         try {
           const bindIp = this.getBindIp();
           if (bindIp && bindIp !== '0.0.0.0' && !bindIp.startsWith('127.')) {
             try {
-              socket.addMembership(multicast, bindIp);
+              socket.addMembership(address, bindIp);
             } catch {
-              socket.addMembership(multicast);
+              socket.addMembership(address);
             }
           } else {
-            socket.addMembership(multicast);
+            socket.addMembership(address);
           }
         } catch {
           // ignore if host cannot join multicast group
@@ -339,7 +469,7 @@ export class Aes67BridgeService {
     });
   }
 
-  /** Send browser Virtual Panel PCM (Int16 mono) as real AES67 L24/L16 48kHz RTP multicast to target panel. */
+  /** Send browser Virtual Panel PCM (Int16 mono) as real AES67 L24/L16 48kHz RTP (unicast or multicast) to target panel. */
   public sendBrowserPcmToPanel(
     targetChannelId: string,
     pcmBase64: string,
@@ -376,12 +506,14 @@ export class Aes67BridgeService {
         tx.payloadType,
         tx.seq,
         tx.timestamp,
-        tx.ssrc
+        tx.ssrc,
+        tx.encryptionMode,
+        tx.encryptionKey
       );
       tx.seq = (tx.seq + 1) & 0xffff;
       tx.timestamp = (tx.timestamp + count) >>> 0;
       try {
-        sock.send(pkt, 0, pkt.length, tx.port, tx.multicast);
+        sock.send(pkt, 0, pkt.length, tx.port, tx.address);
       } catch {
         return false;
       }
@@ -392,6 +524,9 @@ export class Aes67BridgeService {
 
   public getStatus(): Array<{
     channelId: string;
+    txMode: AudioTransportMode;
+    rxMode: AudioTransportMode;
+    encryption: AudioEncryptionMode;
     txListen: string;
     rxTarget: string;
     lastDbfs: number;
@@ -407,8 +542,11 @@ export class Aes67BridgeService {
       const dbfs = rx && now - rx.lastPktAt < 1500 ? rx.lastDbfs : ws && now - ws.at < 1500 ? ws.dbfs : -60;
       return {
         channelId,
-        txListen: rx ? `${rx.multicast}:${rx.port}` : '-',
-        rxTarget: tx ? `${tx.multicast}:${tx.port}` : '-',
+        txMode: rx?.mode || 'unicast',
+        rxMode: tx?.mode || 'unicast',
+        encryption: rx?.encryptionMode || tx?.encryptionMode || 'none',
+        txListen: rx ? `${rx.mode === 'unicast' ? 'unicast:' : ''}${rx.address}:${rx.port}` : '-',
+        rxTarget: tx ? `${tx.mode === 'unicast' ? 'unicast:' : ''}${tx.address}:${tx.port}` : '-',
         lastDbfs: Number(dbfs.toFixed(1)),
         lastPktAgeMs: rx && rx.lastPktAt ? now - rx.lastPktAt : null,
         lastSentAgeMs: tx && tx.lastSendAt ? now - tx.lastSendAt : null,

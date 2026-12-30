@@ -168,12 +168,19 @@ export type PanelProfileId =
   | 'launchpad-mini-mk3'
   | 'xkeys-xk24'
   | 'esp32-s3'
+  | 'esp32-p4-poe'
   | 'rpi-gpio';
 export type PanelKeyAction =
   | 'channel'
   | 'level-mode'
   | 'level-up'
   | 'level-down'
+  | 'volume-up'
+  | 'volume-down'
+  | 'listen-only'
+  | 'default-talk'
+  | 'default-listen'
+  | 'sip-dial'
   | 'reply'
   | 'page-next'
   | 'page-prev'
@@ -201,6 +208,9 @@ export interface HardwareAudioDeviceInfo {
   suggestedPreset?: HardwareAudioDevicePreset;
 }
 
+export type AudioTransportMode = 'unicast' | 'multicast';
+export type AudioEncryptionMode = 'none' | 'aes-128-gcm' | 'chacha20-poly1305';
+
 export interface HardwareAudioConfig {
   devicePreset: HardwareAudioDevicePreset;
   inputDevice: string;
@@ -212,14 +222,22 @@ export interface HardwareAudioConfig {
   outputGainDb: number;
   autoConfigureServer: boolean;
   aes67TxEnabled: boolean;
+  aes67TxMode: AudioTransportMode;
   aes67TxMulticast: string;
   aes67TxPort: number;
   aes67TxPtimeMs: 0.125 | 0.25 | 1;
   aes67TxPayloadType: number;
   aes67RxEnabled: boolean;
+  aes67RxMode: AudioTransportMode;
   aes67RxMulticast: string;
   aes67RxPort: number;
   aes67RxJitterMs: number;
+  aes67PeerHost?: string;
+  aes67ServerHost?: string;
+  aes67ServerRxPort?: number;
+  audioEncryptionMode?: AudioEncryptionMode;
+  audioEncryptionKey?: string;
+  masterVolumePct?: number;
   ptpDomain: number;
   networkInterface: string;
   lastAutoConfiguredAt?: number;
@@ -303,14 +321,20 @@ export function createDefaultHardwareAudioConfig(
     outputGainDb: 0,
     autoConfigureServer: true,
     aes67TxEnabled: true,
+    aes67TxMode: 'unicast',
     aes67TxMulticast: `239.69.10.${hostOctet}`,
     aes67TxPort: 5004,
     aes67TxPtimeMs: 1,
     aes67TxPayloadType: 97,
     aes67RxEnabled: true,
+    aes67RxMode: 'unicast',
     aes67RxMulticast: `239.69.20.${hostOctet}`,
     aes67RxPort: 5004,
     aes67RxJitterMs: 6,
+    aes67ServerRxPort: 5100 + hostOctet,
+    audioEncryptionMode: 'none',
+    audioEncryptionKey: '',
+    masterVolumePct: 80,
     ptpDomain: 0,
     networkInterface: 'eth0',
   };
@@ -330,6 +354,8 @@ export interface IntercomChannel {
   ifbDimDb?: number;      // Used for IFB: ducking amount when interrupted (e.g. -18)
   ifbSourcePriorities?: Record<string, 0 | 1 | 2 | 3 | 4>; // 0 = No Duck (default), 1 = Highest, 4 = Lowest
   // AES67 + SAP + Ravenna announcement specifics
+  aes67TxMode?: AudioTransportMode;
+  aes67RxMode?: AudioTransportMode;
   aes67Multicast?: string;
   aes67Port?: number;
   aes67PtimeMs?: 0.125 | 0.25 | 1;
@@ -634,12 +660,77 @@ export interface ReplyRecord {
 
 export interface PanelKeyConfig {
   slot: number;
-  targetId: string;       // Channel ID to talk/listen to (empty when action !== 'channel')
+  targetId: string;       // Channel ID to talk/listen to (empty when action !== 'channel' / channel-mode actions)
   mode: PanelKeyMode;
   action?: PanelKeyAction;
   customLabel?: string;
   customColor?: string;
+  sipNumber?: string;
   listenActive: boolean;
+}
+
+export type SipCallDirection = 'inbound' | 'outbound';
+export type SipCallStatus = 'ringing' | 'dialing' | 'active' | 'held' | 'ended';
+
+export interface SipAccountConfig {
+  enabled: boolean;
+  serverHost: string;
+  serverPort: number;
+  transport: 'udp' | 'tcp' | 'tls';
+  username: string;
+  authId: string;
+  passwordSet: boolean;
+  displayName: string;
+  domain: string;
+  outboundProxy: string;
+  codecPreference: 'PCMU/8000' | 'PCMA/8000' | 'G722/16000' | 'opus/48000';
+  autoAnswer: boolean;
+  defaultBridgeChannelId: string;
+  registered: boolean;
+  registrationStatus: 'disabled' | 'unregistered' | 'registered' | 'console-ready' | 'error';
+  lastRegisterAt: number | null;
+  lastError: string | null;
+}
+
+export interface SipCall {
+  id: string;
+  line: number;
+  direction: SipCallDirection;
+  remoteNumber: string;
+  remoteName: string;
+  status: SipCallStatus;
+  muted: boolean;
+  bridgeChannelId: string;
+  originPanelId?: string;
+  startedAt: number;
+  answeredAt?: number;
+  endedAt?: number;
+  dtmfHistory: string;
+}
+
+export interface SipCallLogEntry {
+  id: string;
+  direction: SipCallDirection;
+  remoteNumber: string;
+  remoteName: string;
+  status: 'answered' | 'missed' | 'cancelled' | 'completed';
+  durationSec: number;
+  timestamp: number;
+  bridgeChannelId?: string;
+}
+
+export interface SipSpeedDial {
+  id: string;
+  label: string;
+  number: string;
+  bridgeChannelId?: string;
+}
+
+export interface SipState {
+  account: SipAccountConfig;
+  activeCalls: SipCall[];
+  callLog: SipCallLogEntry[];
+  speedDials: SipSpeedDial[];
 }
 
 export interface EngineSwapEvent {
@@ -701,6 +792,7 @@ export type ServerMessage =
   | { type: 'audio:level'; channelId: string; inputDbfs: number; outputDbfs: number }
   | { type: 'audio:pcm'; sourceId: string; sampleRate: number; pcmBase64: string }
   | { type: 'panel:assign'; channelId: string; label: string; name: string }
+  | { type: 'sip:state'; sip: SipState }
   | { type: 'error'; message: string };
 
 export type ClientMessage =
@@ -732,7 +824,11 @@ export type ClientMessage =
   | { type: 'panel:setLayout'; panelId: string; profileId: PanelProfileId; keys: PanelKeyConfig[]; encoderConfig?: Record<string, string> }
   | { type: 'panel:setProfile'; panelId: string; profileId: PanelProfileId }
   | { type: 'panel:setHardwareAudio'; panelId: string; hardwareAudio: HardwareAudioConfig; autoConfigureServer?: boolean }
+  | { type: 'panel:setMasterVolume'; panelId: string; volumePct: number }
   | { type: 'panel:resetLayout'; panelId: string; profileId: PanelProfileId }
+  | { type: 'sip:call'; number: string; bridgeChannelId?: string; originPanelId?: string }
+  | { type: 'sip:hangup'; callId?: string }
+  | { type: 'sip:dtmf'; callId: string; digit: string }
   | { type: 'auth:token'; token: string | null }
   | { type: 'audio:chime'; sourceId: string; destId: string; freqHz?: number }
   | { type: 'audio:level'; channelId: string; inputDbfs: number; outputDbfs?: number }
