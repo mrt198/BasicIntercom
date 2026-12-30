@@ -5092,12 +5092,6 @@ async function startServer() {
     res.json(CODEBASE_BUNDLES);
   });
 
-  const DEB_ALLOWED_FILES = new Set([
-    'korsak-engine_1.1.0_amd64.deb',
-    'korsak-engine_1.1.0_arm64.deb',
-    'korsak-engine_1.1.0_armhf.deb',
-    'korsak-sbc-panel_1.1.0_all.deb',
-  ]);
   const DEB_DIR = path.resolve(process.cwd(), 'dist-packages');
 
   const readDebPackagesManifest = () => {
@@ -5107,11 +5101,6 @@ async function startServer() {
       if (parsed && Array.isArray(parsed.packages)) {
         return parsed;
       }
-    }
-    const singlePath = path.join(DEB_DIR, 'korsak-engine_1.1.0_amd64.json');
-    if (fs.existsSync(singlePath)) {
-      const m = JSON.parse(fs.readFileSync(singlePath, 'utf8'));
-      return { version: m.version, builtAt: m.builtAt, packages: [m] };
     }
     return null;
   };
@@ -5147,7 +5136,17 @@ async function startServer() {
 
   app.get('/api/download/deb/:filename', (req, res) => {
     const fname = path.basename(String(req.params.filename || ''));
-    if (!DEB_ALLOWED_FILES.has(fname)) {
+    if (!fname.endsWith('.deb')) {
+      res.status(404).send('Debian package not found');
+      return;
+    }
+    const manifest = readDebPackagesManifest();
+    const allowed = new Set<string>(
+      (manifest?.packages || [])
+        .map((p: { filename?: string }) => (typeof p?.filename === 'string' ? path.basename(p.filename) : ''))
+        .filter(Boolean)
+    );
+    if (!allowed.has(fname)) {
       res.status(404).send('Debian package not found');
       return;
     }

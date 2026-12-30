@@ -1,0 +1,396 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="redKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7f1d1d"/>
+      <stop offset="100%" stop-color="#450a0a"/>
+    </linearGradient>
+    <linearGradient id="greenKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14532d"/>
+      <stop offset="100%" stop-color="#052e16"/>
+    </linearGradient>
+    <linearGradient id="cyanKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0c4a6e"/>
+      <stop offset="100%" stop-color="#082f49"/>
+    </linearGradient>
+    <linearGradient id="meterVert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="68%" stop-color="#22c55e"/>
+      <stop offset="82%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1280" height="720" fill="#0b0e11"/>
+
+  <!-- Left Sidebar -->
+  <rect x="0" y="0" width="204" height="720" fill="#12161b"/>
+  <line x1="204" y1="0" x2="204" y2="720" stroke="#232a33" stroke-width="1"/>
+
+  <!-- Brand -->
+  <rect x="14" y="16" width="32" height="32" rx="7" fill="url(#amberGrad)"/>
+  <text x="30" y="38" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="18" font-weight="800" fill="#0b0e11">K</text>
+  <text x="56" y="30" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fa">Korsak</text>
+  <text x="56" y="44" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#64748b">INTERCOM v1.2.0</text>
+  <line x1="14" y1="60" x2="190" y2="60" stroke="#232a33" stroke-width="1"/>
+
+  
+      
+      
+      <circle cx="28" cy="89" r="3.5" fill="#3b4654"/>
+      <text x="42" y="93" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Crosspoint Matrix</text>
+    
+      
+      
+      <circle cx="28" cy="125" r="3.5" fill="#3b4654"/>
+      <text x="42" y="129" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Virtual Panel</text>
+    
+      
+      
+      <circle cx="28" cy="161" r="3.5" fill="#3b4654"/>
+      <text x="42" y="165" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Panel Config</text>
+    
+      
+      
+      <circle cx="28" cy="197" r="3.5" fill="#3b4654"/>
+      <text x="42" y="201" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Source DSP</text>
+    
+      <rect x="10" y="218" width="184" height="30" rx="6" fill="#2b2010" stroke="#f59e0b" stroke-opacity="0.5"/>
+      <rect x="10" y="224" width="3" height="18" rx="1.5" fill="#f59e0b"/>
+      <circle cx="28" cy="233" r="3.5" fill="#f59e0b"/>
+      <text x="42" y="237" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">Meterbridge</text>
+    
+      
+      
+      <circle cx="28" cy="269" r="3.5" fill="#3b4654"/>
+      <text x="42" y="273" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Channels &amp; 4-Wire</text>
+    
+      
+      
+      <circle cx="28" cy="305" r="3.5" fill="#3b4654"/>
+      <text x="42" y="309" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">IFB Config</text>
+    
+      
+      
+      <circle cx="28" cy="341" r="3.5" fill="#3b4654"/>
+      <text x="42" y="345" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">AES67, SAP &amp; Ravenna</text>
+    
+      
+      
+      <circle cx="28" cy="377" r="3.5" fill="#3b4654"/>
+      <text x="42" y="381" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">SIP Telephone</text>
+    
+      
+      
+      <circle cx="28" cy="413" r="3.5" fill="#3b4654"/>
+      <text x="42" y="417" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Network Routing</text>
+    
+      
+      
+      <circle cx="28" cy="449" r="3.5" fill="#3b4654"/>
+      <text x="42" y="453" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Hardware &amp; Code</text>
+    
+      
+      
+      <circle cx="28" cy="485" r="3.5" fill="#3b4654"/>
+      <text x="42" y="489" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Access Control</text>
+    
+      
+      
+      <circle cx="28" cy="521" r="3.5" fill="#3b4654"/>
+      <text x="42" y="525" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">General Options</text>
+    
+      
+      
+      <circle cx="28" cy="557" r="3.5" fill="#3b4654"/>
+      <text x="42" y="561" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Docs &amp; README</text>
+    
+
+  <!-- Sidebar footer -->
+  <line x1="14" y1="664" x2="190" y2="664" stroke="#232a33" stroke-width="1"/>
+  <circle cx="26" cy="688" r="4" fill="#22c55e"/>
+  <text x="38" y="692" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">48 kHz · 1 ms · admin</text>
+
+  <!-- Top header -->
+  <rect x="205" y="0" width="1075" height="60" fill="#12161b"/>
+  <line x1="205" y1="60" x2="1280" y2="60" stroke="#232a33" stroke-width="1"/>
+  <text x="232" y="28" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="16" font-weight="700" fill="#f3f6fa">Meterbridge</text>
+  <text x="232" y="46" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" fill="#8e99a8">Calibrated -60 to 0 dBFS peak-hold meters · Input gain balance &amp; Admin-only Solo (PFL)</text>
+  
+    <rect x="1032" y="16" width="112" height="28" rx="6" fill="#2b2010" stroke="#f59e0b"/>
+    <text x="1088" y="34" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f59e0b">SOLO: STAGE</text>
+    <rect x="1154" y="16" width="100" height="28" rx="6" fill="#1a212a" stroke="#2e3846"/>
+    <text x="1204" y="34" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" font-weight="600" fill="#f3f6fa">Clear Solo</text>
+  
+
+  <!-- Main Content -->
+  
+      <text x="232" y="100" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f59e0b">INCOMING AUDIO TO ENGINE (GAIN BALANCE + ADMIN SOLO)</text>
+      
+      <rect x="232" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+      <text x="291" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">DIR</text>
+      <text x="291" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">PANEL</text>
+      <text x="260" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="260" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="260" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="260" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="270" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="218" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="296" y="218" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="270" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="296" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="270" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="296" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="270" y="188" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="296" y="188" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="270" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="296" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="270" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="296" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="270" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="296" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="270" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="296" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="246" y1="364" x2="336" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="291" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">0.0 dB</text>
+      <rect x="248" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="248" y="392" width="42" height="6" rx="3" fill="#22c55e"/>
+      <circle cx="290" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="246" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="260" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="277" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="291" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="308" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="322" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="246" y="440" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="291" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#8e99a8">MUTE</text>
+      <rect x="246" y="470" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="291" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f3f6fa">SOLO</text>
+    
+      <rect x="361" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+      <text x="420" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PROD</text>
+      <text x="420" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">PANEL</text>
+      <text x="389" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="389" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="389" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="389" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="399" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="425" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="399" y="228" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="228" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="399" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="399" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="425" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="399" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="399" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="399" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="399" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="399" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="399" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="425" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="375" y1="364" x2="465" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="420" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">-2.5 dB</text>
+      <rect x="377" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="377" y="392" width="56" height="6" rx="3" fill="#22c55e"/>
+      <circle cx="433" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="375" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="389" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="406" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="420" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="437" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="451" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="375" y="440" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="420" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#8e99a8">MUTE</text>
+      <rect x="375" y="470" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="420" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f3f6fa">SOLO</text>
+    
+      <rect x="490" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#f59e0b" stroke-width="2"/>
+      <text x="549" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">STAGE</text>
+      <text x="549" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">AES67</text>
+      <text x="518" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="518" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="518" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="518" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="528" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="218" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="554" y="218" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="528" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="554" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="528" y="198" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="554" y="198" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="528" y="188" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="554" y="188" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="528" y="178" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="554" y="178" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="528" y="168" width="20" height="7.5" rx="1.5" fill="#ef4444"/><rect x="554" y="168" width="20" height="7.5" rx="1.5" fill="#ef4444"/><rect x="528" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="554" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="528" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="554" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="504" y1="364" x2="594" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="549" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">+1.5 dB</text>
+      <rect x="506" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="506" y="392" width="70" height="6" rx="3" fill="#f59e0b"/>
+      <circle cx="576" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="504" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="518" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="535" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="549" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="566" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="580" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="504" y="440" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="549" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#8e99a8">MUTE</text>
+      <rect x="504" y="470" width="90" height="24" rx="4" fill="#f59e0b" stroke="#f59e0b"/>
+      <text x="549" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#0b0e11">SOLO</text>
+    
+      <rect x="619" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+      <text x="678" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">CAM-1</text>
+      <text x="678" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">4-WIRE</text>
+      <text x="647" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="647" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="647" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="647" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="657" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="238" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="238" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="683" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="657" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="657" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="683" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="633" y1="364" x2="723" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="678" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">0.0 dB</text>
+      <rect x="635" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="635" y="392" width="42" height="6" rx="3" fill="#22c55e"/>
+      <circle cx="677" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="633" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="647" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="664" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="678" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="695" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="709" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="633" y="440" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="678" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#8e99a8">MUTE</text>
+      <rect x="633" y="470" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="678" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f3f6fa">SOLO</text>
+    
+      <rect x="748" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+      <text x="807" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">CAM-2</text>
+      <text x="807" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">4-WIRE</text>
+      <text x="776" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="776" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="776" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="776" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="786" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="268" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="268" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="812" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="786" y="248" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="248" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="238" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="238" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="228" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="228" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="786" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="812" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="762" y1="364" x2="852" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="807" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">+3.0 dB</text>
+      <rect x="764" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="764" y="392" width="56" height="6" rx="3" fill="#22c55e"/>
+      <circle cx="820" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="762" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="776" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="793" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="807" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="824" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="838" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="762" y="440" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="807" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#8e99a8">MUTE</text>
+      <rect x="762" y="470" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="807" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f3f6fa">SOLO</text>
+    
+      <rect x="877" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+      <text x="936" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PGM-1</text>
+      <text x="936" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">PGM</text>
+      <text x="905" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="905" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="905" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="905" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="915" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="218" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="941" y="218" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="915" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="941" y="208" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="915" y="198" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="941" y="198" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="915" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="941" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="915" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="941" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="915" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="941" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="915" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="941" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="915" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="941" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="891" y1="364" x2="981" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="936" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">-1.0 dB</text>
+      <rect x="893" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="893" y="392" width="70" height="6" rx="3" fill="#22c55e"/>
+      <circle cx="963" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="891" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="905" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="922" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="936" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="953" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="967" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="891" y="440" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="936" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#8e99a8">MUTE</text>
+      <rect x="891" y="470" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="936" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f3f6fa">SOLO</text>
+    
+      <rect x="1006" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+      <text x="1065" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PARTY A</text>
+      <text x="1065" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">BUS</text>
+      <text x="1034" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="1034" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="1034" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="1034" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="1044" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="338" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="328" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="318" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="308" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="298" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="288" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="278" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="268" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="258" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="248" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="238" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1070" y="228" width="20" height="7.5" rx="1.5" fill="#22c55e"/><rect x="1044" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1070" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1044" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1070" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1044" y="198" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="1070" y="198" width="20" height="7.5" rx="1.5" fill="#f59e0b"/><rect x="1044" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1070" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1044" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1070" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1044" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1070" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1044" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1070" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1044" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1070" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="1020" y1="364" x2="1110" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="1065" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">0.0 dB</text>
+      <rect x="1022" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="1022" y="392" width="42" height="6" rx="3" fill="#22c55e"/>
+      <circle cx="1064" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="1020" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1034" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="1051" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1065" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="1082" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1096" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="1020" y="440" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1065" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#8e99a8">MUTE</text>
+      <rect x="1020" y="470" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1065" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f3f6fa">SOLO</text>
+    
+      <rect x="1135" y="114" width="118" height="388" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+      <text x="1194" y="133" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">SIP-1</text>
+      <text x="1194" y="144" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">SIP</text>
+      <text x="1163" y="156" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">0</text>
+      <text x="1163" y="206" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-12</text>
+      <text x="1163" y="266" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-30</text>
+      <text x="1163" y="343" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="8.5" fill="#64748b">-60</text>
+      <rect x="1173" y="338" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="338" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="328" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="328" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="318" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="318" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="308" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="308" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="298" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="298" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="288" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="288" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="278" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="278" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="268" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="268" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="258" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="258" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="248" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="248" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="238" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="238" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="228" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="228" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="218" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="208" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="198" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="188" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="178" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="168" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="158" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1173" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/><rect x="1199" y="148" width="20" height="7.5" rx="1.5" fill="#1c242e"/>
+      <!-- Gain slider -->
+      <line x1="1149" y1="364" x2="1239" y2="364" stroke="#2e3846" stroke-width="1"/>
+      <text x="1194" y="381" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#f3f6fa">0.0 dB</text>
+      <rect x="1151" y="392" width="86" height="6" rx="3" fill="#1e2733"/>
+      <rect x="1151" y="392" width="56" height="6" rx="3" fill="#22c55e"/>
+      <circle cx="1207" cy="395" r="6" fill="#e2e8f0"/>
+      <!-- -1 / 0 / +1 -->
+      <rect x="1149" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1163" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">−1</text>
+      <rect x="1180" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1194" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">0</text>
+      <rect x="1211" y="410" width="28" height="22" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1225" y="425" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#f3f6fa">+1</text>
+      <!-- Mute + Admin Solo -->
+      <rect x="1149" y="440" width="90" height="24" rx="4" fill="#3a1418" stroke="#ef4444"/>
+      <text x="1194" y="456" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">MUTED</text>
+      <rect x="1149" y="470" width="90" height="24" rx="4" fill="#1a212a" stroke="#2e3846"/>
+      <text x="1194" y="486" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f3f6fa">SOLO</text>
+    
+      <text x="232" y="534" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#22c55e">OUTGOING AUDIO FROM ENGINE (POST-MATRIX SUMS)</text>
+      
+      <rect x="232" y="548" width="332" height="54" rx="8" fill="#12161b" stroke="#232a33"/>
+      <text x="246" y="570" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">DIR Return</text>
+      
+      <text x="550" y="570" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">-9.4 dBFS</text>
+      <rect x="246" y="580" width="304" height="12" rx="3" fill="#1c242e"/>
+      <rect x="246" y="580" width="219" height="12" rx="3" fill="#22c55e"/>
+    
+      <rect x="577" y="548" width="332" height="54" rx="8" fill="#12161b" stroke="#232a33"/>
+      <text x="591" y="570" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">PROD Return</text>
+      
+      <text x="895" y="570" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">-14.2 dBFS</text>
+      <rect x="591" y="580" width="304" height="12" rx="3" fill="#1c242e"/>
+      <rect x="591" y="580" width="185" height="12" rx="3" fill="#22c55e"/>
+    
+      <rect x="922" y="548" width="332" height="54" rx="8" fill="#12161b" stroke="#f59e0b"/>
+      <text x="936" y="570" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">IFB-1 Ear</text>
+      <rect x="1018" y="558" width="34" height="16" rx="3" fill="#2b2010" stroke="#f59e0b"/><text x="1035" y="570" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9" font-weight="700" fill="#f59e0b">DIM</text>
+      <text x="1240" y="570" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">-26.8 dBFS</text>
+      <rect x="936" y="580" width="304" height="12" rx="3" fill="#1c242e"/>
+      <rect x="936" y="580" width="109" height="12" rx="3" fill="#f59e0b"/>
+    
+      <rect x="232" y="614" width="332" height="54" rx="8" fill="#12161b" stroke="#232a33"/>
+      <text x="246" y="636" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">4-WIRE 1 TX</text>
+      
+      <text x="550" y="636" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">-11.5 dBFS</text>
+      <rect x="246" y="646" width="304" height="12" rx="3" fill="#1c242e"/>
+      <rect x="246" y="646" width="201" height="12" rx="3" fill="#22c55e"/>
+    
+      <rect x="577" y="614" width="332" height="54" rx="8" fill="#12161b" stroke="#232a33"/>
+      <text x="591" y="636" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">PARTY A Mix</text>
+      
+      <text x="895" y="636" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">-6.8 dBFS</text>
+      <rect x="591" y="646" width="304" height="12" rx="3" fill="#1c242e"/>
+      <rect x="591" y="646" width="240" height="12" rx="3" fill="#22c55e"/>
+    
+      <rect x="922" y="614" width="332" height="54" rx="8" fill="#12161b" stroke="#232a33"/>
+      <text x="936" y="636" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">PGM-1 Bus</text>
+      
+      <text x="1240" y="636" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">-17.1 dBFS</text>
+      <rect x="936" y="646" width="304" height="12" rx="3" fill="#1c242e"/>
+      <rect x="936" y="646" width="164" height="12" rx="3" fill="#22c55e"/>
+    
+    
+</svg>

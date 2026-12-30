@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="redKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7f1d1d"/>
+      <stop offset="100%" stop-color="#450a0a"/>
+    </linearGradient>
+    <linearGradient id="greenKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14532d"/>
+      <stop offset="100%" stop-color="#052e16"/>
+    </linearGradient>
+    <linearGradient id="cyanKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0c4a6e"/>
+      <stop offset="100%" stop-color="#082f49"/>
+    </linearGradient>
+    <linearGradient id="meterVert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="68%" stop-color="#22c55e"/>
+      <stop offset="82%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1280" height="720" fill="#0b0e11"/>
+
+  <!-- Left Sidebar -->
+  <rect x="0" y="0" width="204" height="720" fill="#12161b"/>
+  <line x1="204" y1="0" x2="204" y2="720" stroke="#232a33" stroke-width="1"/>
+
+  <!-- Brand -->
+  <rect x="14" y="16" width="32" height="32" rx="7" fill="url(#amberGrad)"/>
+  <text x="30" y="38" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="18" font-weight="800" fill="#0b0e11">K</text>
+  <text x="56" y="30" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fa">Korsak</text>
+  <text x="56" y="44" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#64748b">INTERCOM v1.2.0</text>
+  <line x1="14" y1="60" x2="190" y2="60" stroke="#232a33" stroke-width="1"/>
+
+  
+      
+      
+      <circle cx="28" cy="89" r="3.5" fill="#3b4654"/>
+      <text x="42" y="93" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Crosspoint Matrix</text>
+    
+      
+      
+      <circle cx="28" cy="125" r="3.5" fill="#3b4654"/>
+      <text x="42" y="129" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Virtual Panel</text>
+    
+      
+      
+      <circle cx="28" cy="161" r="3.5" fill="#3b4654"/>
+      <text x="42" y="165" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Panel Config</text>
+    
+      
+      
+      <circle cx="28" cy="197" r="3.5" fill="#3b4654"/>
+      <text x="42" y="201" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Source DSP</text>
+    
+      
+      
+      <circle cx="28" cy="233" r="3.5" fill="#3b4654"/>
+      <text x="42" y="237" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Meterbridge</text>
+    
+      
+      
+      <circle cx="28" cy="269" r="3.5" fill="#3b4654"/>
+      <text x="42" y="273" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Channels &amp; 4-Wire</text>
+    
+      
+      
+      <circle cx="28" cy="305" r="3.5" fill="#3b4654"/>
+      <text x="42" y="309" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">IFB Config</text>
+    
+      
+      
+      <circle cx="28" cy="341" r="3.5" fill="#3b4654"/>
+      <text x="42" y="345" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">AES67, SAP &amp; Ravenna</text>
+    
+      <rect x="10" y="362" width="184" height="30" rx="6" fill="#2b2010" stroke="#f59e0b" stroke-opacity="0.5"/>
+      <rect x="10" y="368" width="3" height="18" rx="1.5" fill="#f59e0b"/>
+      <circle cx="28" cy="377" r="3.5" fill="#f59e0b"/>
+      <text x="42" y="381" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">SIP Telephone</text>
+    
+      
+      
+      <circle cx="28" cy="413" r="3.5" fill="#3b4654"/>
+      <text x="42" y="417" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Network Routing</text>
+    
+      
+      
+      <circle cx="28" cy="449" r="3.5" fill="#3b4654"/>
+      <text x="42" y="453" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Hardware &amp; Code</text>
+    
+      
+      
+      <circle cx="28" cy="485" r="3.5" fill="#3b4654"/>
+      <text x="42" y="489" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Access Control</text>
+    
+      
+      
+      <circle cx="28" cy="521" r="3.5" fill="#3b4654"/>
+      <text x="42" y="525" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">General Options</text>
+    
+      
+      
+      <circle cx="28" cy="557" r="3.5" fill="#3b4654"/>
+      <text x="42" y="561" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Docs &amp; README</text>
+    
+
+  <!-- Sidebar footer -->
+  <line x1="14" y1="664" x2="190" y2="664" stroke="#232a33" stroke-width="1"/>
+  <circle cx="26" cy="688" r="4" fill="#22c55e"/>
+  <text x="38" y="692" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">48 kHz · 1 ms · admin</text>
+
+  <!-- Top header -->
+  <rect x="205" y="0" width="1075" height="60" fill="#12161b"/>
+  <line x1="205" y1="60" x2="1280" y2="60" stroke="#232a33" stroke-width="1"/>
+  <text x="232" y="28" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="16" font-weight="700" fill="#f3f6fa">SIP Telephone</text>
+  <text x="232" y="46" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" fill="#8e99a8">Dial out, answer incoming calls, bridge callers to any intercom bus &amp; manage speed dials</text>
+  
+    <rect x="1044" y="16" width="210" height="28" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-opacity="0.7"/>
+    <circle cx="1062" cy="30" r="4" fill="#22c55e"/>
+    <text x="1156" y="34" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" font-weight="700" fill="#86efac">SIP Trunk Registered</text>
+  
+
+  <!-- Main Content -->
+  
+    <!-- Dialpad column -->
+    <rect x="232" y="84" width="314" height="590" rx="10" fill="#12161b" stroke="#232a33"/>
+    <text x="256" y="114" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#f3f6fa">DTMF Dialpad</text>
+    <rect x="256" y="130" width="266" height="54" rx="8" fill="#0b0e11" stroke="#2e3846"/>
+    <text x="389" y="165" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="21" font-weight="700" fill="#f3f6fa">+44 20 7946 0192</text>
+    
+      <rect x="256" y="204" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="297" y="243" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">1</text>
+    
+      <rect x="348" y="204" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="389" y="243" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">2</text>
+    
+      <rect x="440" y="204" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="481" y="243" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">3</text>
+    
+      <rect x="256" y="276" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="297" y="315" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">4</text>
+    
+      <rect x="348" y="276" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="389" y="315" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">5</text>
+    
+      <rect x="440" y="276" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="481" y="315" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">6</text>
+    
+      <rect x="256" y="348" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="297" y="387" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">7</text>
+    
+      <rect x="348" y="348" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="389" y="387" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">8</text>
+    
+      <rect x="440" y="348" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="481" y="387" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">9</text>
+    
+      <rect x="256" y="420" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="297" y="459" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">*</text>
+    
+      <rect x="348" y="420" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="389" y="459" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">0</text>
+    
+      <rect x="440" y="420" width="82" height="60" rx="8" fill="#1a212a" stroke="#2e3846"/>
+      <text x="481" y="459" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="24" font-weight="700" fill="#f3f6fa">#</text>
+    
+    <rect x="256" y="502" width="128" height="44" rx="8" fill="#22c55e"/>
+    <text x="320" y="529" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#0b0e11">Dial Call</text>
+    <rect x="394" y="502" width="128" height="44" rx="8" fill="#ef4444"/>
+    <text x="458" y="529" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#f3f6fa">Hang Up</text>
+    <text x="389" y="582" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#64748b">Also accessible via SIP DIAL key on</text>
+    <text x="389" y="598" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#64748b">Virtual Panel &amp; Stream Deck key grid</text>
+
+    <!-- Active Call Bridge column -->
+    <rect x="564" y="84" width="352" height="590" rx="10" fill="#12161b" stroke="#232a33"/>
+    <text x="588" y="114" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#f3f6fa">Active Call Bridge</text>
+    <rect x="802" y="96" width="90" height="24" rx="5" fill="#2b2010" stroke="#f59e0b"/>
+    <text x="847" y="112" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" font-weight="700" fill="#f59e0b">CONNECTED</text>
+
+    <rect x="588" y="138" width="304" height="148" rx="10" fill="#0b0e11" stroke="#22c55e" stroke-opacity="0.6"/>
+    <text x="740" y="176" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" font-weight="600" fill="#86efac">OB Truck 1 — Field Hybrid</text>
+    <text x="740" y="206" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="21" font-weight="700" fill="#f3f6fa">+44 20 7946 0192</text>
+    <text x="740" y="246" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="30" font-weight="700" fill="#f59e0b">00:04:18</text>
+
+    <rect x="588" y="304" width="94" height="38" rx="6" fill="#1a212a" stroke="#2e3846"/>
+    <text x="635" y="328" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" font-weight="600" fill="#f3f6fa">Mute</text>
+    <rect x="693" y="304" width="94" height="38" rx="6" fill="#1a212a" stroke="#2e3846"/>
+    <text x="740" y="328" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" font-weight="600" fill="#f3f6fa">Hold</text>
+    <rect x="798" y="304" width="94" height="38" rx="6" fill="#1a212a" stroke="#2e3846"/>
+    <text x="845" y="328" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" font-weight="600" fill="#f3f6fa">Transfer</text>
+
+    <text x="588" y="382" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#64748b">BRIDGE TO INTERCOM CHANNEL / PARTYLINE</text>
+    <rect x="588" y="392" width="304" height="38" rx="6" fill="#0b0e11" stroke="#f59e0b"/>
+    <text x="604" y="416" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#f3f6fa">PARTY A — Production Partyline</text>
+
+    <rect x="588" y="454" width="304" height="92" rx="8" fill="#0b0e11" stroke="#232a33"/>
+    <text x="604" y="478" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10" fill="#64748b">SIP ACCOUNT / TRUNK</text>
+    <text x="604" y="502" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" fill="#f3f6fa">sip.studio.local:5060 (UDP/TLS)</text>
+    <text x="604" y="524" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">Codec: Opus / G.711 µ-law · Ext 401</text>
+
+    <!-- Right column: Speed Dials + History -->
+    <rect x="934" y="84" width="320" height="252" rx="10" fill="#12161b" stroke="#232a33"/>
+    <text x="956" y="114" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#f3f6fa">Speed Dials</text>
+    
+        <rect x="956" y="132" width="276" height="40" rx="6" fill="#1a212a" stroke="#2e3846"/>
+        <text x="970" y="152" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">Studio Desk</text>
+        <text x="970" y="165" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#8e99a8">Ext 201</text>
+        <rect x="1174" y="140" width="48" height="24" rx="4" fill="#0f2b1b" stroke="#22c55e"/>
+        <text x="1198" y="156" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10" font-weight="700" fill="#86efac">Call</text>
+      
+        <rect x="956" y="180" width="276" height="40" rx="6" fill="#1a212a" stroke="#2e3846"/>
+        <text x="970" y="200" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">OB Truck 1</text>
+        <text x="970" y="213" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#8e99a8">+44 20 7946 0192</text>
+        <rect x="1174" y="188" width="48" height="24" rx="4" fill="#0f2b1b" stroke="#22c55e"/>
+        <text x="1198" y="204" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10" font-weight="700" fill="#86efac">Call</text>
+      
+        <rect x="956" y="228" width="276" height="40" rx="6" fill="#1a212a" stroke="#2e3846"/>
+        <text x="970" y="248" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">Producer Mobile</text>
+        <text x="970" y="261" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#8e99a8">+44 7700 900123</text>
+        <rect x="1174" y="236" width="48" height="24" rx="4" fill="#0f2b1b" stroke="#22c55e"/>
+        <text x="1198" y="252" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10" font-weight="700" fill="#86efac">Call</text>
+      
+        <rect x="956" y="276" width="276" height="40" rx="6" fill="#1a212a" stroke="#2e3846"/>
+        <text x="970" y="296" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">Master Control</text>
+        <text x="970" y="309" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#8e99a8">Ext 100</text>
+        <rect x="1174" y="284" width="48" height="24" rx="4" fill="#0f2b1b" stroke="#22c55e"/>
+        <text x="1198" y="300" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10" font-weight="700" fill="#86efac">Call</text>
+      
+
+    <rect x="934" y="354" width="320" height="320" rx="10" fill="#12161b" stroke="#232a33"/>
+    <text x="956" y="384" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#f3f6fa">Recent Call History</text>
+    
+        <line x1="956" y1="408" x2="1232" y2="408" stroke="#232a33" stroke-width="1"/>
+        <text x="956" y="430" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#f3f6fa">OB Truck 1</text>
+        <text x="956" y="446" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#22c55e">Answered</text>
+        <text x="1232" y="434" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">04:18</text>
+      
+        <line x1="956" y1="458" x2="1232" y2="458" stroke="#232a33" stroke-width="1"/>
+        <text x="956" y="480" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#f3f6fa">Studio Desk</text>
+        <text x="956" y="496" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#8e99a8">Completed</text>
+        <text x="1232" y="484" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">02:05</text>
+      
+        <line x1="956" y1="508" x2="1232" y2="508" stroke="#232a33" stroke-width="1"/>
+        <text x="956" y="530" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#f3f6fa">Producer Mobile</text>
+        <text x="956" y="546" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#ef4444">Missed</text>
+        <text x="1232" y="534" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">11:42</text>
+      
+        <line x1="956" y1="558" x2="1232" y2="558" stroke="#232a33" stroke-width="1"/>
+        <text x="956" y="580" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#f3f6fa">Master Control</text>
+        <text x="956" y="596" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#8e99a8">Completed</text>
+        <text x="1232" y="584" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">00:54</text>
+      
+        <line x1="956" y1="608" x2="1232" y2="608" stroke="#232a33" stroke-width="1"/>
+        <text x="956" y="630" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#f3f6fa">Ext 304 (Booth)</text>
+        <text x="956" y="646" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#8e99a8">Completed</text>
+        <text x="1232" y="634" text-anchor="end" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">03:11</text>
+      
+  
+</svg>

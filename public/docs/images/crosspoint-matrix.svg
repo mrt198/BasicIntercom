@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="redKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7f1d1d"/>
+      <stop offset="100%" stop-color="#450a0a"/>
+    </linearGradient>
+    <linearGradient id="greenKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14532d"/>
+      <stop offset="100%" stop-color="#052e16"/>
+    </linearGradient>
+    <linearGradient id="cyanKey" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0c4a6e"/>
+      <stop offset="100%" stop-color="#082f49"/>
+    </linearGradient>
+    <linearGradient id="meterVert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="68%" stop-color="#22c55e"/>
+      <stop offset="82%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1280" height="720" fill="#0b0e11"/>
+
+  <!-- Left Sidebar -->
+  <rect x="0" y="0" width="204" height="720" fill="#12161b"/>
+  <line x1="204" y1="0" x2="204" y2="720" stroke="#232a33" stroke-width="1"/>
+
+  <!-- Brand -->
+  <rect x="14" y="16" width="32" height="32" rx="7" fill="url(#amberGrad)"/>
+  <text x="30" y="38" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="18" font-weight="800" fill="#0b0e11">K</text>
+  <text x="56" y="30" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fa">Korsak</text>
+  <text x="56" y="44" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#64748b">INTERCOM v1.2.0</text>
+  <line x1="14" y1="60" x2="190" y2="60" stroke="#232a33" stroke-width="1"/>
+
+  
+      <rect x="10" y="74" width="184" height="30" rx="6" fill="#2b2010" stroke="#f59e0b" stroke-opacity="0.5"/>
+      <rect x="10" y="80" width="3" height="18" rx="1.5" fill="#f59e0b"/>
+      <circle cx="28" cy="89" r="3.5" fill="#f59e0b"/>
+      <text x="42" y="93" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#f3f6fa">Crosspoint Matrix</text>
+    
+      
+      
+      <circle cx="28" cy="125" r="3.5" fill="#3b4654"/>
+      <text x="42" y="129" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Virtual Panel</text>
+    
+      
+      
+      <circle cx="28" cy="161" r="3.5" fill="#3b4654"/>
+      <text x="42" y="165" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Panel Config</text>
+    
+      
+      
+      <circle cx="28" cy="197" r="3.5" fill="#3b4654"/>
+      <text x="42" y="201" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Source DSP</text>
+    
+      
+      
+      <circle cx="28" cy="233" r="3.5" fill="#3b4654"/>
+      <text x="42" y="237" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Meterbridge</text>
+    
+      
+      
+      <circle cx="28" cy="269" r="3.5" fill="#3b4654"/>
+      <text x="42" y="273" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Channels &amp; 4-Wire</text>
+    
+      
+      
+      <circle cx="28" cy="305" r="3.5" fill="#3b4654"/>
+      <text x="42" y="309" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">IFB Config</text>
+    
+      
+      
+      <circle cx="28" cy="341" r="3.5" fill="#3b4654"/>
+      <text x="42" y="345" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">AES67, SAP &amp; Ravenna</text>
+    
+      
+      
+      <circle cx="28" cy="377" r="3.5" fill="#3b4654"/>
+      <text x="42" y="381" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">SIP Telephone</text>
+    
+      
+      
+      <circle cx="28" cy="413" r="3.5" fill="#3b4654"/>
+      <text x="42" y="417" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Network Routing</text>
+    
+      
+      
+      <circle cx="28" cy="449" r="3.5" fill="#3b4654"/>
+      <text x="42" y="453" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Hardware &amp; Code</text>
+    
+      
+      
+      <circle cx="28" cy="485" r="3.5" fill="#3b4654"/>
+      <text x="42" y="489" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Access Control</text>
+    
+      
+      
+      <circle cx="28" cy="521" r="3.5" fill="#3b4654"/>
+      <text x="42" y="525" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">General Options</text>
+    
+      
+      
+      <circle cx="28" cy="557" r="3.5" fill="#3b4654"/>
+      <text x="42" y="561" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#8e99a8">Docs &amp; README</text>
+    
+
+  <!-- Sidebar footer -->
+  <line x1="14" y1="664" x2="190" y2="664" stroke="#232a33" stroke-width="1"/>
+  <circle cx="26" cy="688" r="4" fill="#22c55e"/>
+  <text x="38" y="692" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#8e99a8">48 kHz · 1 ms · admin</text>
+
+  <!-- Top header -->
+  <rect x="205" y="0" width="1075" height="60" fill="#12161b"/>
+  <line x1="205" y1="60" x2="1280" y2="60" stroke="#232a33" stroke-width="1"/>
+  <text x="232" y="28" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="16" font-weight="700" fill="#f3f6fa">Crosspoint Matrix</text>
+  <text x="232" y="46" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" fill="#8e99a8">Lock-free variable-level intercom matrix (-∞ to +12 dB) · Click any crosspoint to toggle or adjust gain</text>
+  
+    <rect x="944" y="16" width="114" height="28" rx="6" fill="#1a212a" stroke="#2e3846"/>
+    <text x="1001" y="34" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" font-weight="600" fill="#f3f6fa">Level Mode</text>
+    <rect x="1068" y="16" width="84" height="28" rx="6" fill="#3a1418" stroke="#ef4444" stroke-opacity="0.6"/>
+    <circle cx="1084" cy="30" r="3.5" fill="#ef4444"/>
+    <text x="1116" y="34" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="700" fill="#fca5a5">8 TALK</text>
+    <rect x="1162" y="16" width="92" height="28" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-opacity="0.6"/>
+    <circle cx="1178" cy="30" r="3.5" fill="#22c55e"/>
+    <text x="1215" y="34" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" font-weight="700" fill="#86efac">PTPv2 OK</text>
+  
+
+  <!-- Main Content -->
+  
+    <rect x="232" y="84" width="1022" height="588" rx="10" fill="#12161b" stroke="#232a33"/>
+    <text x="256" y="114" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="10.5" fill="#64748b">SOURCE (ROW)  →  DESTINATION (COLUMN)</text>
+  
+      <text x="392" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">DIR</text>
+    
+      <text x="504" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PROD</text>
+    
+      <text x="616" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">STAGE</text>
+    
+      <text x="728" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">CAM-1</text>
+    
+      <text x="840" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">CAM-2</text>
+    
+      <text x="952" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PGM-1</text>
+    
+      <text x="1064" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PARTY A</text>
+    
+      <text x="1176" y="124" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">IFB-1</text>
+    
+      <rect x="248" y="138" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="168" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">DIR</text>
+    <rect x="338" y="136" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="350" y1="180" x2="434" y2="148" stroke="#232a33" stroke-width="1"/><rect x="450" y="136" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="504" y="160" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="504" y="178" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">0.0 dB</text><rect x="562" y="136" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="616" y="160" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="616" y="178" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-3.0 dB</text><rect x="674" y="136" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="728" cy="164" r="3" fill="#2d3744"/><rect x="786" y="136" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="840" cy="164" r="3" fill="#2d3744"/><rect x="898" y="136" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="952" cy="164" r="3" fill="#2d3744"/><rect x="1010" y="136" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="1064" y="160" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="1064" y="178" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-3.0 dB</text><rect x="1122" y="136" width="108" height="56" rx="6" fill="#2b2010" stroke="#f59e0b" stroke-width="1.5"/><text x="1176" y="160" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#f59e0b">IFB DIM</text><text x="1176" y="178" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-18.0 dB</text>
+      <rect x="248" y="198" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="228" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PROD</text>
+    <rect x="338" y="196" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="392" y="220" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="392" y="238" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-3.0 dB</text><rect x="450" y="196" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="462" y1="240" x2="546" y2="208" stroke="#232a33" stroke-width="1"/><rect x="562" y="196" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="616" cy="224" r="3" fill="#2d3744"/><rect x="674" y="196" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="728" cy="224" r="3" fill="#2d3744"/><rect x="786" y="196" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="840" cy="224" r="3" fill="#2d3744"/><rect x="898" y="196" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="952" cy="224" r="3" fill="#2d3744"/><rect x="1010" y="196" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="1064" y="220" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="1064" y="238" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-3.0 dB</text><rect x="1122" y="196" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1176" cy="224" r="3" fill="#2d3744"/>
+      <rect x="248" y="258" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="288" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">STAGE</text>
+    <rect x="338" y="256" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="392" y="280" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="392" y="298" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-2.0 dB</text><rect x="450" y="256" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="504" cy="284" r="3" fill="#2d3744"/><rect x="562" y="256" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="574" y1="300" x2="658" y2="268" stroke="#232a33" stroke-width="1"/><rect x="674" y="256" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="728" cy="284" r="3" fill="#2d3744"/><rect x="786" y="256" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="840" cy="284" r="3" fill="#2d3744"/><rect x="898" y="256" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="952" cy="284" r="3" fill="#2d3744"/><rect x="1010" y="256" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1064" cy="284" r="3" fill="#2d3744"/><rect x="1122" y="256" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1176" cy="284" r="3" fill="#2d3744"/>
+      <rect x="248" y="318" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="348" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">CAM-1</text>
+    <rect x="338" y="316" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="392" cy="344" r="3" fill="#2d3744"/><rect x="450" y="316" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="504" cy="344" r="3" fill="#2d3744"/><rect x="562" y="316" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="616" cy="344" r="3" fill="#2d3744"/><rect x="674" y="316" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="686" y1="360" x2="770" y2="328" stroke="#232a33" stroke-width="1"/><rect x="786" y="316" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="840" cy="344" r="3" fill="#2d3744"/><rect x="898" y="316" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="952" cy="344" r="3" fill="#2d3744"/><rect x="1010" y="316" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="1064" y="340" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="1064" y="358" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-2.0 dB</text><rect x="1122" y="316" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1176" cy="344" r="3" fill="#2d3744"/>
+      <rect x="248" y="378" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="408" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">CAM-2</text>
+    <rect x="338" y="376" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="392" cy="404" r="3" fill="#2d3744"/><rect x="450" y="376" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="504" cy="404" r="3" fill="#2d3744"/><rect x="562" y="376" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="616" cy="404" r="3" fill="#2d3744"/><rect x="674" y="376" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="728" cy="404" r="3" fill="#2d3744"/><rect x="786" y="376" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="798" y1="420" x2="882" y2="388" stroke="#232a33" stroke-width="1"/><rect x="898" y="376" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="952" cy="404" r="3" fill="#2d3744"/><rect x="1010" y="376" width="108" height="56" rx="6" fill="#3a1418" stroke="#ef4444" stroke-width="1.5"/><text x="1064" y="400" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#fca5a5">TALK</text><text x="1064" y="418" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-2.0 dB</text><rect x="1122" y="376" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1176" cy="404" r="3" fill="#2d3744"/>
+      <rect x="248" y="438" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="468" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PGM-1</text>
+    <rect x="338" y="436" width="108" height="56" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-width="1.2"/><text x="392" y="460" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#86efac">LISTEN</text><text x="392" y="478" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">0.0 dB</text><rect x="450" y="436" width="108" height="56" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-width="1.2"/><text x="504" y="460" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#86efac">LISTEN</text><text x="504" y="478" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">0.0 dB</text><rect x="562" y="436" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="616" cy="464" r="3" fill="#2d3744"/><rect x="674" y="436" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="728" cy="464" r="3" fill="#2d3744"/><rect x="786" y="436" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="840" cy="464" r="3" fill="#2d3744"/><rect x="898" y="436" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="910" y1="480" x2="994" y2="448" stroke="#232a33" stroke-width="1"/><rect x="1010" y="436" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1064" cy="464" r="3" fill="#2d3744"/><rect x="1122" y="436" width="108" height="56" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-width="1.2"/><text x="1176" y="460" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#86efac">LISTEN</text><text x="1176" y="478" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">-18 dB</text>
+      <rect x="248" y="498" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="528" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">PARTY A</text>
+    <rect x="338" y="496" width="108" height="56" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-width="1.2"/><text x="392" y="520" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#86efac">LISTEN</text><text x="392" y="538" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">0.0 dB</text><rect x="450" y="496" width="108" height="56" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-width="1.2"/><text x="504" y="520" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#86efac">LISTEN</text><text x="504" y="538" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">0.0 dB</text><rect x="562" y="496" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="616" cy="524" r="3" fill="#2d3744"/><rect x="674" y="496" width="108" height="56" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-width="1.2"/><text x="728" y="520" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#86efac">LISTEN</text><text x="728" y="538" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">0.0 dB</text><rect x="786" y="496" width="108" height="56" rx="6" fill="#0f2b1b" stroke="#22c55e" stroke-width="1.2"/><text x="840" y="520" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="10.5" font-weight="700" fill="#86efac">LISTEN</text><text x="840" y="538" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#f3f6fa">0.0 dB</text><rect x="898" y="496" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="952" cy="524" r="3" fill="#2d3744"/><rect x="1010" y="496" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="1022" y1="540" x2="1106" y2="508" stroke="#232a33" stroke-width="1"/><rect x="1122" y="496" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1176" cy="524" r="3" fill="#2d3744"/>
+      <rect x="248" y="558" width="80" height="52" rx="6" fill="#1a212a" stroke="#232a33"/>
+      <text x="288" y="588" text-anchor="middle" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" font-weight="700" fill="#f3f6fa">IFB-1</text>
+    <rect x="338" y="556" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="392" cy="584" r="3" fill="#2d3744"/><rect x="450" y="556" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="504" cy="584" r="3" fill="#2d3744"/><rect x="562" y="556" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="616" cy="584" r="3" fill="#2d3744"/><rect x="674" y="556" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="728" cy="584" r="3" fill="#2d3744"/><rect x="786" y="556" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="840" cy="584" r="3" fill="#2d3744"/><rect x="898" y="556" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="952" cy="584" r="3" fill="#2d3744"/><rect x="1010" y="556" width="108" height="56" rx="6" fill="#0f1318" stroke="#232a33"/><circle cx="1064" cy="584" r="3" fill="#2d3744"/><rect x="1122" y="556" width="108" height="56" rx="6" fill="#0d1116" stroke="#1b222c"/><line x1="1134" y1="600" x2="1218" y2="568" stroke="#232a33" stroke-width="1"/>
+    <g transform="translate(256, 642)">
+      <rect x="0" y="-10" width="12" height="12" rx="3" fill="#3a1418" stroke="#ef4444"/>
+      <text x="19" y="0" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" fill="#8e99a8">Open Talk Crosspoint</text>
+      <rect x="170" y="-10" width="12" height="12" rx="3" fill="#0f2b1b" stroke="#22c55e"/>
+      <text x="189" y="0" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" fill="#8e99a8">Active Listen / Program Feed</text>
+      <rect x="380" y="-10" width="12" height="12" rx="3" fill="#2b2010" stroke="#f59e0b"/>
+      <text x="399" y="0" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11" fill="#8e99a8">IFB Priority Ducking (DIM)</text>
+    </g>
+  
+</svg>

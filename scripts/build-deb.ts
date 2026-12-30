@@ -5,7 +5,7 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { CODEBASE_BUNDLES } from '../src/data/codebases';
 
-const PKG_VERSION = '1.1.0';
+const PKG_VERSION = '1.2.0';
 const OUT_DIR = path.resolve(process.cwd(), 'dist-packages');
 
 interface DebManifest {
@@ -89,6 +89,28 @@ function writeFileWithMode(filePath: string, content: string, mode = 0o644) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, { encoding: 'utf8', mode });
   fs.chmodSync(filePath, mode);
+}
+
+function stageDocs(destDocsDir: string) {
+  const cwd = process.cwd();
+  fs.mkdirSync(path.join(destDocsDir, 'images'), { recursive: true });
+  for (const docName of ['README.md', 'USER_MANUAL.md']) {
+    const src = path.join(cwd, docName);
+    if (fs.existsSync(src)) {
+      fs.copyFileSync(src, path.join(destDocsDir, docName));
+      fs.chmodSync(path.join(destDocsDir, docName), 0o644);
+    }
+  }
+  const imgSrcDir = path.join(cwd, 'public/docs/images');
+  if (fs.existsSync(imgSrcDir)) {
+    for (const file of fs.readdirSync(imgSrcDir)) {
+      if (!file.endsWith('.svg') && !file.endsWith('.png') && !file.endsWith('.jpg')) continue;
+      const src = path.join(imgSrcDir, file);
+      const dst = path.join(destDocsDir, 'images', file);
+      fs.copyFileSync(src, dst);
+      fs.chmodSync(dst, 0o644);
+    }
+  }
 }
 
 function detectMinGlibc(readelfBin: string, binPath: string): string {
@@ -274,9 +296,16 @@ Configuration:
 
 Recommended Runtime Packages:
   sudo apt install -y avahi-daemon pipewire wireplumber alsa-utils linuxptp
+
+Documentation & Screenshots:
+  /usr/local/share/korsak/docs/README.md
+  /usr/local/share/korsak/docs/USER_MANUAL.md
+  /usr/local/share/korsak/docs/images/*.svg
 `,
       0o644
     );
+
+    stageDocs(path.join(pkgRoot, 'usr/local/share/korsak/docs'));
 
     const depends = `libc6 (>= ${minGlibc}), libstdc++6 (>= 12), libgcc-s1, libopus0 (>= 1.3)`;
     const binSizeKb = Math.max(1, Math.ceil(fs.statSync(binPath).size / 1024) + 32);
@@ -498,9 +527,16 @@ Post-install steps:
        sudo systemctl daemon-reload
        sudo systemctl enable --now korsak-streamdeck
        journalctl -u korsak-streamdeck -f
+
+Documentation & Screenshots:
+  /usr/local/share/korsak-sbc-panel/docs/README.md
+  /usr/local/share/korsak-sbc-panel/docs/USER_MANUAL.md
+  /usr/local/share/korsak-sbc-panel/docs/images/*.svg
 `,
       0o644
     );
+
+    stageDocs(path.join(pkgRoot, 'usr/local/share/korsak-sbc-panel/docs'));
 
     const depends = [
       'python3',
@@ -672,10 +708,11 @@ function main() {
     const daemonConf = bundle.files.find((f) => f.filename === 'daemon.conf')?.content || '{}\n';
 
     fs.mkdirSync(OUT_DIR, { recursive: true });
-    // Remove old 1.0.0 artifacts so dist-packages stays clean
-    for (const oldFile of ['korsak-engine_1.0.0_amd64.deb', 'korsak-engine_1.0.0_amd64.json']) {
-      const p = path.join(OUT_DIR, oldFile);
-      if (fs.existsSync(p)) fs.unlinkSync(p);
+    // Remove old pre-1.2.0 artifacts so dist-packages stays clean
+    for (const existing of fs.readdirSync(OUT_DIR)) {
+      if ((existing.endsWith('.deb') || existing.endsWith('.json')) && !existing.includes(`_${PKG_VERSION}_`) && existing !== 'packages.json') {
+        fs.unlinkSync(path.join(OUT_DIR, existing));
+      }
     }
 
     const manifests: DebManifest[] = [];

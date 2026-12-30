@@ -44,29 +44,31 @@ NODE_ENV=production node server.ts
 
 ### 2.2 Prebuilt Debian Packages (Native `libopus` — AMD64, Raspberry Pi OS & Armbian)
 
-All `1.1.0` `.deb` packages declare **`libopus0 (>= 1.3)`** for Virtual Panels and are built via `npm run build:deb` (downloadable from **Hardware & Code → Prebuilt Debian Packages** or `GET /api/deb/list` / `GET /api/download/deb/:filename`):
+All `1.2.0` `.deb` packages declare **`libopus0 (>= 1.3)`** for Virtual Panels, include the latest `README.md`, `USER_MANUAL.md`, and documentation screenshots under `/usr/local/share/korsak*/docs/`, and are built via `npm run build:deb` (downloadable from **Hardware & Code → Prebuilt Debian Packages** or `GET /api/deb/list` / `GET /api/download/deb/:filename`):
 
 | Package | Architecture | Target OS & Boards | Codec / Contents |
 | --- | --- | --- | --- |
-| `korsak-engine_1.1.0_amd64.deb` | `amd64` | Debian 12+ / Ubuntu 22.04+ servers & PCs | C++20 engine linked with **native `libopus.so.0`** (`-DKORSAK_WITH_OPUS`), systemd unit, RT limits, AES67 sysctl, Avahi service |
-| `korsak-engine_1.1.0_arm64.deb` | `arm64` | **RPiOS 64-bit** (Pi 3/4/5, Zero 2 W) & **Armbian `arm64`** (NanoPi NEO2) | C++20 engine linked with **native `libopus.so.0` (`arm64`)** + systemd, RT limits, AES67 sysctl, Avahi |
-| `korsak-engine_1.1.0_armhf.deb` | `armhf` | **RPiOS 32-bit** (Pi 2/3) & **Armbian `armhf`** | C++20 engine linked with **native `libopus.so.0` (`armhf`)** + systemd, RT limits, AES67 sysctl, Avahi |
-| `korsak-sbc-panel_1.1.0_all.deb` | `all` | **Both RPiOS & Armbian** (`armhf` & `arm64`) | `korsak_streamdeck.py`, `korsak-streamdeck.service`, USB HID udev rules, RT/AES67 tuning, `libopus0` dep, and `korsak-sbc-setup-venv` helper |
+| `korsak-engine_1.2.0_amd64.deb` | `amd64` | Debian 12+ / Ubuntu 22.04+ servers & PCs | C++20 engine linked with **native `libopus.so.0`** (`-DKORSAK_WITH_OPUS`), systemd unit, RT limits, AES67 sysctl, Avahi service, docs & screenshots |
+| `korsak-engine_1.2.0_arm64.deb` | `arm64` | **RPiOS 64-bit** (Pi 3/4/5, Zero 2 W) & **Armbian `arm64`** (NanoPi NEO2) | C++20 engine linked with **native `libopus.so.0` (`arm64`)** + systemd, RT limits, AES67 sysctl, Avahi, docs & screenshots |
+| `korsak-engine_1.2.0_armhf.deb` | `armhf` | **RPiOS 32-bit** (Pi 2/3) & **Armbian `armhf`** | C++20 engine linked with **native `libopus.so.0` (`armhf`)** + systemd, RT limits, AES67 sysctl, Avahi, docs & screenshots |
+| `korsak-sbc-panel_1.2.0_all.deb` | `all` | **Both RPiOS & Armbian** (`armhf` & `arm64`) | `korsak_streamdeck.py`, `korsak-streamdeck.service`, USB HID udev rules, RT/AES67 tuning, `libopus0` dep, `korsak-sbc-setup-venv`, docs & screenshots |
 
 ```bash
 # Engine install (automatically pulls libopus0 via apt):
 sudo apt update
-sudo apt install ./dist-packages/korsak-engine_1.1.0_arm64.deb   # or amd64 / armhf
+sudo apt install ./dist-packages/korsak-engine_1.2.0_arm64.deb   # or amd64 / armhf
 sudo systemctl enable --now korsak-engine
 curl http://127.0.0.1:3001/api/health
 
 # SBC Panel install (Raspberry Pi / NanoPi NEO2 on RPiOS or Armbian):
 sudo apt update
-sudo apt install ./dist-packages/korsak-sbc-panel_1.1.0_all.deb
+sudo apt install ./dist-packages/korsak-sbc-panel_1.2.0_all.deb
 sudo korsak-sbc-setup-venv   # add --with-crypto only for AES-128-GCM / ChaCha20-Poly1305 encryption
 sudo nano /etc/systemd/system/korsak-streamdeck.service
 sudo systemctl enable --now korsak-streamdeck
 ```
+
+![Korsak Crosspoint Matrix](public/docs/images/crosspoint-matrix.svg)
 
 
 ---
@@ -279,6 +281,8 @@ Every AES67 4-wire flow supports three broadcast discovery standards:
 2. **Ravenna (mDNS / DNS-SD + RTSP)**: `224.0.0.251:5353`, `_rtsp._tcp.local` (`_ravenna_session._sub._rtsp._tcp.local`), RTSP URI `rtsp://<host-ip>:8080/by-name/<LABEL>`. Download Avahi XML from `GET /api/ravenna/avahi/:channelId` or directory JSON from `GET /api/ravenna/sessions`.
 3. **AMWA NMOS IS-04 / IS-05**: Configure Registration & Query URLs (`v1.3` / `v1.2`) under **AES67, SAP & Ravenna** and patch external senders to channel receivers in **Network Routing** (generates staged IS-05 payloads).
 
+![AES67, SAP, Ravenna and Network Routing](public/docs/images/aes67-routing.svg)
+
 Quick GStreamer audio monitor test:
 
 ```bash
@@ -310,6 +314,9 @@ gst-launch-1.0 udpsrc multicast-group=239.69.1.11 port=5004 \
   - **Smart mode**: Single tap = **Latch** toggle; double tap = **Listen** toggle; hold `> 1.0 s` = **Momentary** talk (releases on lift).
   - **Incoming Caller Tally**: Green border + caller label illuminates whenever another station or bus talks to you.
   - **On-Button Level Bar**: Displays live crosspoint gain / activity right inside each key.
+- **Configurable Keyboard Shortcuts (`Keys On` / `Keys Off`)**: Per-panel browser shortcuts with an enable/disable toggle, **Numberpad** preset (`Numpad1–0`, `NumpadAdd`/`Subtract` for volume, `NumpadEnter` Reply), **First-Char** preset (maps channel/partyline initials with automatic fallbacks), manual key capture, and strict duplicate rejection.
+
+![Virtual Panel with Keyboard Shortcuts and Crosspoint Trim](public/docs/images/virtual-panel.svg)
 
 ### 7.2 Audio Meterbridge & Admin Solo
 
@@ -319,6 +326,8 @@ Open **Meterbridge** (`channels` permission required; **Solo** restricted strict
 - **Input Gain Balance & Admin Solo**: Directly below each incoming meter are a precision input gain fader (`-60` to `+12 dB`), `-1 dB` / `0 dB` / `+1 dB` trim buttons, **Mute**, and an **Admin-only `Solo`** button (PFL) that isolates that source into your headphones while muting all other sources so you can dial in clean level balance.
 - **Outgoing Audio from Engine**: Live summed post-matrix output meters for Panel returns, 4-Wire TX ports, IFB sends (with `DIM` indicator during ducking), and Partyline/Group buses, plus output trim and mute.
 
+![Audio Meterbridge with Input Gain and Admin Solo](public/docs/images/meterbridge.svg)
+
 ---
 
 ## 8. Drag-and-Drop Panel Config & mDNS Discovery
@@ -327,6 +336,8 @@ Open **Meterbridge** (`channels` permission required; **Solo** restricted strict
 - **Two-Way mDNS / DNS-SD Discovery & Port Assignment**:
   - Korsak Server advertises `_korsak-ctrl._tcp.local` (`ws`, `wsport`, `engineport`, `tls`) using the **Bind Address** from **General Options** (or the primary non-loopback LAN IPv4 interface) so hardware panels find the server with zero manual IP config.
   - Hardware panels advertise `_korsak-panel._tcp.local`; **Panel Config → mDNS / DNS-SD Discovery** lets you scan, pick any existing **Panel Port** from the dropdown and click **Assign** (live-reassigns the panel via WebSocket `panel:assign` and persists the assignment on the SBC), or click **Create Port** to add a new station.
+
+![Panel Config with Stream Deck Layout and SBC Audio/AES67](public/docs/images/panel-config.svg)
 
 ---
 
@@ -380,6 +391,9 @@ Hardware panels (Raspberry Pi / SBC / Stream Deck / ESP32-P4) now default to **U
 
 ### 11.3 SIP Telephone, Master Volume & New Key Types
 - **SIP Telephone Page (`SIP` tab)**: Configure a SIP trunk/account, place/receive calls, hold/mute/DTMF, bridge calls onto any intercom channel or partyline, manage speed dials, and inspect call history.
+
+![SIP Telephone and Intercom Call Bridge](public/docs/images/sip-telephone.svg)
+
 - **New Key Types (Panel Config & Virtual/Stream Deck Panels)**:
   - `sip-dial`: Dials a preset number or opens a numeric **Telephone Keypad** (in-panel modal on Virtual Panel, full key-grid dialpad on Stream Deck).
   - `volume-up` / `volume-down`: Drives the overall **Master Volume** slider in Virtual Panels and **ALSA hardware mixer (`amixer`)** on Raspberry Pi / SBCs (software fallback if no mixer control exists).

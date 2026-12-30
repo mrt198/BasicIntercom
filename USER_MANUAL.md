@@ -42,6 +42,8 @@ The **Crosspoint Matrix** displays every **Source (rows)** routed to every **Des
 - **Level Mode**: Switch to **Level Mode** to adjust crosspoint gains directly with sliders.
 - **Active Talks & IFB Dim**: Open talk paths highlight in red; routes currently ducked by an IFB priority talker show their attenuation badge.
 
+![Crosspoint Matrix Console](public/docs/images/crosspoint-matrix.svg)
+
 ---
 
 ## 3. Virtual Panel, Smart Keys & System Audio
@@ -62,6 +64,9 @@ Use **Virtual Panel** from any PC, Mac, Linux, iOS, or Android browser over HTTP
    - **Listen-Only**: Mutes/unmutes incoming listen without opening talk.
 4. **Incoming Tally & On-Button Meter**: Keys illuminate with an **emerald incoming tally** showing who is currently talking to you, plus a live level bar inside the button when layout space permits.
 5. **Reply & Level Mode**: Press **Reply** to answer the last station that called you. Toggle **Level Mode** (or press **Level + / Level -**) to trim individual key levels directly from the panel.
+6. **Configurable Keyboard Shortcuts (`Keys Off` / `Keys On`)**: Click **Keys Off** in the Virtual Panel header to open the shortcuts dialog, enable or disable shortcuts, apply the **Numberpad** preset (`Numpad1–0`, `NumpadAdd`/`Subtract`, `NumpadEnter`) or **First-Char** preset (initial letter of each channel/partyline with automatic fallback), or click any row to capture a custom key. Duplicate bindings are automatically rejected with an inline message, and preferences save per panel in your browser.
+
+![Virtual Panel with Keyboard Shortcuts and Trim Controls](public/docs/images/virtual-panel.svg)
 
 ---
 
@@ -71,7 +76,9 @@ Open **Panel Config** to build layouts per station and hardware profile (Stream 
 
 - **Drag-and-Drop Palette**: Below the key grid, drag any available **Channel** button or function button (**Level Mode**, **Level +**, **Level -**, **Reply**, **Page Prev**, **Page Next**, **All Mute**) directly onto any key slot.
 - **Move, Swap & Clear**: Drag placed buttons between slots on the panel to rearrange/swap them, or drag a button outside the panel grid to clear that slot.
-- **SBC & Stream Deck Hardware Audio & AES67 Config**: When configuring a hardware panel station, select the SBC's audio interface preset directly from the web UI (**USB Headset**, **I2S Mic & Amplifier**, **USB Audio Device**, **Internal Codec**, or **Custom ALSA**), enter or pick detected ALSA/PortAudio devices, adjust input/output gains, and configure **AES67 TX/RX multicast addresses, ports, and `ptime`** with automatic server synchronization (`/api/hardware/auto-configure`).
+- **SBC & Stream Deck Hardware Audio & AES67 Config**: When configuring a hardware panel station, select the SBC's audio interface preset directly from the web UI (**USB Headset**, **I2S Mic & Amplifier**, **USB Audio Device**, **Internal Codec**, or **Custom ALSA**), enter or pick detected ALSA/PortAudio devices, adjust input/output gains, and configure **AES67 TX/RX unicast/multicast addresses, ports, and `ptime`** with automatic server synchronization (`/api/hardware/auto-configure`).
+
+![Panel Config with Stream Deck Grid and SBC Audio/AES67](public/docs/images/panel-config.svg)
 
 ---
 
@@ -85,6 +92,8 @@ Open **Meterbridge** to inspect all audio entering and leaving the intercom engi
   - **Mute** button (`M`) to silence the source entering the matrix.
   - **Solo button (`admin` role only)**: Clicking **Solo** isolates that incoming source into your browser output while muting all other sources so the administrator can listen clearly while setting input gain levels. Click **Clear Solo** (or switch Solo to another channel) when finished.
 - **Outgoing Audio from Engine**: Shows the live summed post-matrix signal reaching every Panel return, 4-Wire/AES67 TX send, IFB output (showing `DIM` during ducking), and Partyline/Group bus, along with output trim and mute controls.
+
+![Audio Meterbridge with Input Gain Balance and Admin Solo](public/docs/images/meterbridge.svg)
 
 ---
 
@@ -114,6 +123,8 @@ Open **IFB Config** to pair a default feed (program, 4-wire, group, or partyline
 
 - **AES67, SAP & Ravenna**: Configure multicast IP/port, `0.125 / 0.25 / 1 ms` `ptime`, PTPv2 domain, SAP (RFC 2974), Ravenna mDNS/RTSP, AMWA NMOS IS-04 registration, and `bondagit/aes67-linux-daemon` live flow sync.
 - **Network Routing**: Scan SAP, Ravenna, and NMOS flows, import external `.sdp` manifests, and patch external network senders onto channel receivers (producing staged IS-05 payloads).
+
+![AES67, SAP, Ravenna and Network Routing](public/docs/images/aes67-routing.svg)
 
 ---
 
@@ -183,6 +194,9 @@ Open **Access Control** (Admin only):
 - **Unicast vs Multicast**: Hardware panels default to **Unicast** for TX and RX audio. Switch either direction to **Multicast** under **Panel Config → Hardware SBC Audio & AES67** or **Channels & 4-Wire → Listen Config**.
 - **Optional Audio Encryption**: Leave set to **None** for standard AES67/ST 2110-30 interoperability. Select **AES-128-GCM** (hardware-accelerated on **ESP32-P4**) or **ChaCha20-Poly1305** (lightweight on **Pi 2 / NanoPi NEO2**) with a shared PSK for encrypted Korsak-to-Korsak links. On Raspberry Pi/SBCs, run `/opt/korsak/.venv/bin/pip install cryptography` when enabling encryption.
 - **SIP Telephone & Keypad**: Open the **SIP** tab to configure your SIP trunk, answer/dial/hold/mute calls, send DTMF, bridge calls into an intercom channel or partyline, and manage speed dials. Place a **SIP Dial** key on any panel to dial a preset number or open an on-panel numeric keypad (modal on Virtual Panel, key grid on Stream Deck).
+
+![SIP Telephone Console and Call Bridge](public/docs/images/sip-telephone.svg)
+
 - **Master Volume & Crosspoint Trim**: Use the header **Master Volume** slider on Virtual Panels or assign **Volume + / Volume −** keys (drives ALSA `amixer` on Raspberry Pi/SBCs and master output level on Virtual Panels). Each Virtual Panel channel key also has **`−` / `+`** buttons beside its meter for direct crosspoint level control.
 - **New Key Types**: **Listen-Only** (no talkback TX), **Default Talk** (starts latched ON), and **Default Listen** (starts listening on load).
 - **4-Wire Output Listen Config**: In **Channels & 4-Wire**, click **Listen Config** on any `aes67` or `ifb` port to toggle which sources feed that output and adjust their levels.
