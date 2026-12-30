@@ -42,22 +42,32 @@ npm run build
 NODE_ENV=production node server.ts
 ```
 
-### 2.2 Prebuilt AMD64 Debian Package (`korsak-engine_1.0.0_amd64.deb`)
+### 2.2 Prebuilt Debian Packages (Native `libopus` — AMD64, Raspberry Pi OS & Armbian)
 
-Build or download the prebuilt AMD64 `.deb` package from **Hardware & Code → Prebuilt Debian Package (AMD64)** (or `GET /api/download/deb/korsak-engine_1.0.0_amd64.deb`):
+All `1.1.0` `.deb` packages declare **`libopus0 (>= 1.3)`** for Virtual Panels and are built via `npm run build:deb` (downloadable from **Hardware & Code → Prebuilt Debian Packages** or `GET /api/deb/list` / `GET /api/download/deb/:filename`):
+
+| Package | Architecture | Target OS & Boards | Codec / Contents |
+| --- | --- | --- | --- |
+| `korsak-engine_1.1.0_amd64.deb` | `amd64` | Debian 12+ / Ubuntu 22.04+ servers & PCs | C++20 engine linked with **native `libopus.so.0`** (`-DKORSAK_WITH_OPUS`), systemd unit, RT limits, AES67 sysctl, Avahi service |
+| `korsak-engine_1.1.0_arm64.deb` | `arm64` | **RPiOS 64-bit** (Pi 3/4/5, Zero 2 W) & **Armbian `arm64`** (NanoPi NEO2) | C++20 engine linked with **native `libopus.so.0` (`arm64`)** + systemd, RT limits, AES67 sysctl, Avahi |
+| `korsak-engine_1.1.0_armhf.deb` | `armhf` | **RPiOS 32-bit** (Pi 2/3) & **Armbian `armhf`** | C++20 engine linked with **native `libopus.so.0` (`armhf`)** + systemd, RT limits, AES67 sysctl, Avahi |
+| `korsak-sbc-panel_1.1.0_all.deb` | `all` | **Both RPiOS & Armbian** (`armhf` & `arm64`) | `korsak_streamdeck.py`, `korsak-streamdeck.service`, USB HID udev rules, RT/AES67 tuning, `libopus0` dep, and `korsak-sbc-setup-venv` helper |
 
 ```bash
-# Build locally from source tree:
-npm run build:deb
-
-# Install on Debian 12+ / Ubuntu 22.04+ AMD64:
-sudo apt install ./dist-packages/korsak-engine_1.0.0_amd64.deb
-sudo apt install -y avahi-daemon pipewire wireplumber libopus0
+# Engine install (automatically pulls libopus0 via apt):
+sudo apt update
+sudo apt install ./dist-packages/korsak-engine_1.1.0_arm64.deb   # or amd64 / armhf
 sudo systemctl enable --now korsak-engine
 curl http://127.0.0.1:3001/api/health
+
+# SBC Panel install (Raspberry Pi / NanoPi NEO2 on RPiOS or Armbian):
+sudo apt update
+sudo apt install ./dist-packages/korsak-sbc-panel_1.1.0_all.deb
+sudo korsak-sbc-setup-venv   # add --with-crypto only for AES-128-GCM / ChaCha20-Poly1305 encryption
+sudo nano /etc/systemd/system/korsak-streamdeck.service
+sudo systemctl enable --now korsak-streamdeck
 ```
 
-The `.deb` installs `/usr/local/bin/korsak-engine`, `/etc/korsak/korsak-engine.env`, `/etc/korsak/aes67-daemon.conf`, `/etc/avahi/services/korsak-server.service`, `/etc/security/limits.d/99-korsak-rt.conf`, and `korsak-engine.service`. Note that the `.deb` test binary omits `libopus` linking to minimize dependencies; rebuild via `build.sh` after installing `libopus-dev` if native C++ Opus transcoding is required.
 
 ---
 

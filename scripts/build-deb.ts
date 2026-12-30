@@ -5,13 +5,85 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { CODEBASE_BUNDLES } from '../src/data/codebases';
 
-const PKG_NAME = 'korsak-engine';
-const PKG_VERSION = '1.0.0';
-const PKG_ARCH = 'amd64';
-const DEB_FILENAME = `${PKG_NAME}_${PKG_VERSION}_${PKG_ARCH}.deb`;
+const PKG_VERSION = '1.1.0';
 const OUT_DIR = path.resolve(process.cwd(), 'dist-packages');
-const DEB_PATH = path.join(OUT_DIR, DEB_FILENAME);
-const MANIFEST_PATH = path.join(OUT_DIR, `${PKG_NAME}_${PKG_VERSION}_${PKG_ARCH}.json`);
+
+interface DebManifest {
+  id: string;
+  packageName: string;
+  version: string;
+  architecture: string;
+  targetLabel: string;
+  osSupport: string;
+  filename: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  sha256: string;
+  compiler: string;
+  glibcTarget: string;
+  binaryFormat: string;
+  opusMode: string;
+  depends: string;
+  installCmd: string;
+  builtAt: string;
+  contents: string[];
+}
+
+interface EngineTarget {
+  id: string;
+  arch: 'amd64' | 'arm64' | 'armhf';
+  cxx: string;
+  strip: string;
+  readelf: string;
+  opusIncludeDir: string;
+  opusLibDir: string;
+  extraCxxFlags: string[];
+  targetLabel: string;
+  osSupport: string;
+  glibcTarget: string;
+}
+
+const ENGINE_TARGETS: EngineTarget[] = [
+  {
+    id: 'engine-amd64',
+    arch: 'amd64',
+    cxx: 'g++',
+    strip: 'strip',
+    readelf: 'readelf',
+    opusIncludeDir: '/usr/include',
+    opusLibDir: '/usr/lib/x86_64-linux-gnu',
+    extraCxxFlags: [],
+    targetLabel: 'AMD64 Server / PC (x86_64)',
+    osSupport: 'Debian 12+ / Ubuntu 22.04+ AMD64',
+    glibcTarget: '2.36 (Debian 12 Bookworm / Ubuntu 22.04+)',
+  },
+  {
+    id: 'engine-arm64',
+    arch: 'arm64',
+    cxx: 'aarch64-linux-gnu-g++',
+    strip: 'aarch64-linux-gnu-strip',
+    readelf: 'aarch64-linux-gnu-readelf',
+    opusIncludeDir: '/tmp/opus-sysroot/arm64/usr/include',
+    opusLibDir: '/tmp/opus-sysroot/arm64/usr/lib/aarch64-linux-gnu',
+    extraCxxFlags: [],
+    targetLabel: 'Raspberry Pi 3/4/5 & NanoPi NEO2 (64-bit)',
+    osSupport: 'RPiOS 64-bit (Bookworm) / Armbian arm64',
+    glibcTarget: '2.36 (RPiOS Bookworm 64-bit / Armbian arm64)',
+  },
+  {
+    id: 'engine-armhf',
+    arch: 'armhf',
+    cxx: 'arm-linux-gnueabihf-g++',
+    strip: 'arm-linux-gnueabihf-strip',
+    readelf: 'arm-linux-gnueabihf-readelf',
+    opusIncludeDir: '/tmp/opus-sysroot/armhf/usr/include',
+    opusLibDir: '/tmp/opus-sysroot/armhf/usr/lib/arm-linux-gnueabihf',
+    extraCxxFlags: [],
+    targetLabel: 'Raspberry Pi 2 / 3 (32-bit ARMv7)',
+    osSupport: 'RPiOS 32-bit (Bookworm armhf) / Armbian armhf',
+    glibcTarget: '2.36 (RPiOS Bookworm 32-bit / Armbian armhf)',
+  },
+];
 
 function writeFileWithMode(filePath: string, content: string, mode = 0o644) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -19,58 +91,84 @@ function writeFileWithMode(filePath: string, content: string, mode = 0o644) {
   fs.chmodSync(filePath, mode);
 }
 
-function main() {
-  const bundle = CODEBASE_BUNDLES.find((b) => b.id === 'linux-engine');
-  if (!bundle) {
-    throw new Error('linux-engine bundle not found in CODEBASE_BUNDLES');
+function detectMinGlibc(readelfBin: string, binPath: string): string {
+  try {
+    const out = execFileSync(readelfBin, ['-V', binPath], { encoding: 'utf8' });
+    const matches = [...out.matchAll(/GLIBC_(\d+)\.(\d+)/g)];
+    if (!matches.length) return '2.34';
+    let bestMaj = 0;
+    let bestMin = 0;
+    for (const m of matches) {
+      const maj = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      if (maj > bestMaj || (maj === bestMaj && min > bestMin)) {
+        bestMaj = maj;
+        bestMin = min;
+      }
+    }
+    return `${bestMaj}.${bestMin}`;
+  } catch {
+    return '2.36';
   }
+}
 
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'korsak-deb-'));
-  const srcDir = path.join(workDir, 'src-tree');
-  const pkgRoot = path.join(workDir, `${PKG_NAME}_${PKG_VERSION}_${PKG_ARCH}`);
+function verifyLibOpusLinked(readelfBin: string, binPath: string): string {
+  const out = execFileSync(readelfBin, ['-d', binPath], { encoding: 'utf8' });
+  const m = out.match(/Shared library:\s*\[(libopus\.so\.[^\]]+)\]/);
+  if (!m) {
+    throw new Error(`Binary ${binPath} was NOT dynamically linked against libopus!`);
+  }
+  return m[1];
+}
+
+function buildEngineDeb(target: EngineTarget, srcDir: string, daemonConf: string): DebManifest {
+  const pkgName = 'korsak-engine';
+  const debFilename = `${pkgName}_${PKG_VERSION}_${target.arch}.deb`;
+  const debPath = path.join(OUT_DIR, debFilename);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `korsak-deb-${target.arch}-`));
+  const pkgRoot = path.join(workDir, `${pkgName}_${PKG_VERSION}_${target.arch}`);
 
   try {
-    // 1. Extract linux-engine sources safely
-    for (const f of bundle.files) {
-      const normalized = path.normalize(f.filename).replace(/^(\.\.(\/|\\|$))+/, '');
-      const dest = path.join(srcDir, normalized);
-      if (!dest.startsWith(srcDir + path.sep)) {
-        throw new Error(`Unsafe filename skipped: ${f.filename}`);
-      }
-      writeFileWithMode(dest, f.content, f.filename.endsWith('.sh') ? 0o755 : 0o644);
-    }
-
-    // 2. Compile C++20 AMD64 binary
     const binPath = path.join(pkgRoot, 'usr/local/bin/korsak-engine');
     fs.mkdirSync(path.dirname(binPath), { recursive: true });
 
-    console.log('Compiling korsak-engine (C++20, -O2, AMD64)...');
+    if (!fs.existsSync(path.join(target.opusIncludeDir, 'opus/opus.h'))) {
+      throw new Error(`Missing opus/opus.h in ${target.opusIncludeDir}`);
+    }
+
+    console.log(`\nCompiling ${pkgName} (${target.arch}, C++20, -O2, native libopus)...`);
     execFileSync(
-      'g++',
+      target.cxx,
       [
         '-std=c++20',
         '-O2',
         '-Wall',
         '-Wextra',
         '-pthread',
+        '-DKORSAK_WITH_OPUS',
+        ...target.extraCxxFlags,
         `-I${path.join(srcDir, 'src')}`,
+        `-I${target.opusIncludeDir}`,
         path.join(srcDir, 'src/main.cpp'),
         path.join(srcDir, 'src/opus_bridge.cpp'),
+        `-L${target.opusLibDir}`,
+        `-Wl,-rpath-link,${target.opusLibDir}`,
+        '-lopus',
         '-o',
         binPath,
       ],
       { stdio: 'inherit' }
     );
-    execFileSync('strip', ['--strip-unneeded', binPath]);
+    execFileSync(target.strip, ['--strip-unneeded', binPath]);
     fs.chmodSync(binPath, 0o755);
 
+    const opusSoname = verifyLibOpusLinked(target.readelf, binPath);
+    const minGlibc = detectMinGlibc(target.readelf, binPath);
     const fileOutput = execFileSync('file', [binPath], { encoding: 'utf8' }).trim();
-    const compilerVersion = execFileSync('g++', ['--version'], { encoding: 'utf8' }).split('\n')[0].trim();
+    const compilerVersion = execFileSync(target.cxx, ['--version'], { encoding: 'utf8' }).split('\n')[0].trim();
 
-    // 3. Stage Debian filesystem layout
-    const daemonConf = bundle.files.find((f) => f.filename === 'daemon.conf')?.content || '{}\n';
+    // Stage Debian filesystem layout
     writeFileWithMode(path.join(pkgRoot, 'etc/korsak/aes67-daemon.conf'), daemonConf, 0o644);
-
     writeFileWithMode(
       path.join(pkgRoot, 'etc/korsak/korsak-engine.env'),
       `# Korsak Intercom Engine environment configuration
@@ -140,49 +238,66 @@ korsak   -  nice     -15
     );
 
     writeFileWithMode(
-      path.join(pkgRoot, 'usr/local/share/korsak/README.txt'),
-      `Korsak Intercom Engine ${PKG_VERSION} (${PKG_ARCH})
-======================================
-
-Quick Install & Test (Debian 12 / Ubuntu 22.04+ AMD64):
-  sudo apt install ./${DEB_FILENAME}
-  sudo systemctl enable --now korsak-engine
-  curl http://127.0.0.1:3001/api/health
-
-Configuration:
-  /etc/korsak/korsak-engine.env     - HTTP port & aes67-linux-daemon host/port
-  /etc/korsak/aes67-daemon.conf     - Reference config for bondagit/aes67-linux-daemon
-  /etc/avahi/services/korsak-server.service - mDNS/DNS-SD discovery (_korsak-ctrl._tcp)
-
-Optional Runtime Dependencies:
-  sudo apt install -y avahi-daemon pipewire wireplumber libopus0
-
-Notes:
-  This prebuilt testing binary is compiled with g++ -std=c++20 -O2 (without libopus
-  linked so it installs cleanly with minimal dependencies). Rebuild with build.sh
-  after installing libopus-dev if you want native server-side Opus transcoding.
+      path.join(pkgRoot, 'etc/sysctl.d/99-korsak-aes67.conf'),
+      `# AES67 / mDNS / SAP multicast & UDP socket buffer tuning
+net.ipv4.igmp_max_memberships = 128
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 1048576
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
 `,
       0o644
     );
 
-    // 4. Debian control metadata & maintainer scripts
+    writeFileWithMode(
+      path.join(pkgRoot, 'usr/local/share/korsak/README.txt'),
+      `Korsak Intercom Engine ${PKG_VERSION} (${target.arch})
+Target: ${target.targetLabel}
+OS:     ${target.osSupport}
+==========================================================
+
+Install (pulls libopus0 automatically for Virtual Panels):
+  sudo apt update
+  sudo apt install ./${debFilename}
+  sudo systemctl enable --now korsak-engine
+  curl http://127.0.0.1:3001/api/health
+
+Linked Audio Codec:
+  Native libopus (${opusSoname}) compiled with -DKORSAK_WITH_OPUS.
+
+Configuration:
+  /etc/korsak/korsak-engine.env             - HTTP port & aes67-linux-daemon host/port
+  /etc/korsak/aes67-daemon.conf             - Reference config for bondagit/aes67-linux-daemon
+  /etc/avahi/services/korsak-server.service - mDNS/DNS-SD discovery (_korsak-ctrl._tcp)
+  /etc/sysctl.d/99-korsak-aes67.conf        - Multicast/UDP socket buffer tuning
+
+Recommended Runtime Packages:
+  sudo apt install -y avahi-daemon pipewire wireplumber alsa-utils linuxptp
+`,
+      0o644
+    );
+
+    const depends = `libc6 (>= ${minGlibc}), libstdc++6 (>= 12), libgcc-s1, libopus0 (>= 1.3)`;
     const binSizeKb = Math.max(1, Math.ceil(fs.statSync(binPath).size / 1024) + 32);
     writeFileWithMode(
       path.join(pkgRoot, 'DEBIAN/control'),
-      `Package: ${PKG_NAME}
+      `Package: ${pkgName}
 Version: ${PKG_VERSION}
 Section: sound
 Priority: optional
-Architecture: ${PKG_ARCH}
+Architecture: ${target.arch}
 Installed-Size: ${binSizeKb}
 Maintainer: Korsak Intercom Project <ops@korsak.local>
-Depends: libc6 (>= 2.34), libstdc++6 (>= 12), libgcc-s1
-Recommends: avahi-daemon, pipewire, wireplumber, libopus0
-Description: Korsak Linux Intercom C++20 Core Engine (prebuilt AMD64 testing build)
+Depends: ${depends}
+Recommends: avahi-daemon, avahi-utils, pipewire, wireplumber, alsa-utils, linuxptp
+Description: Korsak Linux Intercom C++20 Core Engine (${target.arch}, native libopus)
  Lock-free variable-level crosspoint intercom matrix engine with 1 ms @ 48 kHz
  real-time processing loop, per-source DSP chain (HPF, LPF, 4-band EQ,
- compressor, limiter), and REST client bridge for bondagit/aes67-linux-daemon.
- Includes systemd unit, RT scheduling limits, and Avahi mDNS/DNS-SD descriptor.
+ compressor, limiter), native libopus virtual panel codec bridge, and REST
+ client bridge for bondagit/aes67-linux-daemon. Includes systemd unit,
+ RT scheduling limits, AES67 sysctl tuning, and Avahi mDNS/DNS-SD descriptor.
+ Compatible with ${target.osSupport}.
 `,
       0o644
     );
@@ -193,6 +308,7 @@ Description: Korsak Linux Intercom C++20 Core Engine (prebuilt AMD64 testing bui
 /etc/korsak/aes67-daemon.conf
 /etc/avahi/services/korsak-server.service
 /etc/security/limits.d/99-korsak-rt.conf
+/etc/sysctl.d/99-korsak-aes67.conf
 `,
       0o644
     );
@@ -206,6 +322,10 @@ if ! id -u korsak >/dev/null 2>&1; then
   useradd --system --no-create-home --shell /usr/sbin/nologin --groups audio korsak || true
 fi
 
+if command -v sysctl >/dev/null 2>&1; then
+  sysctl -p /etc/sysctl.d/99-korsak-aes67.conf >/dev/null 2>&1 || true
+fi
+
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || true
 fi
@@ -214,8 +334,8 @@ if command -v avahi-daemon >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl reload-or-restart avahi-daemon >/dev/null 2>&1 || true
 fi
 
-echo "Installed ${PKG_NAME} ${PKG_VERSION} (${PKG_ARCH})."
-echo "Start with: sudo systemctl enable --now ${PKG_NAME}"
+echo "Installed ${pkgName} ${PKG_VERSION} (${target.arch}) with native libopus (${opusSoname})."
+echo "Start with: sudo systemctl enable --now ${pkgName}"
 echo "Health check: curl http://127.0.0.1:3001/api/health"
 exit 0
 `,
@@ -228,8 +348,8 @@ exit 0
 set -e
 
 if [ -d /run/systemd/system ]; then
-  if systemctl is-active --quiet ${PKG_NAME}.service; then
-    systemctl stop ${PKG_NAME}.service >/dev/null 2>&1 || true
+  if systemctl is-active --quiet ${pkgName}.service; then
+    systemctl stop ${pkgName}.service >/dev/null 2>&1 || true
   fi
 fi
 
@@ -238,38 +358,355 @@ exit 0
       0o755
     );
 
-    // 5. Build .deb archive with dpkg-deb
     fs.mkdirSync(OUT_DIR, { recursive: true });
-    execFileSync('dpkg-deb', ['--build', '--root-owner-group', pkgRoot, DEB_PATH], {
+    execFileSync('dpkg-deb', ['--build', '--root-owner-group', pkgRoot, debPath], {
       stdio: 'inherit',
     });
 
-    const debBuf = fs.readFileSync(DEB_PATH);
+    const debBuf = fs.readFileSync(debPath);
     const sha256 = crypto.createHash('sha256').update(debBuf).digest('hex');
-    const contentsRaw = execFileSync('dpkg-deb', ['--contents', DEB_PATH], { encoding: 'utf8' });
+    const contentsRaw = execFileSync('dpkg-deb', ['--contents', debPath], { encoding: 'utf8' });
     const contents = contentsRaw
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
 
-    const manifest = {
-      packageName: PKG_NAME,
+    return {
+      id: target.id,
+      packageName: pkgName,
       version: PKG_VERSION,
-      architecture: PKG_ARCH,
-      filename: DEB_FILENAME,
-      downloadUrl: `/api/download/deb/${DEB_FILENAME}`,
+      architecture: target.arch,
+      targetLabel: target.targetLabel,
+      osSupport: target.osSupport,
+      filename: debFilename,
+      downloadUrl: `/api/download/deb/${debFilename}`,
       sizeBytes: debBuf.length,
       sha256,
       compiler: compilerVersion,
-      glibcTarget: '2.36 (Debian 12 bookworm / Ubuntu 22.04+)',
+      glibcTarget: `>= ${minGlibc} (${target.osSupport})`,
       binaryFormat: fileOutput.replace(binPath + ': ', ''),
-      opusMode: 'Fallback stub (rebuild via build.sh with libopus-dev for native Opus)',
+      opusMode: `Native libopus (${opusSoname}) linked via -DKORSAK_WITH_OPUS`,
+      depends,
+      installCmd: `sudo apt update && sudo apt install ./${debFilename} && sudo systemctl enable --now korsak-engine`,
       builtAt: new Date().toISOString(),
       contents,
     };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
 
-    fs.writeFileSync(MANIFEST_PATH, JSON.stringify(manifest, null, 2), 'utf8');
-    console.log('\nDEB_BUILD_OK:', JSON.stringify(manifest, null, 2));
+function buildSbcPanelDeb(): DebManifest {
+  const pkgName = 'korsak-sbc-panel';
+  const arch = 'all';
+  const debFilename = `${pkgName}_${PKG_VERSION}_${arch}.deb`;
+  const debPath = path.join(OUT_DIR, debFilename);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'korsak-sbc-panel-'));
+  const pkgRoot = path.join(workDir, `${pkgName}_${PKG_VERSION}_${arch}`);
+
+  try {
+    const sdBundle = CODEBASE_BUNDLES.find((b) => b.id === 'streamdeck-studio');
+    if (!sdBundle) throw new Error('streamdeck-studio bundle not found in CODEBASE_BUNDLES');
+
+    const pyFile = sdBundle.files.find((f) => f.filename === 'korsak_streamdeck.py');
+    const svcFile = sdBundle.files.find((f) => f.filename === 'korsak-streamdeck.service');
+    if (!pyFile || !svcFile) {
+      throw new Error('Missing korsak_streamdeck.py or korsak-streamdeck.service in streamdeck-studio bundle');
+    }
+
+    writeFileWithMode(path.join(pkgRoot, 'opt/korsak/korsak_streamdeck.py'), pyFile.content, 0o755);
+    writeFileWithMode(path.join(pkgRoot, 'etc/systemd/system/korsak-streamdeck.service'), svcFile.content, 0o644);
+
+    // Non-root USB HID access for Stream Deck & X-Keys (works on both RPiOS and Armbian)
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/udev/rules.d/99-streamdeck.rules'),
+      `SUBSYSTEM=="usb", ATTRS{idVendor}=="0fd9", MODE="0666", GROUP="plugdev"
+`,
+      0o644
+    );
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/udev/rules.d/99-xkeys.rules'),
+      `SUBSYSTEM=="hidraw", ATTRS{idVendor}=="05f3", MODE="0666", GROUP="plugdev"
+`,
+      0o644
+    );
+
+    // Real-time audio limits & AES67 multicast/UDP buffer tuning
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/security/limits.d/99-korsak-sbc-rt.conf'),
+      `@audio   -  rtprio   95
+@audio   -  memlock  unlimited
+@audio   -  nice     -15
+`,
+      0o644
+    );
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/sysctl.d/99-korsak-aes67.conf'),
+      `net.ipv4.igmp_max_memberships = 128
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 1048576
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
+`,
+      0o644
+    );
+
+    // Helper script to create /opt/korsak/.venv reusing distro python3-numpy (fast on Pi 2 & NanoPi NEO2)
+    writeFileWithMode(
+      path.join(pkgRoot, 'usr/local/bin/korsak-sbc-setup-venv'),
+      `#!/bin/sh
+set -e
+
+VENV_DIR="/opt/korsak/.venv"
+mkdir -p /opt/korsak
+
+if [ ! -x "$VENV_DIR/bin/python" ]; then
+  python3 -m venv --system-site-packages "$VENV_DIR"
+fi
+
+"$VENV_DIR/bin/pip" install --upgrade pip
+"$VENV_DIR/bin/pip" install streamdeck websockets pillow sounddevice zeroconf
+
+# Optional: pass --with-crypto to install cryptography for AES-128-GCM / ChaCha20-Poly1305 audio encryption
+if [ "\${1:-}" = "--with-crypto" ]; then
+  "$VENV_DIR/bin/pip" install cryptography
+fi
+
+echo "Korsak SBC virtualenv ready at $VENV_DIR"
+`,
+      0o755
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'usr/local/share/korsak-sbc-panel/README.txt'),
+      `Korsak SBC Hardware Panel Package ${PKG_VERSION} (all — RPiOS & Armbian)
+======================================================================
+
+Works on Raspberry Pi 2/3/4/5 (RPiOS 32-bit armhf or 64-bit arm64)
+and NanoPi NEO2 / Allwinner / Rockchip SBCs (Armbian arm64 / armhf).
+
+Post-install steps:
+  1. Create the Python virtualenv (reuses apt python3-numpy — fast on Pi 2 / NEO2):
+       sudo korsak-sbc-setup-venv
+     (Add --with-crypto only if you plan to enable AES-128-GCM / ChaCha20-Poly1305 audio encryption.)
+  2. Set User= (and audio device hints if needed) in:
+       sudo nano /etc/systemd/system/korsak-streamdeck.service
+     Tip: list detected ALSA/PortAudio devices with:
+       /opt/korsak/.venv/bin/python /opt/korsak/korsak_streamdeck.py --list-audio
+  3. Enable and start the panel daemon:
+       sudo systemctl daemon-reload
+       sudo systemctl enable --now korsak-streamdeck
+       journalctl -u korsak-streamdeck -f
+`,
+      0o644
+    );
+
+    const depends = [
+      'python3',
+      'python3-venv',
+      'python3-pip',
+      'python3-numpy',
+      'libportaudio2',
+      'alsa-utils',
+      'libusb-1.0-0',
+      'libhidapi-libusb0',
+      'libopenjp2-7',
+      'avahi-daemon',
+      'avahi-utils',
+      'libopus0 (>= 1.3)',
+    ].join(', ');
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/control'),
+      `Package: ${pkgName}
+Version: ${PKG_VERSION}
+Section: sound
+Priority: optional
+Architecture: ${arch}
+Installed-Size: 160
+Maintainer: Korsak Intercom Project <ops@korsak.local>
+Depends: ${depends}
+Recommends: linuxptp, ethtool, python3-cryptography
+Description: Korsak SBC Hardware Panel & AES67 Transceiver (RPiOS & Armbian)
+ Installs the Korsak Stream Deck & AES67 unicast/multicast panel daemon
+ (/opt/korsak/korsak_streamdeck.py), systemd service unit, udev USB HID rules,
+ real-time audio limits, AES67 sysctl tuning, libopus0 dependency, and the
+ korsak-sbc-setup-venv helper. Works on Raspberry Pi OS (armhf/arm64) and
+ Armbian (NanoPi NEO2 / arm64 / armhf).
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/conffiles'),
+      `/etc/systemd/system/korsak-streamdeck.service
+/etc/udev/rules.d/99-streamdeck.rules
+/etc/udev/rules.d/99-xkeys.rules
+/etc/security/limits.d/99-korsak-sbc-rt.conf
+/etc/sysctl.d/99-korsak-aes67.conf
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/postinst'),
+      `#!/bin/sh
+set -e
+
+TARGET_USER="\${SUDO_USER:-}"
+if [ -z "$TARGET_USER" ] || [ "$TARGET_USER" = "root" ]; then
+  if id -u pi >/dev/null 2>&1; then
+    TARGET_USER="pi"
+  elif id -u intercom >/dev/null 2>&1; then
+    TARGET_USER="intercom"
+  else
+    useradd --system --create-home --home-dir /opt/korsak --shell /usr/sbin/nologin intercom || true
+    TARGET_USER="intercom"
+  fi
+fi
+
+# Add user to standard audio/USB groups (gpio/i2c only if present — works on both RPiOS & Armbian)
+for grp in audio plugdev dialout i2c gpio; do
+  if getent group "$grp" >/dev/null 2>&1; then
+    usermod -aG "$grp" "$TARGET_USER" >/dev/null 2>&1 || true
+  fi
+done
+
+chown -R "$TARGET_USER:$TARGET_USER" /opt/korsak || true
+
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger >/dev/null 2>&1 || true
+fi
+
+if command -v sysctl >/dev/null 2>&1; then
+  sysctl -p /etc/sysctl.d/99-korsak-aes67.conf >/dev/null 2>&1 || true
+fi
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+echo "Installed ${pkgName} ${PKG_VERSION} (all) for user '$TARGET_USER'."
+echo "Next steps:"
+echo "  1) sudo korsak-sbc-setup-venv        # add --with-crypto for AES-128-GCM / ChaCha20-Poly1305"
+echo "  2) sudo nano /etc/systemd/system/korsak-streamdeck.service   # verify User=$TARGET_USER & audio device"
+echo "  3) sudo systemctl enable --now korsak-streamdeck"
+exit 0
+`,
+      0o755
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/prerm'),
+      `#!/bin/sh
+set -e
+if [ -d /run/systemd/system ]; then
+  if systemctl is-active --quiet korsak-streamdeck.service; then
+    systemctl stop korsak-streamdeck.service >/dev/null 2>&1 || true
+  fi
+fi
+exit 0
+`,
+      0o755
+    );
+
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    execFileSync('dpkg-deb', ['--build', '--root-owner-group', pkgRoot, debPath], {
+      stdio: 'inherit',
+    });
+
+    const debBuf = fs.readFileSync(debPath);
+    const sha256 = crypto.createHash('sha256').update(debBuf).digest('hex');
+    const contentsRaw = execFileSync('dpkg-deb', ['--contents', debPath], { encoding: 'utf8' });
+    const contents = contentsRaw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    return {
+      id: 'sbc-panel-all',
+      packageName: pkgName,
+      version: PKG_VERSION,
+      architecture: arch,
+      targetLabel: 'SBC Stream Deck & AES67 Panel (RPiOS & Armbian)',
+      osSupport: 'RPiOS (armhf/arm64) & Armbian (NanoPi NEO2 / arm64 / armhf)',
+      filename: debFilename,
+      downloadUrl: `/api/download/deb/${debFilename}`,
+      sizeBytes: debBuf.length,
+      sha256,
+      compiler: 'Python 3 + systemd (arch-independent)',
+      glibcTarget: 'All Debian 12 / RPiOS Bookworm / Armbian',
+      binaryFormat: 'Architecture-independent Debian package (Python daemon + udev + systemd + RT/AES67 tuning)',
+      opusMode: 'Depends on libopus0 (>= 1.3); AES67 L16/L24 transceiver + virtual panel compatibility',
+      depends,
+      installCmd: `sudo apt update && sudo apt install ./${debFilename} && sudo korsak-sbc-setup-venv && sudo systemctl enable --now korsak-streamdeck`,
+      builtAt: new Date().toISOString(),
+      contents,
+    };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+function main() {
+  const bundle = CODEBASE_BUNDLES.find((b) => b.id === 'linux-engine');
+  if (!bundle) {
+    throw new Error('linux-engine bundle not found in CODEBASE_BUNDLES');
+  }
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'korsak-engine-src-'));
+  const srcDir = path.join(workDir, 'src-tree');
+
+  try {
+    for (const f of bundle.files) {
+      const normalized = path.normalize(f.filename).replace(/^(\.\.(\/|\\|$))+/, '');
+      const dest = path.join(srcDir, normalized);
+      if (!dest.startsWith(srcDir + path.sep)) {
+        throw new Error(`Unsafe filename skipped: ${f.filename}`);
+      }
+      writeFileWithMode(dest, f.content, f.filename.endsWith('.sh') ? 0o755 : 0o644);
+    }
+
+    const daemonConf = bundle.files.find((f) => f.filename === 'daemon.conf')?.content || '{}\n';
+
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    // Remove old 1.0.0 artifacts so dist-packages stays clean
+    for (const oldFile of ['korsak-engine_1.0.0_amd64.deb', 'korsak-engine_1.0.0_amd64.json']) {
+      const p = path.join(OUT_DIR, oldFile);
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    }
+
+    const manifests: DebManifest[] = [];
+    for (const target of ENGINE_TARGETS) {
+      const m = buildEngineDeb(target, srcDir, daemonConf);
+      manifests.push(m);
+      fs.writeFileSync(
+        path.join(OUT_DIR, `${m.packageName}_${m.version}_${m.architecture}.json`),
+        JSON.stringify(m, null, 2),
+        'utf8'
+      );
+    }
+
+    const sbcManifest = buildSbcPanelDeb();
+    manifests.push(sbcManifest);
+    fs.writeFileSync(
+      path.join(OUT_DIR, `${sbcManifest.packageName}_${sbcManifest.version}_${sbcManifest.architecture}.json`),
+      JSON.stringify(sbcManifest, null, 2),
+      'utf8'
+    );
+
+    fs.writeFileSync(
+      path.join(OUT_DIR, 'packages.json'),
+      JSON.stringify({ version: PKG_VERSION, builtAt: new Date().toISOString(), packages: manifests }, null, 2),
+      'utf8'
+    );
+
+    console.log('\nALL_DEBS_BUILT_OK:');
+    for (const m of manifests) {
+      console.log(`  - ${m.filename} (${(m.sizeBytes / 1024).toFixed(1)} KB) | ${m.opusMode} | Depends: ${m.depends}`);
+    }
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

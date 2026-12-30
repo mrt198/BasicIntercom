@@ -5092,34 +5092,54 @@ async function startServer() {
     res.json(CODEBASE_BUNDLES);
   });
 
-  app.get('/api/download/:bundleId/:filename(*)', (req, res) => {
-    const bundle = CODEBASE_BUNDLES.find((b) => b.id === req.params.bundleId);
-    if (!bundle) {
-      res.status(404).send('Bundle not found');
-      return;
-    }
-    const file = bundle.files.find((f) => f.filename === req.params.filename);
-    if (!file) {
-      res.status(404).send('File not found');
-      return;
-    }
-    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file.filename)}"`);
-    res.send(file.content);
-  });
-
-  const DEB_ALLOWED_FILES = new Set(['korsak-engine_1.0.0_amd64.deb']);
+  const DEB_ALLOWED_FILES = new Set([
+    'korsak-engine_1.1.0_amd64.deb',
+    'korsak-engine_1.1.0_arm64.deb',
+    'korsak-engine_1.1.0_armhf.deb',
+    'korsak-sbc-panel_1.1.0_all.deb',
+  ]);
   const DEB_DIR = path.resolve(process.cwd(), 'dist-packages');
 
-  app.get('/api/deb/info', (_req, res) => {
-    const manifestPath = path.join(DEB_DIR, 'korsak-engine_1.0.0_amd64.json');
-    if (!fs.existsSync(manifestPath)) {
-      res.status(404).json({ error: 'Debian package not built yet.' });
-      return;
+  const readDebPackagesManifest = () => {
+    const listPath = path.join(DEB_DIR, 'packages.json');
+    if (fs.existsSync(listPath)) {
+      const parsed = JSON.parse(fs.readFileSync(listPath, 'utf8'));
+      if (parsed && Array.isArray(parsed.packages)) {
+        return parsed;
+      }
     }
+    const singlePath = path.join(DEB_DIR, 'korsak-engine_1.1.0_amd64.json');
+    if (fs.existsSync(singlePath)) {
+      const m = JSON.parse(fs.readFileSync(singlePath, 'utf8'));
+      return { version: m.version, builtAt: m.builtAt, packages: [m] };
+    }
+    return null;
+  };
+
+  app.get('/api/deb/list', (_req, res) => {
     try {
-      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-      res.json(manifest);
+      const data = readDebPackagesManifest();
+      if (!data) {
+        res.status(404).json({ error: 'Debian packages not built yet.' });
+        return;
+      }
+      res.json(data);
+    } catch {
+      res.status(500).json({ error: 'Failed to read Debian packages manifest.' });
+    }
+  });
+
+  app.get('/api/deb/info', (_req, res) => {
+    try {
+      const data = readDebPackagesManifest();
+      if (!data || !data.packages?.length) {
+        res.status(404).json({ error: 'Debian package not built yet.' });
+        return;
+      }
+      const primary =
+        data.packages.find((p: { architecture?: string }) => p.architecture === 'amd64') ||
+        data.packages[0];
+      res.json({ ...primary, packages: data.packages });
     } catch {
       res.status(500).json({ error: 'Failed to read Debian package manifest.' });
     }
@@ -5139,6 +5159,22 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/vnd.debian.binary-package');
     res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
     res.sendFile(debPath);
+  });
+
+  app.get('/api/download/:bundleId/:filename(*)', (req, res) => {
+    const bundle = CODEBASE_BUNDLES.find((b) => b.id === req.params.bundleId);
+    if (!bundle) {
+      res.status(404).send('Bundle not found');
+      return;
+    }
+    const file = bundle.files.find((f) => f.filename === req.params.filename);
+    if (!file) {
+      res.status(404).send('File not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(file.filename)}"`);
+    res.send(file.content);
   });
 
   const attachWsClient = (ws: WebSocket, isPanelOnlyPort: boolean, req?: http.IncomingMessage) => {

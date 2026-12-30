@@ -37,10 +37,13 @@ export function ControllersAndCodeView({
   const [deckMode, setDeckMode] = useState<'studio-1u' | 'mk2'>('studio-1u');
   const [deckLevelMode, setDeckLevelMode] = useState(false);
   const [selectedTargetId, setSelectedTargetId] = useState<string>('pl-a');
-  const [debInfo, setDebInfo] = useState<{
+  type DebPackageInfo = {
+    id?: string;
     packageName: string;
     version: string;
     architecture: string;
+    targetLabel?: string;
+    osSupport?: string;
     filename: string;
     downloadUrl: string;
     sizeBytes: number;
@@ -48,15 +51,20 @@ export function ControllersAndCodeView({
     compiler: string;
     glibcTarget: string;
     opusMode: string;
+    depends?: string;
+    installCmd?: string;
     contents: string[];
-  } | null>(null);
-  const [showDebContents, setShowDebContents] = useState(false);
+  };
+  const [debPackages, setDebPackages] = useState<DebPackageInfo[]>([]);
+  const [expandedDebFilename, setExpandedDebFilename] = useState<string | null>(null);
 
   useEffect(() => {
-    void fetch('/api/deb/info')
+    void fetch('/api/deb/list')
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (data) setDebInfo(data);
+        if (data && Array.isArray(data.packages)) {
+          setDebPackages(data.packages);
+        }
       })
       .catch(() => undefined);
   }, []);
@@ -346,57 +354,91 @@ export function ControllersAndCodeView({
         </div>
       </section>
 
-      {/* Prebuilt Debian Package (AMD64) */}
-      {debInfo && (
-        <section className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-3">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-md bg-[#1a212a] border border-[#2b333e] text-[#f59e0b]">
-                <Package className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-display text-base font-semibold text-[#f3f6fa]">
-                  Prebuilt Debian Package (AMD64)
-                </h3>
-                <p className="text-xs text-[#8e99a8] mt-0.5">
-                  <span className="font-mono text-[#e6ecf2]">{debInfo.filename}</span> · {(debInfo.sizeBytes / 1024).toFixed(1)} KB · {debInfo.glibcTarget}
-                </p>
-              </div>
+      {/* Prebuilt Debian Packages (AMD64, Raspberry Pi / NanoPi NEO2 arm64 & armhf, SBC Panel) */}
+      {debPackages.length > 0 && (
+        <section className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-md bg-[#1a212a] border border-[#2b333e] text-[#f59e0b]">
+              <Package className="w-5 h-5" />
             </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowDebContents((v) => !v)}
-                className="px-3 py-2 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#cbd5e1] hover:border-[#4b5563] cursor-pointer"
-              >
-                {showDebContents ? 'Hide Contents' : 'Package Contents'}
-              </button>
-              <a
-                href={debInfo.downloadUrl}
-                download={debInfo.filename}
-                className="flex items-center gap-1.5 px-4 py-2 rounded bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24]"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Download .deb
-              </a>
+            <div>
+              <h3 className="font-display text-base font-semibold text-[#f3f6fa]">
+                Prebuilt Debian Packages (Native libopus)
+              </h3>
+              <p className="text-xs text-[#8e99a8] mt-0.5">
+                All packages declare <span className="font-mono text-[#e6ecf2]">libopus0 (&gt;= 1.3)</span> for Virtual Panels. Engine packages are compiled with <span className="font-mono text-[#e6ecf2]">-DKORSAK_WITH_OPUS</span> for AMD64, Raspberry Pi OS, and Armbian (NanoPi NEO2).
+              </p>
             </div>
           </div>
 
-          <div className="bg-[#0b0e11] border border-[#1e252e] rounded px-3.5 py-2.5 font-mono text-[11px] text-[#cbd5e1] overflow-x-auto">
-            sudo apt install ./{debInfo.filename} &amp;&amp; sudo systemctl enable --now korsak-engine &amp;&amp; curl http://127.0.0.1:3001/api/health
-          </div>
+          <div className="flex flex-col gap-3">
+            {debPackages.map((pkg) => {
+              const isExpanded = expandedDebFilename === pkg.filename;
+              return (
+                <div
+                  key={pkg.filename}
+                  className="bg-[#0e1217] border border-[#1e252e] rounded-md p-4 flex flex-col gap-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-semibold text-[#f3f6fa]">
+                          {pkg.filename}
+                        </span>
+                        <span className="text-[11px] font-mono text-[#7dd3fc] border border-[#1e3a5f] bg-[#0c1f33] px-1.5 py-0.5 rounded">
+                          {pkg.architecture}
+                        </span>
+                        <span className="text-[11px] text-[#8e99a8] tabular-nums">
+                          {(pkg.sizeBytes / 1024).toFixed(1)} KB
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#94a3b8] mt-0.5">
+                        {pkg.targetLabel || pkg.packageName} · {pkg.osSupport || pkg.glibcTarget}
+                      </p>
+                    </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8e99a8]">
-            <span className="font-mono truncate">SHA-256: {debInfo.sha256}</span>
-            <span>{debInfo.opusMode}</span>
-          </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedDebFilename(isExpanded ? null : pkg.filename)}
+                        className="px-3 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#cbd5e1] hover:border-[#4b5563] cursor-pointer"
+                      >
+                        {isExpanded ? 'Hide Contents' : 'Contents'}
+                      </button>
+                      <a
+                        href={pkg.downloadUrl}
+                        download={pkg.filename}
+                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24]"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download .deb
+                      </a>
+                    </div>
+                  </div>
 
-          {showDebContents && (
-            <pre className="p-3 bg-[#0b0e11] border border-[#1e252e] rounded font-mono text-[11px] text-[#94a3b8] overflow-auto max-h-[220px]">
-              {debInfo.contents.join('\n')}
-            </pre>
-          )}
+                  <div className="bg-[#0b0e11] border border-[#1e252e] rounded px-3 py-2 font-mono text-[11px] text-[#cbd5e1] overflow-x-auto">
+                    {pkg.installCmd || `sudo apt update && sudo apt install ./${pkg.filename}`}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8e99a8]">
+                    <span>{pkg.opusMode}</span>
+                    <span className="font-mono truncate max-w-full">SHA-256: {pkg.sha256}</span>
+                  </div>
+                  {pkg.depends && (
+                    <div className="text-[11px] font-mono text-[#64748b] truncate">
+                      Depends: {pkg.depends}
+                    </div>
+                  )}
+
+                  {isExpanded && (
+                    <pre className="p-3 bg-[#0b0e11] border border-[#1e252e] rounded font-mono text-[11px] text-[#94a3b8] overflow-auto max-h-[200px]">
+                      {pkg.contents.join('\n')}
+                    </pre>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
 
