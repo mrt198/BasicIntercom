@@ -480,6 +480,7 @@ function createInitialState(): IntercomState {
         ]),
       },
     },
+    panelPageCounts: {},
     panelEncoderConfigs: {
       dir: {
         'streamdeck-studio-1u': {
@@ -534,6 +535,7 @@ function createBlankState(): IntercomState {
     panelLayouts: {},
     panelProfileLayouts: {},
     panelAssignedProfile: {},
+    panelPageCounts: {},
     panelEncoderConfigs: {},
     swapLog: [
       {
@@ -575,6 +577,73 @@ let activePanelHttpsServer: https.Server | null = null;
 function recomputeDerivedState() {
   const talkCountPerDest = new Map<string, number>();
   const transmittingSources = new Set<string>();
+  const validChannelIds = new Set(state.channels.map((c) => c.id));
+
+  // Enforce permanent speak & permanent listen routes configured per station
+  for (const ch of state.channels) {
+    if (Array.isArray(ch.permanentSpeakIds)) {
+      for (const destId of ch.permanentSpeakIds) {
+        if (!destId || destId === ch.id || !validChannelIds.has(destId)) continue;
+        const dest = state.channels.find((c) => c.id === destId);
+        if (!dest) continue;
+        const k = crosspointKey(ch.id, destId);
+        if (!state.crosspoints[k]) {
+          const mode: Crosspoint['mode'] =
+            dest.type === 'ifb'
+              ? 'ifb'
+              : dest.type === 'partyline'
+              ? 'partyline'
+              : dest.type === 'group'
+              ? 'group'
+              : 'p2p';
+          state.crosspoints[k] = {
+            sourceId: ch.id,
+            destId,
+            gainDb: 0,
+            muted: false,
+            mode,
+            active: true,
+            isDimmed: false,
+            dimDb: dest.ifbDimDb ?? -18,
+          };
+        } else {
+          state.crosspoints[k].active = true;
+          state.crosspoints[k].muted = false;
+        }
+      }
+    }
+    if (Array.isArray(ch.permanentListenIds)) {
+      for (const srcId of ch.permanentListenIds) {
+        if (!srcId || srcId === ch.id || !validChannelIds.has(srcId)) continue;
+        const src = state.channels.find((c) => c.id === srcId);
+        if (!src) continue;
+        const k = crosspointKey(srcId, ch.id);
+        if (!state.crosspoints[k]) {
+          const mode: Crosspoint['mode'] =
+            src.type === 'program'
+              ? 'pgm'
+              : src.type === 'partyline'
+              ? 'partyline'
+              : src.type === 'group'
+              ? 'group'
+              : 'p2p';
+          state.crosspoints[k] = {
+            sourceId: srcId,
+            destId: ch.id,
+            gainDb: 0,
+            muted: false,
+            mode,
+            active: true,
+            isDimmed: false,
+            dimDb: ch.ifbDimDb ?? -18,
+          };
+        } else {
+          state.crosspoints[k].active = true;
+          state.crosspoints[k].muted = false;
+        }
+      }
+    }
+  }
 
   for (const xp of Object.values(state.crosspoints)) {
     xp.isDimmed = false;
@@ -954,7 +1023,7 @@ function broadcast(msg: ServerMessage) {
 }
 
 const MAX_CHANNELS = 128;
-const MAX_KEYS_PER_LAYOUT = 64;
+const MAX_KEYS_PER_LAYOUT = 256;
 const MAX_WS_PAYLOAD_BYTES = 128 * 1024;
 const MAX_WS_MSGS_PER_SEC = 250;
 const RESTART_COOLDOWN_MS = 5000;
@@ -1256,6 +1325,14 @@ function sanitizeDspConfig(raw: unknown): SourceDspConfig | null {
       releaseMs: clampNum(d.compressor?.releaseMs, 20, 500, def.compressor.releaseMs),
       makeupGainDb: clampNum(d.compressor?.makeupGainDb, 0, 18, def.compressor.makeupGainDb),
     },
+    gate: {
+      enabled: Boolean(d.gate?.enabled),
+      thresholdDb: clampNum(d.gate?.thresholdDb, -72, -6, def.gate?.thresholdDb ?? -42),
+      rangeDb: clampNum(d.gate?.rangeDb, -60, 0, def.gate?.rangeDb ?? -36),
+      attackMs: clampNum(d.gate?.attackMs, 0.5, 50, def.gate?.attackMs ?? 4),
+      holdMs: clampNum(d.gate?.holdMs, 10, 500, def.gate?.holdMs ?? 80),
+      releaseMs: clampNum(d.gate?.releaseMs, 20, 1000, def.gate?.releaseMs ?? 160),
+    },
     limiter: {
       enabled: Boolean(d.limiter?.enabled),
       ceilingDb: clampNum(d.limiter?.ceilingDb, -12, 0, def.limiter.ceilingDb),
@@ -1273,8 +1350,9 @@ function sanitizeDspConfig(raw: unknown): SourceDspConfig | null {
 function sanitizePanelKey(raw: unknown): PanelKeyConfig | null {
   if (!raw || typeof raw !== 'object') return null;
   const k = raw as Partial<PanelKeyConfig>;
-  const slot = Math.round(clampNum(k.slot, 0, MAX_KEYS_PER_LAYOUT - 1, -1));
+  const slot = Math.round(clampNum(k.slot, 0, 63, -1));
   if (slot < 0) return null;
+  const page = k.page !== undefined ? Math.round(clampNum(k.page, 0, 7, 0)) : 0;
   const action = k.action && VALID_KEY_ACTIONS.has(k.action) ? k.action : 'channel';
   const mode = k.mode && VALID_KEY_MODES.has(k.mode) ? k.mode : action === 'listen-only' ? 'listen-only' : action === 'default-talk' ? 'latch' : 'both';
   const targetId = CHANNEL_BOUND_KEY_ACTIONS.has(action) && isValidId(k.targetId) ? k.targetId : '';
@@ -1284,6 +1362,7 @@ function sanitizePanelKey(raw: unknown): PanelKeyConfig | null {
       : undefined;
   return {
     slot,
+    page,
     targetId,
     mode,
     action,
@@ -1373,6 +1452,11 @@ function sanitizeHardwareAudioConfig(raw: unknown, channelId = 'hw'): HardwareAu
     audioEncryptionMode: encMode,
     audioEncryptionKey: typeof r.audioEncryptionKey === 'string' ? r.audioEncryptionKey.slice(0, 128) : '',
     masterVolumePct: Math.round(clampNum(r.masterVolumePct, 0, 100, 80)),
+    adcVolumePotEnabled: typeof r.adcVolumePotEnabled === 'boolean' ? r.adcVolumePotEnabled : undefined,
+    adcVolumePotGpio:
+      r.adcVolumePotGpio !== undefined
+        ? Math.round(clampNum(r.adcVolumePotGpio, 16, 23, 16))
+        : undefined,
     ptpDomain: Math.round(clampNum(r.ptpDomain, 0, 127, 0)),
     networkInterface: netIf,
     lastAutoConfiguredAt:
@@ -1487,6 +1571,12 @@ function sanitizeChannelPatch(raw: unknown): Partial<IntercomChannel> {
   }
   if (Array.isArray(p.memberIds)) {
     out.memberIds = p.memberIds.filter(isValidId).slice(0, MAX_CHANNELS);
+  }
+  if (Array.isArray(p.permanentSpeakIds)) {
+    out.permanentSpeakIds = Array.from(new Set(p.permanentSpeakIds.filter(isValidId))).slice(0, MAX_CHANNELS);
+  }
+  if (Array.isArray(p.permanentListenIds)) {
+    out.permanentListenIds = Array.from(new Set(p.permanentListenIds.filter(isValidId))).slice(0, MAX_CHANNELS);
   }
   if (typeof p.programSourceId === 'string' && (p.programSourceId === '' || isValidId(p.programSourceId))) {
     out.programSourceId = p.programSourceId;
@@ -1735,6 +1825,7 @@ const PANEL_PORT_ALLOWED_WS_TYPES = new Set<ClientMessage['type']>([
   'crosspoint:set',
   'panel:setKey',
   'panel:setLayout',
+  'panel:setPageCount',
   'panel:setMasterVolume',
   'panel:resetLayout',
   'sip:call',
@@ -1772,6 +1863,7 @@ function requiredPermissionForWs(msgType: ClientMessage['type']): keyof UserPerm
       return 'panelTypes';
     case 'panel:setKey':
     case 'panel:setLayout':
+    case 'panel:setPageCount':
     case 'panel:resetLayout':
       return 'panelLayouts';
     case 'engine:setDebug':
@@ -1921,15 +2013,36 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
             );
           }
         }
-        // Auto-capture unicast endpoint IP for hardware panels (Stream Deck / SBC / ESP32-P4)
-        if ((msg.clientType === 'streamdeck' || msg.clientType === 'aes67-bridge') && entry.remoteIp) {
+        // Auto-apply detected panel profile & capture unicast endpoint IP for hardware panels
+        if (msg.clientType === 'streamdeck' || msg.clientType === 'aes67-bridge') {
           const hwCh = state.channels.find((c) => c.id === effectiveChannelId);
           if (hwCh) {
+            const isAutoDetectedHw =
+              msg.detectedVia === 'usb-hid' ||
+              msg.detectedVia === 'usb-midi' ||
+              msg.detectedVia === 'peer-report';
+            if (isAutoDetectedHw && (!state.panelAssignedProfile[effectiveChannelId] || msg.detectedVia === 'usb-hid' || msg.detectedVia === 'usb-midi')) {
+              if (inferredProfile in PANEL_PROFILE_MAP) {
+                state.panelAssignedProfile[effectiveChannelId] = inferredProfile;
+                if (!state.panelProfileLayouts[effectiveChannelId]) {
+                  state.panelProfileLayouts[effectiveChannelId] = {};
+                }
+                if (!state.panelProfileLayouts[effectiveChannelId][inferredProfile]) {
+                  const avail = state.channels.filter((c) => c.id !== effectiveChannelId).map((c) => c.id);
+                  state.panelProfileLayouts[effectiveChannelId][inferredProfile] = buildDefaultLayoutForProfile(
+                    inferredProfile,
+                    avail,
+                    state.panelLayouts[effectiveChannelId]
+                  );
+                }
+                state.panelLayouts[effectiveChannelId] = state.panelProfileLayouts[effectiveChannelId][inferredProfile]!;
+              }
+            }
             if (!hwCh.hardwareAudio) {
               const preset = inferredProfile === 'esp32-s3' || inferredProfile === 'esp32-p4-poe' ? 'internal-codec' : 'usb-headset';
               applyHardwareAudioAndAutoConfigure(hwCh, createDefaultHardwareAudioConfig(hwCh.id, preset), true);
             }
-            if (hwCh.hardwareAudio) {
+            if (hwCh.hardwareAudio && entry.remoteIp) {
               hwCh.hardwareAudio.aes67PeerHost = entry.remoteIp;
               hwCh.hardwareAudio.aes67ServerHost = resolveAdvertisedServerIp();
             }
@@ -2113,7 +2226,11 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       const safePatch = sanitizeChannelPatch(msg.patch);
       for (const [key, value] of Object.entries(safePatch)) {
         if (value !== undefined) {
-          (ch as unknown as Record<string, unknown>)[key] = value;
+          if (key === 'permanentSpeakIds' || key === 'permanentListenIds') {
+            (ch as unknown as Record<string, unknown>)[key] = (value as string[]).filter((id) => id !== ch.id);
+          } else {
+            (ch as unknown as Record<string, unknown>)[key] = value;
+          }
         }
       }
       recomputeDerivedState();
@@ -2136,6 +2253,15 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       delete state.panelProfileLayouts[msg.channelId];
       delete state.panelAssignedProfile[msg.channelId];
       delete state.panelEncoderConfigs[msg.channelId];
+      if (state.panelPageCounts) delete state.panelPageCounts[msg.channelId];
+      for (const other of state.channels) {
+        if (other.permanentSpeakIds?.includes(msg.channelId)) {
+          other.permanentSpeakIds = other.permanentSpeakIds.filter((id) => id !== msg.channelId);
+        }
+        if (other.permanentListenIds?.includes(msg.channelId)) {
+          other.permanentListenIds = other.permanentListenIds.filter((id) => id !== msg.channelId);
+        }
+      }
       for (const panelId of Object.keys(state.panelLayouts)) {
         state.panelLayouts[panelId] = state.panelLayouts[panelId].filter(
           (k) => k.targetId !== msg.channelId
@@ -2376,14 +2502,15 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         );
       }
       const list = state.panelProfileLayouts[msg.panelId][targetProfile]!;
-      const idx = list.findIndex((k) => k.slot === safeKey.slot);
+      const safePage = safeKey.page ?? 0;
+      const idx = list.findIndex((k) => k.slot === safeKey.slot && (k.page ?? 0) === safePage);
       if (safeKey.action === 'empty') {
         if (idx >= 0) list.splice(idx, 1);
       } else if (idx >= 0) {
         list[idx] = safeKey;
       } else if (list.length < MAX_KEYS_PER_LAYOUT) {
         list.push(safeKey);
-        list.sort((a, b) => a.slot - b.slot);
+        list.sort((a, b) => (a.page ?? 0) - (b.page ?? 0) || a.slot - b.slot);
       }
       // Keep flat panelLayouts mirror in sync for legacy consumers
       if (
@@ -2406,8 +2533,13 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         .slice(0, MAX_KEYS_PER_LAYOUT)
         .map(sanitizePanelKey)
         .filter((k): k is PanelKeyConfig => k !== null && k.action !== 'empty')
-        .sort((a, b) => a.slot - b.slot);
+        .sort((a, b) => (a.page ?? 0) - (b.page ?? 0) || a.slot - b.slot);
       state.panelProfileLayouts[msg.panelId][msg.profileId] = cleaned;
+      if (msg.pageCount !== undefined) {
+        if (!state.panelPageCounts) state.panelPageCounts = {};
+        if (!state.panelPageCounts[msg.panelId]) state.panelPageCounts[msg.panelId] = {};
+        state.panelPageCounts[msg.panelId][msg.profileId] = Math.round(clampNum(msg.pageCount, 1, 8, 1));
+      }
       if (msg.encoderConfig && typeof msg.encoderConfig === 'object') {
         const safeEnc: Record<string, string> = {};
         for (const [ek, ev] of Object.entries(msg.encoderConfig).slice(0, 16)) {
@@ -2426,6 +2558,19 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       const ch = state.channels.find((c) => c.id === msg.panelId);
       const prof = getPanelProfile(msg.profileId);
       recordSwap('channel_update', `Updated ${prof.shortName} layout for ${ch?.label || msg.panelId}`);
+      broadcast({ type: 'state:delta', state });
+      break;
+    }
+
+    case 'panel:setPageCount': {
+      if (!isValidId(msg.panelId) || !(msg.profileId in PANEL_PROFILE_MAP)) return;
+      const count = Math.round(clampNum(msg.pageCount, 1, 8, 1));
+      if (!state.panelPageCounts) state.panelPageCounts = {};
+      if (!state.panelPageCounts[msg.panelId]) state.panelPageCounts[msg.panelId] = {};
+      state.panelPageCounts[msg.panelId][msg.profileId] = count;
+      const ch = state.channels.find((c) => c.id === msg.panelId);
+      const prof = getPanelProfile(msg.profileId);
+      recordSwap('channel_update', `Set ${prof.shortName} pages to ${count} on ${ch?.label || msg.panelId}`);
       broadcast({ type: 'state:delta', state });
       break;
     }
@@ -2556,6 +2701,7 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
       if (safeDsp.lpf.enabled) enabled.push(`LPF ${safeDsp.lpf.freqHz}Hz`);
       if (safeDsp.eq.enabled) enabled.push('EQ');
       if (safeDsp.compressor.enabled) enabled.push(`Comp ${safeDsp.compressor.ratio}:1`);
+      if (safeDsp.gate?.enabled) enabled.push(`Gate ${safeDsp.gate.thresholdDb}dB`);
       if (safeDsp.limiter.enabled) enabled.push(`Lim ${safeDsp.limiter.ceilingDb}dB`);
       if (safeDsp.aec.enabled) enabled.push(`AEC ${safeDsp.aec.tailLengthMs}ms`);
       pushEngineLog(
@@ -2939,6 +3085,7 @@ async function startServer() {
     panelLayouts: { ...state.panelLayouts },
     panelProfileLayouts: { ...state.panelProfileLayouts },
     panelAssignedProfile: { ...state.panelAssignedProfile },
+    panelPageCounts: state.panelPageCounts ? { ...state.panelPageCounts } : {},
     panelEncoderConfigs: { ...state.panelEncoderConfigs },
     generalSettings: { ...generalSettings },
     mdnsConfig: { ...mdnsConfig },
@@ -2990,6 +3137,8 @@ async function startServer() {
         data.panelProfileLayouts && typeof data.panelProfileLayouts === 'object' ? data.panelProfileLayouts : {},
       panelAssignedProfile:
         data.panelAssignedProfile && typeof data.panelAssignedProfile === 'object' ? data.panelAssignedProfile : {},
+      panelPageCounts:
+        data.panelPageCounts && typeof data.panelPageCounts === 'object' ? data.panelPageCounts : {},
       panelEncoderConfigs:
         data.panelEncoderConfigs && typeof data.panelEncoderConfigs === 'object' ? data.panelEncoderConfigs : {},
       peers: currentPeers,
@@ -4107,6 +4256,16 @@ async function startServer() {
     const discovered = mdnsService.getDiscoveredPanels().find((p) => p.id === rawId);
     if (discovered && body.updateProfile !== false && discovered.profileId in PANEL_PROFILE_MAP) {
       state.panelAssignedProfile[targetCh.id] = discovered.profileId;
+      if (!state.panelProfileLayouts[targetCh.id]) state.panelProfileLayouts[targetCh.id] = {};
+      if (!state.panelProfileLayouts[targetCh.id][discovered.profileId]) {
+        const avail = state.channels.filter((c) => c.id !== targetCh.id).map((c) => c.id);
+        state.panelProfileLayouts[targetCh.id][discovered.profileId] = buildDefaultLayoutForProfile(
+          discovered.profileId,
+          avail,
+          state.panelLayouts[targetCh.id]
+        );
+      }
+      state.panelLayouts[targetCh.id] = state.panelProfileLayouts[targetCh.id][discovered.profileId]!;
     }
 
     // Live-authorize & reassign any currently connected WebSocket peer matching this hardware panel ID
@@ -4921,6 +5080,16 @@ async function startServer() {
     }
     res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
     res.send(fs.readFileSync(manualPath, 'utf-8'));
+  });
+
+  app.get('/api/panels-doc', (_req, res) => {
+    const panelsPath = path.resolve(process.cwd(), 'PANELS.md');
+    if (!fs.existsSync(panelsPath)) {
+      res.status(404).send('PANELS.md not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.send(fs.readFileSync(panelsPath, 'utf-8'));
   });
 
   app.post('/api/benchmark', (req, res) => {

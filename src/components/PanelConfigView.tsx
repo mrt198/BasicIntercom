@@ -75,8 +75,11 @@ interface PanelConfigViewProps {
     panelId: string,
     profileId: PanelProfileId,
     keys: PanelKeyConfig[],
-    encoderConfig?: Record<string, string>
+    encoderConfig?: Record<string, string>,
+    pageCount?: number
   ) => void;
+  onSetPanelPageCount: (panelId: string, profileId: PanelProfileId, pageCount: number) => void;
+  onUpdateChannel: (channelId: string, patch: Partial<IntercomChannel>) => void;
   onSetPanelProfile: (panelId: string, profileId: PanelProfileId) => void;
   onResetPanelLayout: (panelId: string, profileId: PanelProfileId) => void;
   onSetHardwareAudio: (panelId: string, hardwareAudio: HardwareAudioConfig, autoConfigureServer?: boolean) => void;
@@ -224,6 +227,8 @@ export function PanelConfigView({
   setActivePanelId,
   onSetPanelKey,
   onSetPanelLayout,
+  onSetPanelPageCount,
+  onUpdateChannel,
   onSetPanelProfile,
   onResetPanelLayout,
   onSetHardwareAudio,
@@ -251,9 +256,13 @@ export function PanelConfigView({
     'virtual-desktop';
 
   const [selectedProfileId, setSelectedProfileId] = useState<PanelProfileId>(assignedProfileId);
+  const [activePage, setActivePage] = useState<number>(0);
   const [selectedSlot, setSelectedSlot] = useState<number>(0);
   const [selectedEncoderId, setSelectedEncoderId] = useState<string | null>(null);
   const [swapModeFromSlot, setSwapModeFromSlot] = useState<number | null>(null);
+  const [permDropTarget, setPermDropTarget] = useState<'speak' | 'listen' | null>(null);
+  const [permAddSpeakId, setPermAddSpeakId] = useState<string>('');
+  const [permAddListenId, setPermAddListenId] = useState<string>('');
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [copiedJson, setCopiedJson] = useState(false);
   const [mdnsStatus, setMdnsStatus] = useState<MdnsStatus | null>(null);
@@ -456,28 +465,54 @@ export function PanelConfigView({
     }
   };
 
-  // When station changes, jump to that station's live detected or assigned profile
+  // When station or its live hardware-detected profile changes, auto-select that profile
   useEffect(() => {
     if (!station) return;
     const peer = state.peers.find((p) => p.channelId === station.id && p.panelProfileId);
-    const nextProf = state.panelAssignedProfile?.[station.id] || peer?.panelProfileId || detectedLocalProfile.profileId;
+    const nextProf =
+      (peer?.detectedVia === 'usb-hid' || peer?.detectedVia === 'usb-midi'
+        ? peer.panelProfileId
+        : undefined) ||
+      state.panelAssignedProfile?.[station.id] ||
+      peer?.panelProfileId ||
+      detectedLocalProfile.profileId;
     if (nextProf) {
       setSelectedProfileId(nextProf);
+      setActivePage(0);
       setSelectedSlot(0);
       setSelectedEncoderId(null);
       setSwapModeFromSlot(null);
     }
-  }, [station?.id]);
+  }, [station?.id, liveDetectedPeer?.panelProfileId, liveDetectedPeer?.detectedVia]);
 
   const profile: PanelProfile = getPanelProfile(selectedProfileId);
 
-  const keysForProfile = useMemo<PanelKeyConfig[]>(() => {
+  const pageCount = Math.max(
+    1,
+    Math.min(8, (station && state.panelPageCounts?.[station.id]?.[selectedProfileId]) || 1)
+  );
+
+  useEffect(() => {
+    if (activePage >= pageCount) {
+      setActivePage(Math.max(0, pageCount - 1));
+    }
+  }, [activePage, pageCount]);
+
+  const allKeysForProfile = useMemo<PanelKeyConfig[]>(() => {
     if (!station) return [];
     const saved = state.panelProfileLayouts?.[station.id]?.[selectedProfileId];
     if (saved) return saved;
     const fallbackTargets = state.channels.filter((c) => c.id !== station.id).map((c) => c.id);
     return buildDefaultLayoutForProfile(selectedProfileId, fallbackTargets, state.panelLayouts[station.id]);
   }, [state.panelProfileLayouts, state.panelLayouts, state.channels, station, selectedProfileId]);
+
+  const keysForProfile = useMemo<PanelKeyConfig[]>(() => {
+    return allKeysForProfile.filter((k) => (k.page ?? 0) === activePage);
+  }, [allKeysForProfile, activePage]);
+
+  const otherPageKeys = useMemo<PanelKeyConfig[]>(() => {
+    return allKeysForProfile.filter((k) => (k.page ?? 0) !== activePage);
+  }, [allKeysForProfile, activePage]);
 
   const keyBySlot = useMemo(() => {
     const map = new Map<number, PanelKeyConfig>();
@@ -550,10 +585,10 @@ export function PanelConfigView({
     if (swapModeFromSlot !== null && swapModeFromSlot !== slot && station) {
       const fromKey = keyBySlot.get(swapModeFromSlot);
       const toKey = keyBySlot.get(slot);
-      const nextKeys = keysForProfile.filter((k) => k.slot !== swapModeFromSlot && k.slot !== slot);
-      if (fromKey && fromKey.action !== 'empty') nextKeys.push({ ...fromKey, slot });
-      if (toKey && toKey.action !== 'empty') nextKeys.push({ ...toKey, slot: swapModeFromSlot });
-      onSetPanelLayout(station.id, selectedProfileId, nextKeys, encoderConfig);
+      const nextPageKeys = keysForProfile.filter((k) => k.slot !== swapModeFromSlot && k.slot !== slot);
+      if (fromKey && fromKey.action !== 'empty') nextPageKeys.push({ ...fromKey, slot, page: activePage });
+      if (toKey && toKey.action !== 'empty') nextPageKeys.push({ ...toKey, slot: swapModeFromSlot, page: activePage });
+      onSetPanelLayout(station.id, selectedProfileId, [...otherPageKeys, ...nextPageKeys], encoderConfig, pageCount);
       setSwapModeFromSlot(null);
       setSelectedSlot(slot);
       return;
@@ -602,12 +637,12 @@ export function PanelConfigView({
       const fromKey = keyBySlot.get(payload.fromSlot);
       if (!fromKey || fromKey.action === 'empty') return;
       const toKey = keyBySlot.get(targetSlot);
-      const nextKeys = keysForProfile.filter((k) => k.slot !== payload.fromSlot && k.slot !== targetSlot);
-      nextKeys.push({ ...fromKey, slot: targetSlot });
+      const nextPageKeys = keysForProfile.filter((k) => k.slot !== payload.fromSlot && k.slot !== targetSlot);
+      nextPageKeys.push({ ...fromKey, slot: targetSlot, page: activePage });
       if (toKey && toKey.action !== 'empty') {
-        nextKeys.push({ ...toKey, slot: payload.fromSlot });
+        nextPageKeys.push({ ...toKey, slot: payload.fromSlot, page: activePage });
       }
-      onSetPanelLayout(station.id, selectedProfileId, nextKeys, encoderConfig);
+      onSetPanelLayout(station.id, selectedProfileId, [...otherPageKeys, ...nextPageKeys], encoderConfig, pageCount);
       setSelectedSlot(targetSlot);
       return;
     }
@@ -616,6 +651,7 @@ export function PanelConfigView({
         station.id,
         {
           slot: targetSlot,
+          page: activePage,
           targetId: payload.targetId,
           mode: 'both',
           action: 'channel',
@@ -631,6 +667,7 @@ export function PanelConfigView({
         station.id,
         {
           slot: targetSlot,
+          page: activePage,
           targetId: '',
           mode: 'momentary',
           action: payload.action,
@@ -665,7 +702,7 @@ export function PanelConfigView({
     if (payload && payload.kind === 'slot' && station) {
       onSetPanelKey(
         station.id,
-        { slot: payload.fromSlot, targetId: '', mode: 'momentary', action: 'empty', listenActive: false },
+        { slot: payload.fromSlot, page: activePage, targetId: '', mode: 'momentary', action: 'empty', listenActive: false },
         selectedProfileId
       );
     }
@@ -685,6 +722,7 @@ export function PanelConfigView({
     }
     const updated: PanelKeyConfig = {
       slot: selectedSlot,
+      page: activePage,
       targetId,
       mode: patch.mode ?? selectedKey.mode ?? (action === 'listen-only' ? 'listen-only' : action === 'default-talk' ? 'latch' : 'both'),
       action,
@@ -705,7 +743,7 @@ export function PanelConfigView({
     if (!station) return;
     onSetPanelKey(
       station.id,
-      { slot: selectedSlot, targetId: '', mode: 'momentary', action: 'empty', listenActive: false },
+      { slot: selectedSlot, page: activePage, targetId: '', mode: 'momentary', action: 'empty', listenActive: false },
       selectedProfileId
     );
   };
@@ -713,19 +751,65 @@ export function PanelConfigView({
   const handleEncoderChange = (encoderId: string, fn: EncoderFunction) => {
     if (!station) return;
     const nextEnc = { ...encoderConfig, [encoderId]: fn };
-    onSetPanelLayout(station.id, selectedProfileId, keysForProfile, nextEnc);
+    onSetPanelLayout(station.id, selectedProfileId, allKeysForProfile, nextEnc, pageCount);
   };
 
   const handleAutoFill = () => {
     if (!station) return;
     const targets = state.channels.filter((c) => c.id !== station.id).map((c) => c.id);
-    const autoKeys = buildDefaultLayoutForProfile(selectedProfileId, targets);
-    onSetPanelLayout(station.id, selectedProfileId, autoKeys, encoderConfig);
+    const autoKeys = buildDefaultLayoutForProfile(selectedProfileId, targets).map((k) => ({ ...k, page: activePage }));
+    onSetPanelLayout(station.id, selectedProfileId, [...otherPageKeys, ...autoKeys], encoderConfig, pageCount);
   };
 
   const handleClearAll = () => {
     if (!station) return;
-    onSetPanelLayout(station.id, selectedProfileId, [], encoderConfig);
+    onSetPanelLayout(station.id, selectedProfileId, otherPageKeys, encoderConfig, pageCount);
+  };
+
+  const handlePageCountChange = (nextCount: number) => {
+    if (!station) return;
+    const clamped = Math.max(1, Math.min(8, Math.round(nextCount)));
+    onSetPanelPageCount(station.id, selectedProfileId, clamped);
+    if (activePage >= clamped) setActivePage(clamped - 1);
+  };
+
+  const permanentSpeakIds = station?.permanentSpeakIds || [];
+  const permanentListenIds = station?.permanentListenIds || [];
+
+  const handleAddPermanent = (kind: 'speak' | 'listen', channelId: string) => {
+    if (!station || !channelId || channelId === station.id) return;
+    if (kind === 'speak') {
+      if (permanentSpeakIds.includes(channelId)) return;
+      onUpdateChannel(station.id, { permanentSpeakIds: [...permanentSpeakIds, channelId] });
+      setPermAddSpeakId('');
+    } else {
+      if (permanentListenIds.includes(channelId)) return;
+      onUpdateChannel(station.id, { permanentListenIds: [...permanentListenIds, channelId] });
+      setPermAddListenId('');
+    }
+  };
+
+  const handleRemovePermanent = (kind: 'speak' | 'listen', channelId: string) => {
+    if (!station) return;
+    if (kind === 'speak') {
+      onUpdateChannel(station.id, { permanentSpeakIds: permanentSpeakIds.filter((id) => id !== channelId) });
+    } else {
+      onUpdateChannel(station.id, { permanentListenIds: permanentListenIds.filter((id) => id !== channelId) });
+    }
+  };
+
+  const handlePermanentDrop = (e: DragEvent, kind: 'speak' | 'listen') => {
+    e.preventDefault();
+    const payload = readDragPayload(e);
+    setPermDropTarget(null);
+    clearDragState();
+    if (!payload) return;
+    if (payload.kind === 'channel') {
+      handleAddPermanent(kind, payload.targetId);
+    } else if (payload.kind === 'slot') {
+      const k = keyBySlot.get(payload.fromSlot);
+      if (k?.targetId) handleAddPermanent(kind, k.targetId);
+    }
   };
 
   const handlePinProfile = () => {
@@ -800,16 +884,19 @@ export function PanelConfigView({
         panelId: station.id,
         stationLabel: station.label,
         profileId: selectedProfileId,
+        pageCount,
         transport: station.transport,
         hardwareAudio: profile.category === 'hardware' || station.hardwareAudio ? hwAudioDraft : undefined,
+        permanentSpeakIds: station.permanentSpeakIds || [],
+        permanentListenIds: station.permanentListenIds || [],
         layoutGeometry: { rows: profile.rows, cols: profile.cols, totalKeys: profile.totalKeys },
         encoders: encoderConfig,
-        keys: keysForProfile,
+        keys: allKeysForProfile,
       },
       null,
       2
     );
-  }, [station, selectedProfileId, profile, encoderConfig, keysForProfile, hwAudioDraft]);
+  }, [station, selectedProfileId, pageCount, profile, encoderConfig, allKeysForProfile, hwAudioDraft]);
 
   const handleCopyJson = async () => {
     await navigator.clipboard.writeText(exportPayload);
@@ -1276,6 +1363,44 @@ export function PanelConfigView({
             </div>
             <div className="grid grid-cols-4 gap-2">
               {Array.from({ length: 24 }).map((_, i) => renderKeySlot(i, 'square'))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (profile.id === 'esp32-p4-poe') {
+      const enc = profile.encoders[0];
+      return (
+        <div className="flex justify-center">
+          <div className="w-full max-w-[500px] bg-[#0e1116] border border-[#323b47] rounded-xl p-5 flex flex-col gap-4">
+            <div className="flex items-center justify-between text-[10px] font-mono text-[#8e99a8] border-b border-[#232a33] pb-2">
+              <span>WAVESHARE ESP32-P4-ETH · PoE</span>
+              <span>
+                {hwAudioDraft.devicePreset === 'usb-headset' ? 'USB OTG HEADSET' : 'ES8311 MIC + SPK'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-5">
+              {/* 240x240 IPS Display Module Preview */}
+              <div className="w-[152px] h-[152px] rounded-lg bg-[#05080b] border-2 border-[#233242] p-3 flex flex-col justify-between font-mono">
+                <div className="flex items-center justify-between text-[10px] text-[#38bdf8]">
+                  <span>{station.label}</span>
+                  <span>PG {activePage + 1}/{pageCount}</span>
+                </div>
+                <div className="text-center">
+                  <div className="text-sm font-bold text-[#f8fafc]">{station.name.slice(0, 12)}</div>
+                  <div className="text-[10px] text-[#86efac] mt-1">AES67 · 48kHz</div>
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                  <span>VOL {hwAudioDraft.masterVolumePct ?? 80}%</span>
+                  <span>{hwAudioDraft.adcVolumePotEnabled !== false ? 'ADC16' : 'DIG'}</span>
+                </div>
+              </div>
+              {/* 4 Freely Configurable Buttons (2x2) */}
+              <div className="flex-1 min-w-[180px] grid grid-cols-2 gap-2.5">
+                {Array.from({ length: 4 }).map((_, i) => renderKeySlot(i, 'square'))}
+              </div>
+              {enc && renderEncoder(enc)}
             </div>
           </div>
         </div>
@@ -1796,6 +1921,70 @@ export function PanelConfigView({
             </div>
           </div>
 
+          {profile.id === 'esp32-p4-poe' && (
+            <div className="bg-[#0b0e11] border border-[#232a33] rounded-md p-3.5 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-semibold text-[#f3f6fa]">
+                  ESP32-P4-ETH Audio &amp; Analog Volume Pot
+                </span>
+                <span className="text-[11px] text-[#8e99a8]">
+                  Choose built-in ES8311 mic + 8Ω speaker header or USB-C OTG headset (GPIO24/25). Optional 10 kΩ linear pot on spare ADC1 pin (GPIO16–23).
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex rounded border border-[#2b333e] overflow-hidden text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => applyHwPreset('internal-codec')}
+                    className={`px-2.5 py-1.5 cursor-pointer ${
+                      hwAudioDraft.devicePreset !== 'usb-headset'
+                        ? 'bg-[#0f2536] text-[#7dd3fc] font-semibold'
+                        : 'bg-[#12161b] text-[#94a3b8]'
+                    }`}
+                  >
+                    Built-in Mic &amp; Spk
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyHwPreset('usb-headset')}
+                    className={`px-2.5 py-1.5 cursor-pointer ${
+                      hwAudioDraft.devicePreset === 'usb-headset'
+                        ? 'bg-[#0f2536] text-[#7dd3fc] font-semibold'
+                        : 'bg-[#12161b] text-[#94a3b8]'
+                    }`}
+                  >
+                    USB Headset (OTG)
+                  </button>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={hwAudioDraft.adcVolumePotEnabled !== false}
+                    onChange={(e) => updateHwAudio({ adcVolumePotEnabled: e.target.checked })}
+                    className="accent-[#f59e0b]"
+                  />
+                  ADC Volume Pot
+                </label>
+                {hwAudioDraft.adcVolumePotEnabled !== false && (
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#94a3b8]">
+                    Pin
+                    <select
+                      value={hwAudioDraft.adcVolumePotGpio ?? 16}
+                      onChange={(e) => updateHwAudio({ adcVolumePotGpio: Number(e.target.value) })}
+                      className="bg-[#12161b] border border-[#2b333e] rounded px-2 py-1 font-mono text-[#f3f6fa]"
+                    >
+                      {[16, 17, 18, 19, 20, 21, 22, 23].map((gpio) => (
+                        <option key={gpio} value={gpio}>
+                          GPIO{gpio} (ADC1_CH{gpio - 16})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Live SBC Reported ALSA / PortAudio Devices */}
           {connectedPeersForStation.some((p) => p.availableAudioDevices && p.availableAudioDevices.length > 0) && (
             <div className="bg-[#0b0e11] border border-[#232a33] rounded-md p-3 flex flex-col gap-2">
@@ -2162,7 +2351,7 @@ export function PanelConfigView({
         </div>
       )}
 
-      {/* Physical Geometry Overview + Actions */}
+      {/* Physical Geometry Overview + Page Controls + Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-[#94a3b8]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-[#f3f6fa]">{profile.name}</span>
@@ -2183,13 +2372,27 @@ export function PanelConfigView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#12161b] border border-[#2b333e] text-[11px] text-[#cbd5e1]">
+            <span>Pages</span>
+            <select
+              value={pageCount}
+              onChange={(e) => handlePageCountChange(Number(e.target.value))}
+              className="bg-[#0b0e11] border border-[#232a33] rounded px-1.5 py-0.5 font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+            >
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             onClick={handleAutoFill}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#12161b] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer whitespace-nowrap"
           >
             <Wand2 className="w-3.5 h-3.5" />
-            Auto-Fill Channels
+            Auto-Fill Page
           </button>
           <button
             type="button"
@@ -2205,9 +2408,43 @@ export function PanelConfigView({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#12161b] border border-[#2b333e] text-xs text-[#fca5a5] hover:border-[#ef4444]/60 cursor-pointer whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            Clear Grid
+            Clear Page
           </button>
         </div>
+      </div>
+
+      {/* Page Selector Tabs (shown when multi-page panel or editing) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-[#8e99a8] mr-1">Editing Page:</span>
+          {Array.from({ length: pageCount }).map((_, idx) => {
+            const countOnPage = allKeysForProfile.filter((k) => (k.page ?? 0) === idx).length;
+            const active = activePage === idx;
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => {
+                  setActivePage(idx);
+                  setSelectedSlot(0);
+                  setSwapModeFromSlot(null);
+                }}
+                className={`px-3 py-1 rounded text-xs font-mono border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#fde68a] font-semibold'
+                    : 'bg-[#12161b] border-[#232a33] text-[#94a3b8] hover:text-[#e6ecf2]'
+                }`}
+              >
+                Page {idx + 1} ({countOnPage})
+              </button>
+            );
+          })}
+        </div>
+        {pageCount > 1 && (
+          <span className="text-[11px] text-[#8e99a8]">
+            Add <span className="font-mono text-[#7dd3fc]">PG -</span> / <span className="font-mono text-[#7dd3fc]">PG +</span> keys to switch pages from the panel.
+          </span>
+        )}
       </div>
 
       {/* Physical Hardware / Virtual Faceplate Canvas */}
@@ -2216,11 +2453,129 @@ export function PanelConfigView({
           <span>
             {swapModeFromSlot !== null
               ? `Swap mode: click another slot to swap with Key #${swapModeFromSlot + 1}.`
-              : 'Drag buttons between slots to move/swap, or drag any channel or level control from the palette below onto a key.'}
+              : `Page ${activePage + 1} of ${pageCount} — drag buttons between slots to move/swap, or drag any channel or control from the palette below onto a key.`}
           </span>
           <span className="font-mono">{profile.detectionHint}</span>
         </div>
         {renderPhysicalCanvas()}
+      </div>
+
+      {/* Permanent Speak & Permanent Listen Drop Zones */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {(
+          [
+            {
+              kind: 'speak' as const,
+              title: 'Permanent Speak',
+              subtitle: 'Channels dropped here stay always talking from this panel (no key press required).',
+              accent: '#ef4444',
+              ids: permanentSpeakIds,
+              addVal: permAddSpeakId,
+              setAddVal: setPermAddSpeakId,
+            },
+            {
+              kind: 'listen' as const,
+              title: 'Permanent Listen',
+              subtitle: 'Channels dropped here stay always audible in this panel’s headset/speaker.',
+              accent: '#22c55e',
+              ids: permanentListenIds,
+              addVal: permAddListenId,
+              setAddVal: setPermAddListenId,
+            },
+          ]
+        ).map((zone) => {
+          const isOver = permDropTarget === zone.kind;
+          const avail = state.channels.filter(
+            (c) => c.id !== station.id && !zone.ids.includes(c.id)
+          );
+          return (
+            <div
+              key={zone.kind}
+              onDragOver={(e) => {
+                if (activeDragRef.current?.kind === 'channel' || activeDragRef.current?.kind === 'slot') {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                  setPermDropTarget(zone.kind);
+                }
+              }}
+              onDragLeave={() => setPermDropTarget((prev) => (prev === zone.kind ? null : prev))}
+              onDrop={(e) => handlePermanentDrop(e, zone.kind)}
+              className={`bg-[#12161b] border-2 border-dashed rounded-lg p-4 flex flex-col gap-3 transition-colors ${
+                isOver
+                  ? zone.kind === 'speak'
+                    ? 'border-[#ef4444] bg-[#2a1215]/40'
+                    : 'border-[#22c55e] bg-[#0c2317]/40'
+                  : 'border-[#2b333e]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: zone.accent }} />
+                    <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">{zone.title}</h3>
+                  </div>
+                  <p className="text-[11px] text-[#8e99a8] mt-0.5">{zone.subtitle}</p>
+                </div>
+                <span className="font-mono text-[10px] text-[#94a3b8]">{zone.ids.length} active</span>
+              </div>
+
+              {zone.ids.length === 0 ? (
+                <div className="text-[11px] font-mono text-[#64748b] py-2 text-center border border-[#1e252e] rounded bg-[#0b0e11]">
+                  Drag a channel tile here or choose below
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {zone.ids.map((id) => {
+                    const ch = channelMap.get(id);
+                    return (
+                      <span
+                        key={id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-mono text-[#f8fafc] bg-[#0b0e11]"
+                        style={{ borderColor: `${zone.accent}88` }}
+                      >
+                        <span className="w-1.5 h-3.5 rounded-sm" style={{ backgroundColor: ch?.color || zone.accent }} />
+                        <span>{ch?.label || id}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemovePermanent(zone.kind, id)}
+                          className="ml-1 text-[#94a3b8] hover:text-[#fca5a5] cursor-pointer"
+                          title={`Remove ${ch?.label || id} from ${zone.title}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+
+              {avail.length > 0 && (
+                <div className="flex items-center gap-2 pt-1">
+                  <select
+                    value={zone.addVal}
+                    onChange={(e) => zone.setAddVal(e.target.value)}
+                    className="flex-1 bg-[#0b0e11] border border-[#2b333e] rounded px-2 py-1 text-[11px] font-mono text-[#f3f6fa]"
+                  >
+                    <option value="">Select channel to add…</option>
+                    {avail.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.label} — {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!zone.addVal}
+                    onClick={() => handleAddPermanent(zone.kind, zone.addVal)}
+                    className="px-2.5 py-1 rounded bg-[#181d24] border border-[#2b333e] text-[11px] text-[#e6ecf2] hover:border-[#f59e0b] disabled:opacity-40 cursor-pointer"
+                  >
+                    Add
+                  </button>
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {/* Drag & Drop Palette: Available Channels + Level / System Control Buttons */}

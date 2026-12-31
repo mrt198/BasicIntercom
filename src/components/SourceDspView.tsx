@@ -71,6 +71,7 @@ function summarizeActiveStages(ch: IntercomChannel): string {
   if (d.lpf.enabled) active.push('LPF');
   if (d.eq.enabled) active.push('EQ');
   if (d.compressor.enabled) active.push('Comp');
+  if (d.gate?.enabled) active.push('Gate');
   if (d.limiter.enabled) active.push('Lim');
   if (d.aec.enabled) active.push('AEC');
   return active.length > 0 ? active.join(' · ') : 'Flat · Off';
@@ -93,10 +94,13 @@ export function SourceDspView({
   const [copiedFlash, setCopiedFlash] = useState(false);
 
   const channel = sourceChannels.find((c) => c.id === selectedChannelId) || sourceChannels[0];
-  const dsp: SourceDspConfig = useMemo(
-    () => channel?.dsp || createDefaultSourceDsp(),
-    [channel?.dsp]
-  );
+  const baseDefaultDsp = useMemo(() => createDefaultSourceDsp(), []);
+  const dsp: SourceDspConfig = useMemo(() => {
+    const raw = channel?.dsp;
+    if (!raw) return baseDefaultDsp;
+    return raw.gate ? raw : { ...raw, gate: baseDefaultDsp.gate };
+  }, [channel?.dsp, baseDefaultDsp]);
+  const gateCfg = dsp.gate || baseDefaultDsp.gate!;
 
   const updateDsp = (next: SourceDspConfig) => {
     if (!channel) return;
@@ -152,7 +156,7 @@ export function SourceDspView({
 
   const eqFlat = dsp.eq.bands.every((b) => Math.abs(b.gainDb) < 0.05);
   const anyActive =
-    dsp.hpf.enabled || dsp.lpf.enabled || dsp.eq.enabled || dsp.compressor.enabled || dsp.limiter.enabled || dsp.aec.enabled;
+    dsp.hpf.enabled || dsp.lpf.enabled || dsp.eq.enabled || dsp.compressor.enabled || gateCfg.enabled || dsp.limiter.enabled || dsp.aec.enabled;
 
   const statusTone =
     engineHealth?.deadlineStatus === 'overload'
@@ -181,7 +185,7 @@ export function SourceDspView({
             Per-Source DSP & Echo Cancellation
           </h2>
           <p className="text-xs text-[#8e99a8] mt-0.5">
-            Every incoming source starts flat with HPF, LPF, EQ, Compressor, Limiter, and AEC bypassed. Enable only what each mic or 4-wire needs.
+            Every incoming source starts flat with HPF, LPF, EQ, Noise Gate, Compressor, Limiter, and AEC bypassed. Enable only what each mic or 4-wire needs.
           </p>
         </div>
 
@@ -580,7 +584,135 @@ export function SourceDspView({
           </div>
 
           {/* Dynamics & Optional AEC Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-4">
+            {/* Noise Gate */}
+            <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">Noise Gate</h3>
+                  <p className="text-[11px] text-[#8e99a8]">Suppress background hum &amp; open mic bleed</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateDsp({
+                      ...dsp,
+                      gate: { ...gateCfg, enabled: !gateCfg.enabled },
+                    })
+                  }
+                  className={stageBtnClass(gateCfg.enabled, 'amber')}
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  {gateCfg.enabled ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div className="flex flex-col gap-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-[#94a3b8]">Threshold</span>
+                  <span className="font-mono tabular-nums text-[#fde047]">{gateCfg.thresholdDb} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-72}
+                  max={-6}
+                  step={1}
+                  value={gateCfg.thresholdDb}
+                  onChange={(e) =>
+                    updateDsp({ ...dsp, gate: { ...gateCfg, thresholdDb: Number(e.target.value) } })
+                  }
+                  className="console-slider console-slider-amber w-full"
+                />
+                <div className="flex justify-between">
+                  <span className="text-[#94a3b8]">Range (Attenuation)</span>
+                  <span className="font-mono tabular-nums">{gateCfg.rangeDb} dB</span>
+                </div>
+                <input
+                  type="range"
+                  min={-60}
+                  max={0}
+                  step={1}
+                  value={gateCfg.rangeDb}
+                  onChange={(e) =>
+                    updateDsp({ ...dsp, gate: { ...gateCfg, rangeDb: Number(e.target.value) } })
+                  }
+                  className="console-slider w-full"
+                />
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                    Atk ({gateCfg.attackMs}ms)
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={50}
+                      step={0.5}
+                      value={gateCfg.attackMs}
+                      onChange={(e) =>
+                        updateDsp({ ...dsp, gate: { ...gateCfg, attackMs: Number(e.target.value) } })
+                      }
+                      className="console-slider w-full"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                    Hold ({gateCfg.holdMs}ms)
+                    <input
+                      type="range"
+                      min={10}
+                      max={500}
+                      step={10}
+                      value={gateCfg.holdMs}
+                      onChange={(e) =>
+                        updateDsp({ ...dsp, gate: { ...gateCfg, holdMs: Number(e.target.value) } })
+                      }
+                      className="console-slider w-full"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[10px] text-[#8e99a8]">
+                    Rel ({gateCfg.releaseMs}ms)
+                    <input
+                      type="range"
+                      min={20}
+                      max={1000}
+                      step={10}
+                      value={gateCfg.releaseMs}
+                      onChange={(e) =>
+                        updateDsp({ ...dsp, gate: { ...gateCfg, releaseMs: Number(e.target.value) } })
+                      }
+                      className="console-slider w-full"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-[#1e252e]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDsp({
+                        ...dsp,
+                        gate: { enabled: true, thresholdDb: -38, rangeDb: -36, attackMs: 3, holdMs: 90, releaseMs: 140 },
+                      })
+                    }
+                    className="px-2 py-1 rounded bg-[#0b0e11] border border-[#2b333e] text-[10px] text-[#cbd5e1] hover:border-[#f59e0b] cursor-pointer"
+                  >
+                    Headset Mic
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDsp({
+                        ...dsp,
+                        gate: { enabled: true, thresholdDb: -32, rangeDb: -48, attackMs: 4, holdMs: 120, releaseMs: 220 },
+                      })
+                    }
+                    className="px-2 py-1 rounded bg-[#0b0e11] border border-[#2b333e] text-[10px] text-[#cbd5e1] hover:border-[#f59e0b] cursor-pointer"
+                  >
+                    Loud Booth
+                  </button>
+                </div>
+              </div>
+              <div className="text-[11px] text-[#64748b] mt-auto pt-2 border-t border-[#1e252e]">
+                Keeps idle headsets, open talkback mics, and noisy 4-wire lines quiet between speech bursts.
+              </div>
+            </div>
+
             {/* Compressor */}
             <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2">

@@ -193,15 +193,17 @@ export const PANEL_PROFILES: PanelProfile[] = [
     category: 'hardware',
     manufacturer: 'Waveshare / Open Hardware',
     rows: 2,
-    cols: 3,
-    totalKeys: 6,
-    dimensionsLabel: '86 × 64 × 42 mm · 240×240 IPS',
+    cols: 2,
+    totalKeys: 4,
+    dimensionsLabel: '118 × 88 × 40 mm · 240×240 IPS',
     keyStyle: 'lcd',
-    detectionHint: 'PoE Ethernet · mDNS _korsak-panel._tcp (ES8311 AES67)',
+    detectionHint: 'PoE Ethernet · mDNS _korsak-panel._tcp (ES8311 or USB Headset)',
     hasOledStrip: true,
-    encoders: [],
+    encoders: [
+      { id: 'adc-pot', label: 'ADC POT', position: 'right', defaultFunction: 'master-volume' },
+    ],
     hasLevelBar: true,
-    description: 'Simple PoE Ethernet desktop intercom built on Waveshare ESP32-P4-ETH with onboard ES8311 codec, mic/speaker header, 240×240 ST7789 IPS display, and hardware AES-128/256 encryption.',
+    description: 'PoE Ethernet desktop intercom on Waveshare ESP32-P4-ETH with 4 fully reconfigurable buttons, optional GPIO16 (ADC1_CH0) volume pot, onboard ES8311 mic/speaker OR USB-C OTG headset, 240×240 ST7789 IPS display, and hardware AES-128-GCM.',
   },
   {
     id: 'rpi-gpio',
@@ -317,9 +319,13 @@ export function buildDefaultLayoutForProfile(
   } else if (profileId === 'xkeys-xk24') {
     keys.push({ slot: 22, targetId: '', mode: 'momentary', listenActive: false, action: 'level-mode', customLabel: 'LEVEL' });
     keys.push({ slot: 23, targetId: '', mode: 'momentary', listenActive: false, action: 'reply', customLabel: 'REPLY' });
-  } else if (profileId === 'esp32-s3' || profileId === 'esp32-p4-poe') {
+  } else if (profileId === 'esp32-s3') {
     keys.push({ slot: 4, targetId: '', mode: 'momentary', listenActive: false, action: 'volume-down', customLabel: 'VOL -' });
     keys.push({ slot: 5, targetId: '', mode: 'momentary', listenActive: false, action: 'volume-up', customLabel: 'VOL +' });
+  } else if (profileId === 'esp32-p4-poe') {
+    // All 4 tactile buttons are freely reconfigurable in Panel Config
+    keys.push({ slot: 2, targetId: '', mode: 'momentary', listenActive: false, action: 'reply', customLabel: 'REPLY' });
+    keys.push({ slot: 3, targetId: '', mode: 'momentary', listenActive: false, action: 'sip-dial', customLabel: 'SIP' });
   } else if (profileId === 'rpi-gpio') {
     keys.push({ slot: 6, targetId: '', mode: 'momentary', listenActive: false, action: 'level-mode', customLabel: 'LEVEL' });
     keys.push({ slot: 7, targetId: '', mode: 'momentary', listenActive: false, action: 'reply', customLabel: 'REPLY' });

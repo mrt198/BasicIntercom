@@ -114,7 +114,8 @@ export interface IntercomClient {
   clearCrosspoint: (sourceId: string, destId: string) => void;
   setTalk: (sourceId: string, destId: string, active: boolean) => void;
   setPanelKey: (panelId: string, key: PanelKeyConfig, profileId?: PanelProfileId) => void;
-  setPanelLayout: (panelId: string, profileId: PanelProfileId, keys: PanelKeyConfig[], encoderConfig?: Record<string, string>) => void;
+  setPanelLayout: (panelId: string, profileId: PanelProfileId, keys: PanelKeyConfig[], encoderConfig?: Record<string, string>, pageCount?: number) => void;
+  setPanelPageCount: (panelId: string, profileId: PanelProfileId, pageCount: number) => void;
   setPanelProfile: (panelId: string, profileId: PanelProfileId) => void;
   setHardwareAudio: (panelId: string, hardwareAudio: HardwareAudioConfig, autoConfigureServer?: boolean) => void;
   resetPanelLayout: (panelId: string, profileId: PanelProfileId) => void;
@@ -938,8 +939,10 @@ export function useIntercomClient(): IntercomClient {
       }
     },
     setPanelKey: (panelId, key, profileId) => send({ type: 'panel:setKey', panelId, key, profileId }),
-    setPanelLayout: (panelId, profileId, keys, encoderConfig) =>
-      send({ type: 'panel:setLayout', panelId, profileId, keys, encoderConfig }),
+    setPanelLayout: (panelId, profileId, keys, encoderConfig, pageCount) =>
+      send({ type: 'panel:setLayout', panelId, profileId, keys, encoderConfig, pageCount }),
+    setPanelPageCount: (panelId, profileId, pageCount) =>
+      send({ type: 'panel:setPageCount', panelId, profileId, pageCount }),
     setPanelProfile: (panelId, profileId) => send({ type: 'panel:setProfile', panelId, profileId }),
     setHardwareAudio: (panelId, hardwareAudio, autoConfigureServer) =>
       send({ type: 'panel:setHardwareAudio', panelId, hardwareAudio, autoConfigureServer }),

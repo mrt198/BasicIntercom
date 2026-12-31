@@ -657,6 +657,8 @@ export default function App() {
                   setActivePanelId={client.setActivePanelId}
                   onSetPanelKey={client.setPanelKey}
                   onSetPanelLayout={client.setPanelLayout}
+                  onSetPanelPageCount={client.setPanelPageCount}
+                  onUpdateChannel={client.updateChannel}
                   onSetPanelProfile={canEditPanelTypes ? client.setPanelProfile : () => {}}
                   onResetPanelLayout={client.resetPanelLayout}
                   onSetHardwareAudio={canEditPanelTypes ? client.setHardwareAudio : () => {}}

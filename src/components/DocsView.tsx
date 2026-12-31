@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, Check, Download, BookOpen, FileText, Search, X, Code2, Eye, Maximize2 } from 'lucide-react';
+import { Copy, Check, Download, BookOpen, FileText, Search, X, Code2, Eye, Maximize2, Monitor } from 'lucide-react';
 
-type DocTab = 'manual' | 'readme';
+type DocTab = 'manual' | 'panels' | 'readme';
 type ViewMode = 'rendered' | 'raw';
 
 function resolveDocImageUrl(rawUrl: string): string {
@@ -301,6 +301,7 @@ export function DocsView() {
   const [viewMode, setViewMode] = useState<ViewMode>('rendered');
   const [docs, setDocs] = useState<Record<DocTab, string>>({
     manual: '',
+    panels: '',
     readme: '',
   });
   const [loading, setLoading] = useState(true);
@@ -314,18 +315,22 @@ export function DocsView() {
       fetch('/api/manual').then((r) =>
         r.ok ? r.text() : 'Could not load USER_MANUAL.md from server.'
       ),
+      fetch('/api/panels-doc').then((r) =>
+        r.ok ? r.text() : 'Could not load PANELS.md from server.'
+      ),
       fetch('/api/readme').then((r) =>
         r.ok ? r.text() : 'Could not load README.md from server.'
       ),
     ])
-      .then(([manualText, readmeText]) => {
+      .then(([manualText, panelsText, readmeText]) => {
         if (!mounted) return;
-        setDocs({ manual: manualText, readme: readmeText });
+        setDocs({ manual: manualText, panels: panelsText, readme: readmeText });
       })
       .catch(() => {
         if (!mounted) return;
         setDocs({
           manual: 'Could not load USER_MANUAL.md from server.',
+          panels: 'Could not load PANELS.md from server.',
           readme: 'Could not load README.md from server.',
         });
       })
@@ -338,7 +343,12 @@ export function DocsView() {
   }, []);
 
   const currentText = docs[activeDoc];
-  const currentFilename = activeDoc === 'manual' ? 'USER_MANUAL.md' : 'README.md';
+  const currentFilename =
+    activeDoc === 'manual'
+      ? 'USER_MANUAL.md'
+      : activeDoc === 'panels'
+      ? 'PANELS.md'
+      : 'README.md';
 
   const filteredSections = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -378,66 +388,81 @@ export function DocsView() {
           <h2 className="font-display text-lg font-semibold text-[#f3f6fa]">
             User Manual &amp; Setup Documentation
           </h2>
-          <p className="text-xs text-[#8e99a8] mt-1">
-            Illustrated operator guide, keyboard shortcuts, Meterbridge &amp; RBAC/LDAP reference, HTTPS Virtual Panel TLS setup, and SBC OS / AES67 requirements.
-          </p>
-        </div>
+            <p className="text-xs text-[#8e99a8] mt-1">
+              Illustrated operator manual, dedicated panel types guide (Virtual, Stream Deck, ESP32-P4-ETH, GPIO), and quick-start README.
+            </p>
+          </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleCopy()}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#12161b] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] whitespace-nowrap cursor-pointer"
-          >
-            {copied ? <Check className="w-3.5 h-3.5 text-[#22c55e]" /> : <Copy className="w-3.5 h-3.5" />}
-            {copied ? 'Copied' : 'Copy Markdown'}
-          </button>
-          <button
-            type="button"
-            onClick={handleDownload}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24] whitespace-nowrap cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download {currentFilename}
-          </button>
-        </div>
-      </div>
-
-      {/* Document selector tabs, view mode & section search */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-[#12161b] border border-[#232a33] rounded-md w-fit">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setActiveDoc('manual');
-                setCopied(false);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                activeDoc === 'manual'
-                  ? 'bg-[#1a212a] text-[#f8fafc]'
-                  : 'text-[#8e99a8] hover:text-[#e6ecf2]'
-              }`}
+              onClick={() => void handleCopy()}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-md bg-[#12161b] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] whitespace-nowrap cursor-pointer"
             >
-              <BookOpen className={`w-3.5 h-3.5 ${activeDoc === 'manual' ? 'text-[#f59e0b]' : ''}`} />
-              User Manual (USER_MANUAL.md)
+              {copied ? <Check className="w-3.5 h-3.5 text-[#22c55e]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? 'Copied' : 'Copy Markdown'}
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveDoc('readme');
-                setCopied(false);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                activeDoc === 'readme'
-                  ? 'bg-[#1a212a] text-[#f8fafc]'
-                  : 'text-[#8e99a8] hover:text-[#e6ecf2]'
-              }`}
+              onClick={handleDownload}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24] whitespace-nowrap cursor-pointer"
             >
-              <FileText className={`w-3.5 h-3.5 ${activeDoc === 'readme' ? 'text-[#f59e0b]' : ''}`} />
-              README &amp; SBC Setup (README.md)
+              <Download className="w-3.5 h-3.5" />
+              Download {currentFilename}
             </button>
           </div>
+        </div>
+
+        {/* Document selector tabs, view mode & section search */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-[#12161b] border border-[#232a33] rounded-md w-fit">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveDoc('manual');
+                  setCopied(false);
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeDoc === 'manual'
+                    ? 'bg-[#1a212a] text-[#f8fafc]'
+                    : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+                }`}
+              >
+                <BookOpen className={`w-3.5 h-3.5 ${activeDoc === 'manual' ? 'text-[#f59e0b]' : ''}`} />
+                User Manual
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveDoc('panels');
+                  setCopied(false);
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeDoc === 'panels'
+                    ? 'bg-[#1a212a] text-[#f8fafc]'
+                    : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+                }`}
+              >
+                <Monitor className={`w-3.5 h-3.5 ${activeDoc === 'panels' ? 'text-[#f59e0b]' : ''}`} />
+                Panels Guide
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveDoc('readme');
+                  setCopied(false);
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeDoc === 'readme'
+                    ? 'bg-[#1a212a] text-[#f8fafc]'
+                    : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+                }`}
+              >
+                <FileText className={`w-3.5 h-3.5 ${activeDoc === 'readme' ? 'text-[#f59e0b]' : ''}`} />
+                README
+              </button>
+            </div>
 
           <div className="flex items-center gap-1 p-1 bg-[#12161b] border border-[#232a33] rounded-md w-fit">
             <button

@@ -447,8 +447,30 @@ SERVER_HTTP = os.environ.get("KORSAK_HTTP_URL", "").strip()
 DEVICE_PANEL_ID = _sanitize_id(os.environ.get("KORSAK_PANEL_ID") or f"sbc-{socket.gethostname().split('.')[0]}")
 ASSIGNED_FILE = os.environ.get("KORSAK_ASSIGNED_FILE", "/opt/korsak/assigned_panel.json")
 ENV_CHANNEL_ID = os.environ.get("KORSAK_CHANNEL_ID", "").strip()
-PANEL_PROFILE = os.environ.get("KORSAK_PANEL_PROFILE", "streamdeck-mk2")
+PANEL_PROFILE_ENV = os.environ.get("KORSAK_PANEL_PROFILE", "auto").strip()
+PANEL_PROFILE = "streamdeck-mk2" if not PANEL_PROFILE_ENV or PANEL_PROFILE_ENV.lower() == "auto" else PANEL_PROFILE_ENV
 PANEL_LABEL = os.environ.get("KORSAK_PANEL_LABEL", DEVICE_PANEL_ID.upper()[:10])
+
+
+def detect_streamdeck_profile(deck) -> str:
+    """Auto-detect attached Stream Deck hardware model for Panel Config."""
+    if PANEL_PROFILE_ENV and PANEL_PROFILE_ENV.lower() != "auto":
+        return PANEL_PROFILE_ENV
+    try:
+        dtype = str(deck.deck_type() or "").lower()
+    except Exception:
+        dtype = ""
+    try:
+        kc = int(deck.key_count())
+    except Exception:
+        kc = 15
+    if "studio" in dtype or "1u" in dtype or (kc >= 32 and "xl" not in dtype):
+        return "streamdeck-studio-1u"
+    if "xl" in dtype or kc >= 32:
+        return "streamdeck-xl"
+    if "mini" in dtype or kc <= 6:
+        return "streamdeck-mk2"
+    return "streamdeck-mk2"
 AUDIO_PRESET = os.environ.get("KORSAK_AUDIO_PRESET", "usb-headset")
 AUDIO_INPUT = os.environ.get("KORSAK_AUDIO_IN", "")
 AUDIO_OUTPUT = os.environ.get("KORSAK_AUDIO_OUT", "")
@@ -1247,10 +1269,17 @@ class KorsakStreamDeck:
         self.pending_tap_tasks: Dict[str, asyncio.Task] = {}
         self.was_latched_before_press: Dict[str, bool] = {}
         self.key_count = deck.key_count()
+        self.panel_profile = detect_streamdeck_profile(deck)
+        try:
+            self.hardware_model = str(deck.deck_type() or "Elgato Stream Deck")
+        except Exception:
+            self.hardware_model = "Elgato Stream Deck"
+        self.active_page = 0
         self.reply_slot = self.key_count - 1
         self.level_slot = self.key_count - 2
         self.zc = None
         self.svc_info = None
+        print(f"[panel] auto-detected {self.hardware_model} ({self.key_count} keys) -> profile '{self.panel_profile}'")
 
     def register_mdns_panel(self):
         if Zeroconf is None:
@@ -1269,8 +1298,8 @@ class KorsakStreamDeck:
                     "txtvers": "1",
                     "id": DEVICE_PANEL_ID,
                     "label": PANEL_LABEL,
-                    "name": f"StreamDeck {PANEL_LABEL}",
-                    "profile": PANEL_PROFILE,
+                    "name": f"{self.hardware_model} {PANEL_LABEL}",
+                    "profile": self.panel_profile,
                     "transport": "aes67",
                 },
             )
@@ -1309,10 +1338,21 @@ class KorsakStreamDeck:
             draw.rectangle((8, h - 14, 8 + bar_w, h - 6), fill=meter_color)
         return PILHelper.to_native_format(self.deck, img)
 
+    def _page_count(self) -> int:
+        pc = self.state.get("panelPageCounts", {}).get(self.channel_id, {}).get(self.panel_profile, 1)
+        try:
+            return max(1, min(8, int(pc)))
+        except Exception:
+            return 1
+
     def _slot_map(self) -> Dict[int, dict]:
         prof_layouts = self.state.get("panelProfileLayouts", {}).get(self.channel_id, {})
-        keys = prof_layouts.get(PANEL_PROFILE) or self.state.get("panelLayouts", {}).get(self.channel_id, [])
-        return {int(k.get("slot", i)): k for i, k in enumerate(keys)}
+        keys = prof_layouts.get(self.panel_profile) or self.state.get("panelLayouts", {}).get(self.channel_id, [])
+        pc = self._page_count()
+        if self.active_page >= pc:
+            self.active_page = max(0, pc - 1)
+        page_keys = [k for k in keys if int(k.get("page") or 0) == self.active_page]
+        return {int(k.get("slot", i)): k for i, k in enumerate(page_keys)}
 
     def _keypad_layout(self) -> Dict[int, Tuple[str, str]]:
         # 5x3 Stream Deck MK.2 friendly numeric dialpad; falls back gracefully on smaller decks
@@ -1434,6 +1474,14 @@ class KorsakStreamDeck:
                 self.deck.set_key_image(
                     slot,
                     self.render_key(lbl, f"VOL {vol}%", "#172554", "#38bdf8", vol / 100.0, "#38bdf8"),
+                )
+            elif action in ("page-prev", "page-next"):
+                is_next = action == "page-next"
+                lbl = (cfg.get("customLabel") if cfg else None) or ("PG +" if is_next else "PG -")
+                pc = self._page_count()
+                self.deck.set_key_image(
+                    slot,
+                    self.render_key(lbl, f"{self.active_page + 1} / {pc}", "#0d2231", "#38bdf8", (self.active_page + 1) / float(pc), "#38bdf8"),
                 )
             elif action == "sip-dial":
                 preset_num = (cfg.get("sipNumber") if cfg else None) or ""
@@ -1657,6 +1705,13 @@ class KorsakStreamDeck:
             if pressed:
                 self._adjust_master_volume(loop, 5 if action == "volume-up" else -5)
             return
+        if action in ("page-prev", "page-next"):
+            if pressed:
+                pc = self._page_count()
+                delta = 1 if action == "page-next" else -1
+                self.active_page = (self.active_page + delta) % pc
+                self.refresh_keys()
+            return
         if action == "sip-dial":
             if pressed:
                 preset_num = (cfg.get("sipNumber") if cfg else None) or ""
@@ -1749,11 +1804,13 @@ class KorsakStreamDeck:
         await self.send({
             "type": "peer:hello",
             "hardwarePanelId": DEVICE_PANEL_ID,
-            "name": f"StreamDeck ({self.channel_id})",
+            "name": f"{self.hardware_model} ({self.channel_id})",
             "channelId": self.channel_id,
             "clientType": "streamdeck",
             "transport": "aes67",
-            "panelProfileId": PANEL_PROFILE,
+            "panelProfileId": self.panel_profile,
+            "detectedVia": "usb-hid",
+            "hardwareModel": self.hardware_model,
             "availableAudioDevices": devices,
         })
 
@@ -1932,7 +1989,8 @@ User=intercom
 # Optional unique hardware ID (defaults to sbc-<hostname>) & initial port (can be reassigned live from Panel Config):
 # Environment="KORSAK_PANEL_ID=pi2-cam1"
 # Environment="KORSAK_CHANNEL_ID=dir"
-Environment="KORSAK_PANEL_PROFILE=streamdeck-mk2"
+# Auto-detects Stream Deck Mini / MK.2 / XL / Studio 1U. Override only if needed:
+Environment="KORSAK_PANEL_PROFILE=auto"
 # Hardware preset overridden live by web Panel Config: usb-headset | i2s-mic-amp | usb-audio-interface | internal-codec | alsa-custom
 # Example for a USB headset appearing as card 2 [Seri] in /proc/asound/cards:
 Environment="KORSAK_AUDIO_PRESET=usb-headset"
@@ -3108,6 +3166,7 @@ project(korsak_esp32p4_panel)
         esp_driver_spi
         esp_driver_i2c
         esp_driver_i2s
+        esp_adc
         lwip
         mbedtls
         json
@@ -3150,6 +3209,10 @@ CONFIG_LWIP_SO_RCVBUF=y
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=32
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
 CONFIG_LWIP_TCP_WND_DEFAULT=16384
+
+# Native USB 2.0 OTG Host (for optional USB headset on GPIO24 D- / GPIO25 D+)
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=256
+CONFIG_ADC_SUPPRESS_DEPRECATE_WARN=y
 `,
       },
       {
@@ -3198,6 +3261,7 @@ CONFIG_LWIP_TCP_WND_DEFAULT=16384
 #include "driver/spi_master.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
+#include "esp_adc/adc_oneshot.h"
 #include "esp_websocket_client.h"
 #include "mdns.h"
 #include "cJSON.h"
@@ -3236,15 +3300,18 @@ static const char *TAG = "korsak-p4";
 #define PIN_LCD_DC        22
 #define PIN_LCD_RST       23
 #define PIN_LCD_CS        -1   /* set GPIO if module exposes CS pin */
-#define PIN_LCD_BLK       24
+#define PIN_LCD_BLK       33   /* moved off GPIO24 so USB OTG D-/D+ (24/25) stays free for USB headsets! */
 
-/* Independent tactile buttons (active LOW, internal pull-up enabled) */
-#define PIN_BTN_TALK1     26   /* Primary channel talk / latch */
-#define PIN_BTN_TALK2     27   /* Secondary channel talk / answer SIP */
-#define PIN_BTN_LISTEN    28   /* Toggle listen mute */
-#define PIN_BTN_VOL_UP    29   /* Master volume +5% (ES8311 + server) */
-#define PIN_BTN_VOL_DN    30   /* Master volume -5% (ES8311 + server) */
-#define PIN_BTN_MENU      32   /* Cycle target slot / mode */
+/* Optional 10 kOhm Linear Volume Potentiometer (ADC1_CH0..7 -> GPIO16..23) */
+#define DEFAULT_ADC_POT_GPIO  16   /* ADC1_CH0 — safe with Ethernet & USB active */
+
+/* 4 Freely Configurable Tactile Buttons (active LOW, internal pull-up enabled)
+ * All 4 buttons read live assignments from Panel Config (esp32-p4-poe profile). */
+#define NUM_PANEL_BTNS    4
+#define PIN_BTN_1         26
+#define PIN_BTN_2         27
+#define PIN_BTN_3         28
+#define PIN_BTN_4         29
 
 /* Default panel identity (overridden live by Korsak Web UI Panel Config) */
 #define DEFAULT_PANEL_ID      "esp32p4-poe-01"
@@ -3262,6 +3329,9 @@ typedef struct {
     char channel_id[32];
     char server_ip[32];
     uint16_t server_port;
+    bool use_usb_headset;    /* false = onboard ES8311 mic+spk, true = USB-C OTG headset (GPIO24/25) */
+    bool adc_pot_enabled;    /* true = poll 10k linear pot on adc_pot_gpio */
+    int  adc_pot_gpio;       /* 16..23 (ADC1_CH0..7) */
     bool tx_multicast;
     bool rx_multicast;
     char tx_mcast_ip[20];
@@ -3274,9 +3344,13 @@ typedef struct {
     uint8_t enc_key[16];     /* SHA-256(psk)[0..15] for AES-128-GCM */
     char enc_psk[64];
     int master_volume_pct;   /* 0..100 */
-    char target_ids[4][32];
-    char target_labels[4][16];
-    uint16_t target_colors[4];
+    int page_count;
+    int active_page;
+    char btn_actions[NUM_PANEL_BTNS][24];
+    char target_ids[NUM_PANEL_BTNS][32];
+    char target_labels[NUM_PANEL_BTNS][16];
+    uint16_t target_colors[NUM_PANEL_BTNS];
+    bool btn_talking[NUM_PANEL_BTNS];
     int target_count;
     int active_slot;
     bool talking;
@@ -3335,8 +3409,16 @@ static void cfg_defaults(void) {
     g_cfg.server_port = DEFAULT_SERVER_PORT;
     g_cfg.tx_multicast = false;  /* Unicast default */
     g_cfg.rx_multicast = false;  /* Unicast default */
+    g_cfg.use_usb_headset = false; /* Default: onboard ES8311 mic + speaker; switchable to USB OTG headset */
+    g_cfg.adc_pot_enabled = true;
+    g_cfg.adc_pot_gpio = DEFAULT_ADC_POT_GPIO;
+    g_cfg.page_count = 1;
+    g_cfg.active_page = 0;
+    for (int i = 0; i < NUM_PANEL_BTNS; i++) strncpy(g_cfg.btn_actions[i], "channel", 23);
+    strncpy(g_cfg.btn_actions[2], "reply", 23);
+    strncpy(g_cfg.btn_actions[3], "sip-dial", 23);
     strncpy(g_cfg.tx_mcast_ip, "239.69.10.20", sizeof(g_cfg.tx_mcast_ip) - 1);
-    strncpy(g_cfg.rx_mcast_ip, "239.69.10.20", sizeof(g_cfg.rx_mcast_ip) - 1);
+    strncpy(g_cfg.rx_mcast_ip, "239.69.20.20", sizeof(g_cfg.rx_mcast_ip) - 1);
     g_cfg.tx_port = 5004;
     g_cfg.rx_port = 5004;
     g_cfg.server_rx_port = 5100;
@@ -3770,6 +3852,17 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t id, void 
                             g_cfg.master_volume_pct = vol->valueint;
                             es8311_set_hw_volume(g_cfg.master_volume_pct);
                         }
+                        const char *preset = cJSON_GetStringValue(cJSON_GetObjectItem(hw, "devicePreset"));
+                        if (preset) {
+                            g_cfg.use_usb_headset = (strcmp(preset, "usb-headset") == 0);
+                            ESP_LOGI(TAG, "Audio mode: %s", g_cfg.use_usb_headset ? "USB-C OTG Headset (GPIO24/25)" : "ES8311 Built-in Mic & Speaker");
+                        }
+                        cJSON *pot_en = cJSON_GetObjectItem(hw, "adcVolumePotEnabled");
+                        if (cJSON_IsBool(pot_en)) g_cfg.adc_pot_enabled = cJSON_IsTrue(pot_en);
+                        cJSON *pot_gpio = cJSON_GetObjectItem(hw, "adcVolumePotGpio");
+                        if (cJSON_IsNumber(pot_gpio) && pot_gpio->valueint >= 16 && pot_gpio->valueint <= 23) {
+                            g_cfg.adc_pot_gpio = pot_gpio->valueint;
+                        }
                         const char *enc = cJSON_GetStringValue(cJSON_GetObjectItem(hw, "audioEncryptionMode"));
                         const char *psk = cJSON_GetStringValue(cJSON_GetObjectItem(hw, "audioEncryptionKey"));
                         if (enc && strcmp(enc, "aes-128-gcm") == 0 && psk && psk[0]) {
@@ -3779,6 +3872,37 @@ static void ws_event_handler(void *arg, esp_event_base_t base, int32_t id, void 
                             g_cfg.enc_enabled = false;
                         }
                     }
+                }
+            }
+            /* Sync 4 freely configurable buttons + pageCount from Panel Config */
+            cJSON *pg_counts = st ? cJSON_GetObjectItem(st, "panelPageCounts") : NULL;
+            cJSON *my_pgs = pg_counts ? cJSON_GetObjectItem(pg_counts, g_cfg.channel_id) : NULL;
+            cJSON *pc_item = my_pgs ? cJSON_GetObjectItem(my_pgs, DEFAULT_PANEL_PROFILE) : NULL;
+            if (cJSON_IsNumber(pc_item) && pc_item->valueint >= 1 && pc_item->valueint <= 8) {
+                g_cfg.page_count = pc_item->valueint;
+                if (g_cfg.active_page >= g_cfg.page_count) g_cfg.active_page = 0;
+            }
+            cJSON *pl_all = st ? cJSON_GetObjectItem(st, "panelProfileLayouts") : NULL;
+            cJSON *my_pl = pl_all ? cJSON_GetObjectItem(pl_all, g_cfg.channel_id) : NULL;
+            cJSON *keys = my_pl ? cJSON_GetObjectItem(my_pl, DEFAULT_PANEL_PROFILE) : NULL;
+            if (cJSON_IsArray(keys)) {
+                cJSON *k = NULL;
+                cJSON_ArrayForEach(k, keys) {
+                    int page = 0;
+                    cJSON *jp = cJSON_GetObjectItem(k, "page");
+                    if (cJSON_IsNumber(jp)) page = jp->valueint;
+                    if (page != g_cfg.active_page) continue;
+                    cJSON *js = cJSON_GetObjectItem(k, "slot");
+                    if (!cJSON_IsNumber(js) || js->valueint < 0 || js->valueint >= NUM_PANEL_BTNS) continue;
+                    int s = js->valueint;
+                    const char *act = cJSON_GetStringValue(cJSON_GetObjectItem(k, "action"));
+                    const char *tid = cJSON_GetStringValue(cJSON_GetObjectItem(k, "targetId"));
+                    const char *lbl = cJSON_GetStringValue(cJSON_GetObjectItem(k, "customLabel"));
+                    const char *col = cJSON_GetStringValue(cJSON_GetObjectItem(k, "customColor"));
+                    strncpy(g_cfg.btn_actions[s], act ? act : "channel", 23);
+                    strncpy(g_cfg.target_ids[s], tid ? tid : "", 31);
+                    strncpy(g_cfg.target_labels[s], lbl ? lbl : (tid ? tid : "BTN"), 15);
+                    if (col) g_cfg.target_colors[s] = hex_to_rgb565(col, g_cfg.target_colors[s]);
                 }
             }
             g_ui_dirty = true;
@@ -3812,54 +3936,103 @@ static void start_mdns(void) {
 }
 
 /* --------------------------------------------------------------------------
- * Tactile Button Scanner & UI Refresh Task
+ * 4 Freely Configurable Buttons + Optional ADC1 Volume Pot (GPIO16..23) + UI
  * -------------------------------------------------------------------------- */
 static void buttons_ui_task(void *arg) {
-    const int pins[6] = { PIN_BTN_TALK1, PIN_BTN_TALK2, PIN_BTN_LISTEN, PIN_BTN_VOL_UP, PIN_BTN_VOL_DN, PIN_BTN_MENU };
-    int last[6] = { 1, 1, 1, 1, 1, 1 };
+    const int pins[NUM_PANEL_BTNS] = { PIN_BTN_1, PIN_BTN_2, PIN_BTN_3, PIN_BTN_4 };
+    int last[NUM_PANEL_BTNS] = { 1, 1, 1, 1 };
     gpio_config_t io = {
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
         .pin_bit_mask = 0,
     };
-    for (int i = 0; i < 6; i++) io.pin_bit_mask |= (1ULL << pins[i]);
+    for (int i = 0; i < NUM_PANEL_BTNS; i++) io.pin_bit_mask |= (1ULL << pins[i]);
     gpio_config(&io);
+
+    /* Configure ADC1 for optional 10 kOhm linear volume pot (GPIO16=ADC1_CH0 .. GPIO23=ADC1_CH7) */
+    adc_oneshot_unit_handle_t adc_handle = NULL;
+    adc_channel_t pot_ch = (adc_channel_t)((g_cfg.adc_pot_gpio >= 16 && g_cfg.adc_pot_gpio <= 23)
+                                           ? (g_cfg.adc_pot_gpio - 16) : 0);
+    if (g_cfg.adc_pot_enabled) {
+        adc_oneshot_unit_init_cfg_t unit_cfg = { .unit_id = ADC_UNIT_1 };
+        if (adc_oneshot_new_unit(&unit_cfg, &adc_handle) == ESP_OK) {
+            adc_oneshot_chan_cfg_t ch_cfg = {
+                .atten = ADC_ATTEN_DB_12,
+                .bitwidth = ADC_BITWIDTH_12,
+            };
+            adc_oneshot_config_channel(adc_handle, pot_ch, &ch_cfg);
+        }
+    }
+    float pot_ema = (float)g_cfg.master_volume_pct;
+    int last_sent_vol = g_cfg.master_volume_pct;
 
     int tick = 0;
     while (1) {
-        for (int i = 0; i < 6; i++) {
+        /* Poll 4 configurable buttons using live Panel Config mappings */
+        for (int i = 0; i < NUM_PANEL_BTNS; i++) {
             int cur = gpio_get_level(pins[i]);
             if (cur == 0 && last[i] == 1) {
-                char msg[160];
-                if (i == 0 || i == 1) {
-                    g_cfg.active_slot = i;
-                    g_cfg.talking = !g_cfg.talking;
-                    snprintf(msg, sizeof(msg),
-                             "{\\"type\\":\\"crosspoint:talk\\",\\"sourceId\\":\\"%s\\",\\"destId\\":\\"%s\\",\\"active\\":%s}",
-                             g_cfg.channel_id, g_cfg.target_ids[i], g_cfg.talking ? "true" : "false");
-                    ws_send_json(msg);
-                } else if (i == 2) {
-                    g_cfg.listen_muted = !g_cfg.listen_muted;
-                    snprintf(msg, sizeof(msg),
-                             "{\\"type\\":\\"crosspoint:set\\",\\"sourceId\\":\\"%s\\",\\"destId\\":\\"%s\\",\\"muted\\":%s}",
-                             g_cfg.target_ids[g_cfg.active_slot], g_cfg.channel_id, g_cfg.listen_muted ? "true" : "false");
-                    ws_send_json(msg);
-                } else if (i == 3 || i == 4) {
-                    g_cfg.master_volume_pct += (i == 3 ? 5 : -5);
+                char msg[192];
+                const char *act = g_cfg.btn_actions[i];
+                const char *tid = g_cfg.target_ids[i];
+                if (strcmp(act, "volume-up") == 0 || strcmp(act, "volume-down") == 0) {
+                    g_cfg.master_volume_pct += (strcmp(act, "volume-up") == 0 ? 5 : -5);
                     if (g_cfg.master_volume_pct > 100) g_cfg.master_volume_pct = 100;
                     if (g_cfg.master_volume_pct < 0) g_cfg.master_volume_pct = 0;
                     es8311_set_hw_volume(g_cfg.master_volume_pct);
-                    cfg_save_nvs();
                     snprintf(msg, sizeof(msg),
-                             "{\\"type\\":\\"panel:setMasterVolume\\",\\"channelId\\":\\"%s\\",\\"volumePct\\":%d}",
+                             "{\\"type\\":\\"panel:setMasterVolume\\",\\"panelId\\":\\"%s\\",\\"volumePct\\":%d}",
                              g_cfg.channel_id, g_cfg.master_volume_pct);
                     ws_send_json(msg);
-                } else if (i == 5) {
-                    g_cfg.active_slot = (g_cfg.active_slot + 1) % g_cfg.target_count;
+                } else if (strcmp(act, "page-next") == 0 || strcmp(act, "page-prev") == 0) {
+                    int delta = strcmp(act, "page-next") == 0 ? 1 : -1;
+                    int pc = g_cfg.page_count > 0 ? g_cfg.page_count : 1;
+                    g_cfg.active_page = (g_cfg.active_page + delta + pc) % pc;
+                } else if (strcmp(act, "listen-only") == 0 && tid[0]) {
+                    g_cfg.listen_muted = !g_cfg.listen_muted;
+                    snprintf(msg, sizeof(msg),
+                             "{\\"type\\":\\"crosspoint:set\\",\\"sourceId\\":\\"%s\\",\\"destId\\":\\"%s\\",\\"muted\\":%s}",
+                             tid, g_cfg.channel_id, g_cfg.listen_muted ? "true" : "false");
+                    ws_send_json(msg);
+                } else if (strcmp(act, "all-mute") == 0) {
+                    g_cfg.listen_muted = !g_cfg.listen_muted;
+                    snprintf(msg, sizeof(msg),
+                             "{\\"type\\":\\"channel:update\\",\\"channelId\\":\\"%s\\",\\"patch\\":{\\"isMuted\\":%s}}",
+                             g_cfg.channel_id, g_cfg.listen_muted ? "true" : "false");
+                    ws_send_json(msg);
+                } else if (tid[0]) {
+                    g_cfg.active_slot = i;
+                    g_cfg.btn_talking[i] = !g_cfg.btn_talking[i];
+                    g_cfg.talking = g_cfg.btn_talking[i];
+                    snprintf(msg, sizeof(msg),
+                             "{\\"type\\":\\"crosspoint:talk\\",\\"sourceId\\":\\"%s\\",\\"destId\\":\\"%s\\",\\"active\\":%s}",
+                             g_cfg.channel_id, tid, g_cfg.btn_talking[i] ? "true" : "false");
+                    ws_send_json(msg);
                 }
                 g_ui_dirty = true;
             }
             last[i] = cur;
+        }
+
+        /* Optional ADC1 linear volume pot with EMA smoothing + +/-2% deadband */
+        if (g_cfg.adc_pot_enabled && adc_handle && (tick % 3 == 0)) {
+            int raw = 0;
+            if (adc_oneshot_read(adc_handle, pot_ch, &raw) == ESP_OK) {
+                float pct = (raw / 4095.0f) * 100.0f;
+                pot_ema = (pot_ema * 0.72f) + (pct * 0.28f);
+                int rounded = (int)(pot_ema + 0.5f);
+                if (abs(rounded - last_sent_vol) >= 2) {
+                    last_sent_vol = rounded;
+                    g_cfg.master_volume_pct = rounded;
+                    es8311_set_hw_volume(rounded);
+                    char msg[128];
+                    snprintf(msg, sizeof(msg),
+                             "{\\"type\\":\\"panel:setMasterVolume\\",\\"panelId\\":\\"%s\\",\\"volumePct\\":%d}",
+                             g_cfg.channel_id, rounded);
+                    ws_send_json(msg);
+                    g_ui_dirty = true;
+                }
+            }
         }
 
         if (g_ui_dirty || (++tick % 5 == 0)) {
@@ -3945,13 +4118,15 @@ void app_main(void) {
 | **Main Board** | Waveshare **ESP32-P4-ETH** | Dual-core RISC-V 400 MHz, 32 MB PSRAM, 10/100 RJ45, **onboard ES8311 codec**, mic & MX1.25 speaker header |
 | **PoE Module** | Waveshare **PoE Module (802.3af)** | Clips onto the board's dedicated PoE header so one Ethernet cable carries power + audio + control |
 | **Display & Buttons** | **240×240 ST7789 IPS SPI Display + Independent Button Module** | Amazon UK \`B0HS2RRB92\` — 3.3 V logic, SPI TFT + tactile keys |
-| **Speaker** | 8 Ω 2 W mini speaker w/ **MX1.25 2-pin** plug | Plugs directly into the onboard ES8311 amplifier header |
+| **Audio Option A** | **Built-in ES8311 Mic & 8 Ω 2 W Speaker** | Uses onboard MIC1 + MX1.25 2-pin speaker header (\`internal-codec\`) |
+| **Audio Option B** | **USB Headset (USB-C OTG Host)** | Plug directly into native USB 2.0 OTG port (\`GPIO24\` D− / \`GPIO25\` D+, \`usb-headset\`) |
+| **Volume Pot** *(optional)* | **10 kΩ linear taper potentiometer** | Wiper → \`GPIO16 (ADC1_CH0)\` with 0.1 µF decoupling cap to GND |
 | **Hardware** | 4× M2.5×6 mm self-tapping + 4× M3×12 mm screws | For PCB standoffs and closing the 3D-printed enclosure |
 
-## 2. Wiring Table (Display & Buttons → Waveshare 2×20 GPIO Header)
+## 2. Wiring Table (Display, 4 Configurable Buttons, USB Headset & ADC Pot)
 > **Note:** Check the silkscreen labels on your exact 240×240 display/button module revision before powering on — pin order varies between batches. **Power the display from 3.3 V only.**
 
-| Display / Button Pin | ESP32-P4-ETH GPIO | Function |
+| Display / Control Pin | ESP32-P4-ETH GPIO | Function |
 | --- | --- | --- |
 | VCC | **3V3** | Logic & backlight power (3.3 V) |
 | GND | **GND** | Common ground |
@@ -3959,16 +4134,18 @@ void app_main(void) {
 | SDA / MOSI | **GPIO 21** | SPI2 MOSI |
 | DC / RS | **GPIO 22** | Data / Command |
 | RES / RST | **GPIO 23** | Display Reset |
-| BLK / LED | **GPIO 24** | Backlight Enable |
-| CS *(if present)* | Optional (\`PIN_LCD_CS\`) | Set GPIO in \`korsak_esp32p4.c\` or leave tie to GND if module has no CS |
-| BTN_TALK1 | **GPIO 26** | Active-LOW to GND (\`INPUT_PULLUP\`) |
-| BTN_TALK2 | **GPIO 27** | Active-LOW to GND (\`INPUT_PULLUP\`) |
-| BTN_LISTEN | **GPIO 28** | Active-LOW to GND (\`INPUT_PULLUP\`) |
-| BTN_VOL+ | **GPIO 29** | Active-LOW to GND (\`INPUT_PULLUP\`) |
-| BTN_VOL− | **GPIO 30** | Active-LOW to GND (\`INPUT_PULLUP\`) |
-| BTN_MENU | **GPIO 32** | Active-LOW to GND (\`INPUT_PULLUP\`) |
+| BLK / LED | **GPIO 33** | Backlight Enable *(kept off GPIO24 so USB OTG stays free!)* |
+| CS *(if present)* | Optional (\`PIN_LCD_CS\`) | Set GPIO in \`korsak_esp32p4.c\` or tie to GND if module has no CS |
+| **KEY 1** | **GPIO 26** | Freely configurable button #1 (Panel Config) |
+| **KEY 2** | **GPIO 27** | Freely configurable button #2 (Panel Config) |
+| **KEY 3** | **GPIO 28** | Freely configurable button #3 (Panel Config) |
+| **KEY 4** | **GPIO 29** | Freely configurable button #4 (Panel Config) |
+| **VOL POT Wiper** *(opt.)* | **GPIO 16 (ADC1_CH0)** | 10 kΩ linear pot: Outer lugs → 3V3 & GND, Wiper → GPIO16 |
+| **USB Headset** *(opt.)* | **GPIO 24 (D−) / GPIO 25 (D+)** | Native USB 2.0 OTG port (separate from CH343P debug USB-C) |
 
-*(Reserved pins on the Waveshare ESP32-P4-ETH — do not reuse for buttons: Ethernet EMAC MDC=31 / MDIO=52 / PHY_RST=51, onboard ES8311 I2C=7/8 & I2S=9/10/11/12/13, PA_EN=53.)*
+*(Spare **ADC1** inputs if you move the pot or add extra controls: \`GPIO16=CH0, GPIO17=CH1, GPIO18=CH2, GPIO19=CH3\`. Note that \`GPIO20–23\` are shared with ADC1_CH4–7 but used by the SPI LCD above.)*
+
+*(Reserved pins on the Waveshare ESP32-P4-ETH — do not reuse: Ethernet EMAC MDC=31 / MDIO=52 / PHY_RST=51, onboard ES8311 I2C=7/8 & I2S=9/10/11/12/13, PA_EN=53, USB OTG D−=24 / D+=25.)*
 
 ## 3. Build & Flash (ESP-IDF v5.4+)
 \`\`\`bash
@@ -4036,14 +4213,20 @@ lcd_win_h = 29.0;
 lcd_cx    = -26;   // Shifted left of center; buttons sit on right side
 lcd_cy    = 4;
 
-// --- 6x Tactile Button Cutouts (2x3 grid on right side of front panel) ---
+// --- 4x Freely Configurable Tactile Button Cutouts (2x2 grid on right side) ---
 btn_d      = 7.2;  // Button cap diameter + 0.4 mm clearance
 btn_cols   = 2;
-btn_rows   = 3;
+btn_rows   = 2;
 btn_pitch_x = 18;
 btn_pitch_y = 18;
-btn_origin_x = 18;
-btn_origin_y = -18;
+btn_origin_x = 16;
+btn_origin_y = -12;
+
+// --- Optional 10k Linear Volume Potentiometer Cutout (GPIO16 / ADC1_CH0) ---
+enable_pot_hole = true;
+pot_d  = 7.2;
+pot_cx = 43;
+pot_cy = 24;
 
 // --- Waveshare ESP32-P4-ETH PCB Standoffs (mm, measure revision spacing if needed) ---
 pcb_hole_dx = 68;
@@ -4109,10 +4292,16 @@ module front_shell() {
         translate([lcd_cx - (lcd_win_w+2)/2, lcd_cy - (lcd_win_h+2)/2, -0.2])
             cube([lcd_win_w + 2, lcd_win_h + 2, 1.0]);
 
-        // 6 tactile button holes (Talk1, Talk2, Listen, Vol+, Vol-, Menu)
+        // 4 freely configurable tactile button holes (2x2 grid)
         for (c = [0 : btn_cols - 1], r = [0 : btn_rows - 1]) {
             translate([btn_origin_x + c * btn_pitch_x, btn_origin_y + r * btn_pitch_y, -0.5])
                 cylinder(h = wall + 2, d = btn_d);
+        }
+
+        // Optional ADC1 volume potentiometer bushing hole (GPIO16 / ADC1_CH0)
+        if (enable_pot_hole) {
+            translate([pot_cx, pot_cy, -0.5])
+                cylinder(h = wall + 2, d = pot_d);
         }
 
         // Speaker grille + onboard MEMS mic pinhole

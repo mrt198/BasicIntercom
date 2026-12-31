@@ -78,6 +78,14 @@ export interface SourceDspConfig {
     suppressionDb: number; // -36 to -6
     referenceSourceId?: string;
   };
+  gate?: {
+    enabled: boolean;
+    thresholdDb: number;   // -72 to -6
+    rangeDb: number;       // -60 to 0 (attenuation depth when closed)
+    attackMs: number;      // 0.5 to 50
+    holdMs: number;        // 10 to 500
+    releaseMs: number;     // 20 to 1000
+  };
 }
 
 export function createDefaultSourceDsp(): SourceDspConfig {
@@ -119,6 +127,14 @@ export function createDefaultSourceDsp(): SourceDspConfig {
       tailLengthMs: 128,
       suppressionDb: -18,
       referenceSourceId: '',
+    },
+    gate: {
+      enabled: false,
+      thresholdDb: -42,
+      rangeDb: -36,
+      attackMs: 4,
+      holdMs: 80,
+      releaseMs: 160,
     },
   };
 }
@@ -238,6 +254,8 @@ export interface HardwareAudioConfig {
   audioEncryptionMode?: AudioEncryptionMode;
   audioEncryptionKey?: string;
   masterVolumePct?: number;
+  adcVolumePotEnabled?: boolean;
+  adcVolumePotGpio?: number;
   ptpDomain: number;
   networkInterface: string;
   lastAutoConfiguredAt?: number;
@@ -377,6 +395,9 @@ export interface IntercomChannel {
   aes67DaemonSinkId?: number;
   // Hardware SBC / Stream Deck local audio device & AES67 transceiver settings
   hardwareAudio?: HardwareAudioConfig;
+  // Permanent speak / permanent listen assignments (always-on talk / receive routes)
+  permanentSpeakIds?: string[];
+  permanentListenIds?: string[];
   // Opus specifics (virtual panels)
   opusBitrateKbps?: number;
   opusFrameMs?: 10 | 20 | 40;
@@ -618,6 +639,7 @@ export interface SavedConfigData {
   panelProfileLayouts: Record<string, Partial<Record<PanelProfileId, PanelKeyConfig[]>>>;
   panelAssignedProfile: Record<string, PanelProfileId>;
   panelEncoderConfigs: Record<string, Partial<Record<PanelProfileId, Record<string, string>>>>;
+  panelPageCounts?: Record<string, Partial<Record<PanelProfileId, number>>>;
   generalSettings?: Partial<GeneralSettings>;
   mdnsConfig?: Partial<MdnsDiscoveryConfig>;
   nmosConfig?: Partial<Pick<NmosServerConfig, 'enabled' | 'registryUrl' | 'queryUrl' | 'nodeLabel' | 'apiVersion' | 'heartbeatIntervalSec' | 'autoRegister'>>;
@@ -660,6 +682,7 @@ export interface ReplyRecord {
 
 export interface PanelKeyConfig {
   slot: number;
+  page?: number;          // 0-indexed panel page (0 / undefined = Page 1)
   targetId: string;       // Channel ID to talk/listen to (empty when action !== 'channel' / channel-mode actions)
   mode: PanelKeyMode;
   action?: PanelKeyAction;
@@ -766,6 +789,7 @@ export interface IntercomState {
   panelProfileLayouts: Record<string, Partial<Record<PanelProfileId, PanelKeyConfig[]>>>; // station -> profile -> keys
   panelAssignedProfile: Record<string, PanelProfileId>; // station -> default/pinned profile
   panelEncoderConfigs: Record<string, Partial<Record<PanelProfileId, Record<string, string>>>>; // station -> profile -> encoderId -> fn
+  panelPageCounts?: Record<string, Partial<Record<PanelProfileId, number>>>; // station -> profile -> page count (default 1)
   swapLog: EngineSwapEvent[];
   peers: ConnectedPeer[];
   ptpGrandmaster: {
@@ -821,7 +845,8 @@ export type ClientMessage =
   | { type: 'crosspoint:talk'; sourceId: string; destId: string; active: boolean }
   | { type: 'crosspoint:clear'; sourceId: string; destId: string }
   | { type: 'panel:setKey'; panelId: string; key: PanelKeyConfig; profileId?: PanelProfileId }
-  | { type: 'panel:setLayout'; panelId: string; profileId: PanelProfileId; keys: PanelKeyConfig[]; encoderConfig?: Record<string, string> }
+  | { type: 'panel:setLayout'; panelId: string; profileId: PanelProfileId; keys: PanelKeyConfig[]; encoderConfig?: Record<string, string>; pageCount?: number }
+  | { type: 'panel:setPageCount'; panelId: string; profileId: PanelProfileId; pageCount: number }
   | { type: 'panel:setProfile'; panelId: string; profileId: PanelProfileId }
   | { type: 'panel:setHardwareAudio'; panelId: string; hardwareAudio: HardwareAudioConfig; autoConfigureServer?: boolean }
   | { type: 'panel:setMasterVolume'; panelId: string; volumePct: number }

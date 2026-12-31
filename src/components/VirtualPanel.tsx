@@ -262,10 +262,25 @@ export function VirtualPanel({
 
   const activeProfileId: PanelProfileId = formFactor === 'mobile' ? 'virtual-mobile' : 'virtual-desktop';
   const activePanel = state.channels.find((c) => c.id === activePanelId) || panelChannels[0];
-  const keys =
+  const allKeys =
     (activePanel && state.panelProfileLayouts?.[activePanel.id]?.[activeProfileId]) ||
     (activePanel && state.panelLayouts[activePanel.id]) ||
     [];
+  const pageCount = Math.max(
+    1,
+    Math.min(8, (activePanel && state.panelPageCounts?.[activePanel.id]?.[activeProfileId]) || 1)
+  );
+  const [activePage, setActivePage] = useState(0);
+  useEffect(() => {
+    setActivePage(0);
+  }, [activePanel?.id, activeProfileId]);
+  useEffect(() => {
+    if (activePage >= pageCount) setActivePage(Math.max(0, pageCount - 1));
+  }, [activePage, pageCount]);
+  const keys = useMemo(
+    () => allKeys.filter((k) => (k.page ?? 0) === activePage),
+    [allKeys, activePage]
+  );
   const replyRecord = activePanel ? state.replyHistory[activePanel.id] : undefined;
 
   // Detect whether any IFB crosspoint is actively dimming PGM-1
@@ -1261,10 +1276,72 @@ export function VirtualPanel({
             </div>
           </div>
 
+          {/* Permanent Speak/Listen indicators & Multi-Page Tabs */}
+          {((activePanel.permanentSpeakIds?.length || 0) > 0 ||
+            (activePanel.permanentListenIds?.length || 0) > 0 ||
+            pageCount > 1) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-[#1e252e]">
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                {(activePanel.permanentSpeakIds || []).map((id) => {
+                  const ch = state.channels.find((c) => c.id === id);
+                  return (
+                    <span key={`ps-${id}`} className="px-2 py-0.5 rounded border border-[#ef4444]/60 bg-[#2a1215] text-[#fca5a5]">
+                      PERM TALK · {ch?.label || id}
+                    </span>
+                  );
+                })}
+                {(activePanel.permanentListenIds || []).map((id) => {
+                  const ch = state.channels.find((c) => c.id === id);
+                  return (
+                    <span key={`pl-${id}`} className="px-2 py-0.5 rounded border border-[#22c55e]/60 bg-[#0c2317] text-[#86efac]">
+                      PERM LISTEN · {ch?.label || id}
+                    </span>
+                  );
+                })}
+              </div>
+              {pageCount > 1 && (
+                <div className="flex items-center gap-1.5">
+                  {Array.from({ length: pageCount }).map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setActivePage(idx)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-mono border cursor-pointer ${
+                        activePage === idx
+                          ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#fde68a] font-semibold'
+                          : 'bg-[#0b0e11] border-[#232a33] text-[#94a3b8] hover:text-[#f8fafc]'
+                      }`}
+                    >
+                      PG {idx + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* OLED Key Grid (Riedel RSP-1216HL style) */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
             {keys.map((k) => {
               const action = k.action ?? (k.targetId ? 'channel' : 'empty');
+              if (action === 'page-prev' || action === 'page-next') {
+                const delta = action === 'page-next' ? 1 : -1;
+                return (
+                  <button
+                    key={`sys-${k.slot}`}
+                    type="button"
+                    onClick={() => setActivePage((p) => (p + delta + pageCount) % pageCount)}
+                    className="relative flex flex-col items-center justify-center gap-2 rounded-md border border-[#38bdf8]/60 bg-[#0d2231] hover:bg-[#123045] p-4 cursor-pointer text-[#bae6fd]"
+                  >
+                    <div className="font-mono text-sm font-bold">
+                      {k.customLabel || (action === 'page-next' ? 'PAGE +' : 'PAGE -')}
+                    </div>
+                    <div className="font-mono text-[11px] opacity-80">
+                      Page {activePage + 1} / {pageCount}
+                    </div>
+                  </button>
+                );
+              }
               if (action === 'volume-up' || action === 'volume-down') {
                 const delta = action === 'volume-up' ? 5 : -5;
                 const scBadge = shortcutCfg.enabled ? formatShortcutBadge(shortcutCfg.bindings[getKeyActionId(k)]) : '';
@@ -1697,9 +1774,44 @@ export function VirtualPanel({
               </button>
             </div>
 
+            {pageCount > 1 && (
+              <div className="flex items-center gap-1.5 pb-1">
+                {Array.from({ length: pageCount }).map((_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setActivePage(idx)}
+                    className={`flex-1 py-1 rounded text-[11px] font-mono border cursor-pointer ${
+                      activePage === idx
+                        ? 'bg-[#f59e0b]/20 border-[#f59e0b] text-[#fde68a] font-semibold'
+                        : 'bg-[#0b0e11] border-[#232a33] text-[#94a3b8]'
+                    }`}
+                  >
+                    PG {idx + 1}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="flex flex-col gap-2.5 max-h-[420px] overflow-y-auto pr-0.5">
               {keys.map((k) => {
                 const action = k.action ?? (k.targetId ? 'channel' : 'empty');
+                if (action === 'page-prev' || action === 'page-next') {
+                  const delta = action === 'page-next' ? 1 : -1;
+                  return (
+                    <button
+                      key={`mob-sys-${k.slot}`}
+                      type="button"
+                      onClick={() => setActivePage((p) => (p + delta + pageCount) % pageCount)}
+                      className="w-full min-h-[48px] px-3.5 py-2.5 rounded-lg border border-[#38bdf8]/60 bg-[#0d2231] flex items-center justify-between text-xs font-mono font-bold text-[#bae6fd] cursor-pointer"
+                    >
+                      <span>{k.customLabel || (action === 'page-next' ? 'PAGE +' : 'PAGE -')}</span>
+                      <span>
+                        {activePage + 1} / {pageCount}
+                      </span>
+                    </button>
+                  );
+                }
                 if (action === 'volume-up' || action === 'volume-down') {
                   const delta = action === 'volume-up' ? 5 : -5;
                   return (

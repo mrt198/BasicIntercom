@@ -94,7 +94,7 @@ function writeFileWithMode(filePath: string, content: string, mode = 0o644) {
 function stageDocs(destDocsDir: string) {
   const cwd = process.cwd();
   fs.mkdirSync(path.join(destDocsDir, 'images'), { recursive: true });
-  for (const docName of ['README.md', 'USER_MANUAL.md']) {
+  for (const docName of ['README.md', 'PANELS.md', 'USER_MANUAL.md']) {
     const src = path.join(cwd, docName);
     if (fs.existsSync(src)) {
       fs.copyFileSync(src, path.join(destDocsDir, docName));
@@ -299,6 +299,7 @@ Recommended Runtime Packages:
 
 Documentation & Screenshots:
   /usr/local/share/korsak/docs/README.md
+  /usr/local/share/korsak/docs/PANELS.md
   /usr/local/share/korsak/docs/USER_MANUAL.md
   /usr/local/share/korsak/docs/images/*.svg
 `,
@@ -530,6 +531,7 @@ Post-install steps:
 
 Documentation & Screenshots:
   /usr/local/share/korsak-sbc-panel/docs/README.md
+  /usr/local/share/korsak-sbc-panel/docs/PANELS.md
   /usr/local/share/korsak-sbc-panel/docs/USER_MANUAL.md
   /usr/local/share/korsak-sbc-panel/docs/images/*.svg
 `,
