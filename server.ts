@@ -1298,10 +1298,57 @@ let mdnsConfig: MdnsDiscoveryConfig = {
   serviceName: 'Korsak Intercom Core',
   browseIntervalSec: 30,
 };
+const HARDWARE_PANELS_STORE_PATH = path.resolve(process.cwd(), 'data', 'hardware-panels.json');
 // Maps discovered hardware panel ID (mDNS / hostname ID) -> assigned Panel Port channel ID
 const hardwarePanelBindings = new Map<string, string>();
 // Hardware panel IDs explicitly authorized by an authenticated operator via Assign / Create Port
 const trustedHardwarePanels = new Set<string>();
+
+function loadHardwarePanelStore() {
+  try {
+    if (!fs.existsSync(HARDWARE_PANELS_STORE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(HARDWARE_PANELS_STORE_PATH, 'utf8')) as {
+      trusted?: string[];
+      bindings?: Record<string, string>;
+    };
+    if (Array.isArray(raw.trusted)) {
+      for (const id of raw.trusted) {
+        if (typeof id === 'string' && id.trim()) trustedHardwarePanels.add(id.trim());
+      }
+    }
+    if (raw.bindings && typeof raw.bindings === 'object') {
+      for (const [k, v] of Object.entries(raw.bindings)) {
+        if (typeof k === 'string' && typeof v === 'string' && k.trim() && v.trim()) {
+          hardwarePanelBindings.set(k.trim(), v.trim());
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt/unreadable pairing store
+  }
+}
+
+function saveHardwarePanelStore() {
+  try {
+    fs.mkdirSync(path.dirname(HARDWARE_PANELS_STORE_PATH), { recursive: true });
+    const bindings: Record<string, string> = {};
+    for (const [k, v] of hardwarePanelBindings.entries()) bindings[k] = v;
+    const payload = JSON.stringify(
+      {
+        trusted: [...trustedHardwarePanels],
+        bindings,
+        updatedAt: new Date().toISOString(),
+      },
+      null,
+      2
+    );
+    fs.writeFileSync(HARDWARE_PANELS_STORE_PATH, payload, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // ignore write errors
+  }
+}
+
+loadHardwarePanelStore();
 
 function createHardwarePanelSession(hardwarePanelId: string, boundChannelId?: string): PanelUserSummary {
   return {
@@ -2044,6 +2091,10 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           };
           if (trustedHardwarePanels.has(hwId)) {
             entryRef.user = createHardwarePanelSession(hwId, hardwarePanelBindings.get(hwId));
+            if (entryRef.ws.readyState === WebSocket.OPEN) {
+              entryRef.ws.send(JSON.stringify({ type: 'state:init', state, yourPeerId: peerId } satisfies ServerMessage));
+              entryRef.ws.send(JSON.stringify({ type: 'sip:state', sip: sipState } satisfies ServerMessage));
+            }
           } else {
             entryRef.ws.send(
               JSON.stringify({
@@ -2960,8 +3011,10 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           }
         }
         if (effDb === null) continue;
-        const totalDb = effDb + srcInGain + (dest.outputGainDb || 0);
-        aes67Bridge.sendBrowserPcmToPanel(dest.id, msg.pcmBase64, sr, Math.min(1.8, dbToLinear(totalDb)), srcId);
+        // Hardware panels apply hw.outputGainDb locally on playback — avoid double-applying it here
+        // and clamp server mix gain at unity (1.0 / 0 dB) so AES67 TX never clips above 0 dBFS.
+        const totalDb = effDb + srcInGain;
+        aes67Bridge.sendBrowserPcmToPanel(dest.id, msg.pcmBase64, sr, Math.min(1.0, dbToLinear(totalDb)), srcId);
       }
       break;
     }
@@ -4381,6 +4434,7 @@ async function startServer() {
     }
     trustedHardwarePanels.add(rawId);
     hardwarePanelBindings.set(rawId, ch.id);
+    saveHardwarePanelStore();
     mdnsService.markPanelLinked(rawId, ch.id, false);
     res.json({ channel: ch, status: mdnsService.getStatus() });
   });
@@ -4401,6 +4455,7 @@ async function startServer() {
     }
     trustedHardwarePanels.add(rawId);
     hardwarePanelBindings.set(rawId, targetCh.id);
+    saveHardwarePanelStore();
     mdnsService.markPanelLinked(rawId, targetCh.id, false);
     const discovered = mdnsService.getDiscoveredPanels().find((p) => p.id === rawId);
     if (discovered && body.updateProfile !== false && discovered.profileId in PANEL_PROFILE_MAP) {

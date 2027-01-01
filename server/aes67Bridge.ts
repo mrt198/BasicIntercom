@@ -61,6 +61,8 @@ interface TxStreamState {
   tailDrainPackets: number;
   lateSnaps: number;
   driftSnaps: number;
+  peakAbs: number;
+  softLimitedSamples: number;
   lastInputRate: number;
   lastIngressAt: number;
   maxFrameGapMs: number;
@@ -356,7 +358,11 @@ export class Aes67BridgeService {
         tx.inUnderrunGap = false;
         for (let i = 0; i < TX_PACKET_SAMPLES_48K; i++) {
           const idx = (tx.readSample + i) % TX_RING_SAMPLES;
-          outFrame[i] = softLimitSample(tx.ring[idx]);
+          const rawVal = tx.ring[idx];
+          const absRaw = Math.abs(rawVal);
+          if (absRaw > tx.peakAbs) tx.peakAbs = absRaw;
+          if (absRaw > 0.82) tx.softLimitedSamples += 1;
+          outFrame[i] = softLimitSample(rawVal);
           tx.ring[idx] = 0; // clear slot after reading so future writes mix cleanly
         }
         tx.lastOutSample = outFrame[TX_PACKET_SAMPLES_48K - 1];
@@ -503,6 +509,8 @@ export class Aes67BridgeService {
             tailDrainPackets: 0,
             lateSnaps: 0,
             driftSnaps: 0,
+            peakAbs: 0,
+            softLimitedSamples: 0,
             lastInputRate: RTP_SAMPLE_RATE,
             lastIngressAt: 0,
             maxFrameGapMs: 0,
@@ -794,6 +802,8 @@ export class Aes67BridgeService {
     txInFramesPerSec: number;
     txInSamplesPerSec: number;
     txMaxFrameGapMs: number;
+    txPeakDbfs: number;
+    txSoftLimitedSamples: number;
   }> {
     const now = Date.now();
     const ids = new Set([...this.rxSockets.keys(), ...this.txStates.keys()]);
@@ -803,6 +813,8 @@ export class Aes67BridgeService {
       const ws = this.wsFallbackLevels.get(channelId);
       const dbfs = rx && now - rx.lastPktAt < 1500 ? rx.lastDbfs : ws && now - ws.at < 1500 ? ws.dbfs : -60;
       const bufferedSamples = tx ? Math.max(0, tx.maxWriteSample - tx.readSample) : 0;
+      const peakVal = tx?.peakAbs || 0;
+      const peakDbfs = peakVal > 0.0005 ? Math.max(-60, Math.min(0, 20 * Math.log10(peakVal))) : -60;
       return {
         channelId,
         txMode: rx?.mode || 'unicast',
@@ -826,6 +838,8 @@ export class Aes67BridgeService {
         txInFramesPerSec: tx?.inFramesPerSec || 0,
         txInSamplesPerSec: tx?.inSamplesPerSec || 0,
         txMaxFrameGapMs: tx?.maxFrameGapMs || 0,
+        txPeakDbfs: Number(peakDbfs.toFixed(1)),
+        txSoftLimitedSamples: tx?.softLimitedSamples || 0,
       };
     });
   }
