@@ -5595,53 +5595,103 @@ async function startServer() {
     res.json({ ok: true, firmware: meta });
   });
 
-  const dispatchPanelUpdate = (targetPeerId: string, req: express.Request): { ok: boolean; error?: string } => {
+  const isLoopbackOrWildcardHost = (h: string): boolean => {
+    const clean = h.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    return (
+      !clean ||
+      clean === 'localhost' ||
+      clean === '::1' ||
+      clean === '::' ||
+      clean === '0.0.0.0' ||
+      clean.startsWith('127.')
+    );
+  };
+
+  const dispatchPanelUpdate = (
+    targetPeerId: string,
+    req: express.Request
+  ): { ok: boolean; error?: string; downloadUrl?: string } => {
     const entry = clients.get(targetPeerId);
     if (!entry?.peer || entry.ws.readyState !== WebSocket.OPEN) {
       return { ok: false, error: 'Panel is not connected.' };
     }
-    const fallbackHost = `${mdnsService.getStatus().serverHost}:${mdnsService.getStatus().serverPort}`;
-    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || fallbackHost).split(',')[0].trim();
-    const hostHeader = /^[a-zA-Z0-9._:[\]-]+$/.test(rawHost) ? rawHost : fallbackHost;
+
+    // Prefer the exact local LAN IPv4 of the WebSocket socket the panel connected to
+    const wsSocket = (entry.ws as unknown as { _socket?: { localAddress?: string } })._socket;
+    const rawWsLocal = (wsSocket?.localAddress || '').replace(/^::ffff:/i, '').trim();
+    const wsLocalIp = !isLoopbackOrWildcardHost(rawWsLocal) && VALID_IPV4_RE.test(rawWsLocal) ? rawWsLocal : '';
+
+    const mdnsInfo = mdnsService.getStatus();
+    const fallbackPort = String(PORT || mdnsInfo.serverPort || 3000);
+    const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    const safeRawHost = /^[a-zA-Z0-9._:[\]-]+$/.test(rawHostHeader) ? rawHostHeader : '';
+
+    // Parse host & port cleanly (handles IPv6 [::1]:3000 and IPv4/host:port)
+    let reqHost = safeRawHost;
+    let reqPort = '';
+    if (safeRawHost.startsWith('[')) {
+      const endBracket = safeRawHost.indexOf(']');
+      if (endBracket > 0) {
+        reqHost = safeRawHost.slice(0, endBracket + 1);
+        if (safeRawHost[endBracket + 1] === ':') reqPort = safeRawHost.slice(endBracket + 2);
+      }
+    } else if (safeRawHost.includes(':')) {
+      const idx = safeRawHost.lastIndexOf(':');
+      reqHost = safeRawHost.slice(0, idx);
+      reqPort = safeRawHost.slice(idx + 1);
+    }
+
     const protoHeader = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
-    const baseUrl = `${protoHeader === 'https' ? 'https' : 'http'}://${hostHeader}`;
+    let baseUrl: string;
+    if (reqHost && !isLoopbackOrWildcardHost(reqHost)) {
+      const portPart = reqPort ? `:${reqPort}` : '';
+      baseUrl = `${protoHeader === 'https' ? 'https' : 'http'}://${reqHost}${portPart}`;
+    } else {
+      const lanIp = wsLocalIp || (!isLoopbackOrWildcardHost(mdnsInfo.serverHost) ? mdnsInfo.serverHost : '') || resolveAdvertisedServerIp();
+      const targetPort = !entry.isPanelOnlyPort && reqPort ? reqPort : fallbackPort;
+      baseUrl = `http://${lanIp}:${targetPort}`;
+    }
 
     if (isEsp32Profile(entry.peer.panelProfileId)) {
       const meta = readEsp32FirmwareMeta();
       if (!meta) {
         return { ok: false, error: 'Upload an ESP32-P4 firmware.bin binary first before pushing OTA.' };
       }
+      const downloadUrl = `${baseUrl}/api/panel-updates/esp32-p4/firmware.bin`;
       entry.peer.updateStatus = 'updating';
       entry.peer.updateMessage = `Sending OTA v${meta.version}`;
+      pushEngineLog('info', 'update', `Pushing ESP32-P4 OTA v${meta.version} to ${entry.peer.name} from ${downloadUrl}`);
       entry.ws.send(
         JSON.stringify({
           type: 'panel:update',
           kind: 'esp32-ota',
           targetVersion: meta.version,
-          downloadUrl: `${baseUrl}/api/panel-updates/esp32-p4/firmware.bin`,
+          downloadUrl,
           sha256: meta.sha256,
           sizeBytes: meta.sizeBytes,
         } satisfies ServerMessage)
       );
-      return { ok: true };
+      return { ok: true, downloadUrl };
     }
 
     if (entry.peer.clientType === 'streamdeck' || entry.peer.clientType === 'aes67-bridge') {
       const info = getLatestSbcScriptInfo();
       if (!info) return { ok: false, error: 'Latest SBC panel script unavailable.' };
+      const downloadUrl = `${baseUrl}/api/panel-updates/sbc/korsak_streamdeck.py`;
       entry.peer.updateStatus = 'updating';
       entry.peer.updateMessage = `Sending v${info.version}`;
+      pushEngineLog('info', 'update', `Pushing SBC script v${info.version} to ${entry.peer.name} from ${downloadUrl}`);
       entry.ws.send(
         JSON.stringify({
           type: 'panel:update',
           kind: 'sbc-script',
           targetVersion: info.version,
-          downloadUrl: `${baseUrl}/api/panel-updates/sbc/korsak_streamdeck.py`,
+          downloadUrl,
           sha256: info.sha256,
           sizeBytes: info.sizeBytes,
         } satisfies ServerMessage)
       );
-      return { ok: true };
+      return { ok: true, downloadUrl };
     }
 
     return { ok: false, error: 'This panel type updates automatically via browser refresh.' };
@@ -5656,7 +5706,7 @@ async function startServer() {
     }
     syncPeersList();
     broadcast({ type: 'state:delta', state });
-    res.json({ ok: true });
+    res.json({ ok: true, downloadUrl: result.downloadUrl });
   });
 
   app.post('/api/panels/update-all', (req, res) => {
