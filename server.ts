@@ -1125,7 +1125,7 @@ function broadcast(msg: ServerMessage) {
 const MAX_CHANNELS = 128;
 const MAX_KEYS_PER_LAYOUT = 256;
 const MAX_WS_PAYLOAD_BYTES = 128 * 1024;
-const MAX_WS_MSGS_PER_SEC = 250;
+const MAX_WS_MSGS_PER_SEC = 600;
 const RESTART_COOLDOWN_MS = 5000;
 
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,32}$/;

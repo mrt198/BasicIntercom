@@ -27,8 +27,9 @@ interface RxSocketEntry {
 }
 
 const TX_RING_SAMPLES = 9600; // 200 ms ring buffer @ 48 kHz
-const TX_TARGET_BUFFER_SAMPLES = 2160; // 45 ms jitter cushion (absorbs browser bursts + Wi-Fi/TCP jitter)
-const TX_MAX_BUFFER_SAMPLES = 4800; // 100 ms max lead before re-anchoring source cursor
+const TX_TARGET_BUFFER_SAMPLES = 2160; // 45 ms starting jitter cushion
+const TX_ADAPTIVE_MAX_TARGET = 4320; // 90 ms ceiling if network/browser stalls mid-talk
+const TX_MAX_BUFFER_SAMPLES = 5760; // 120 ms max lead before re-anchoring source cursor
 const TX_UNDERRUN_GRACE_PACKETS = 60; // Keep clock advancing 60 ms with silence on brief jitter gaps
 const TX_DECLICK_SAMPLES = 24; // 0.5 ms linear ramp on underrun/snap boundaries
 
@@ -51,13 +52,24 @@ interface TxStreamState {
   readSample: number;
   maxWriteSample: number;
   underrunPackets: number;
+  adaptiveTargetSamples: number;
   lastOutSample: number;
   // Live diagnostics
   packetsSent: number;
   totalUnderrunPackets: number;
+  realMidStreamUnderruns: number;
+  tailDrainPackets: number;
   lateSnaps: number;
   driftSnaps: number;
   lastInputRate: number;
+  lastIngressAt: number;
+  maxFrameGapMs: number;
+  inWindowStartMs: number;
+  inWindowFrames: number;
+  inWindowSamples: number;
+  inFramesPerSec: number;
+  inSamplesPerSec: number;
+  inUnderrunGap: boolean;
   // Per-source monotonic write cursors so concurrent talkers sum into the same timeline cleanly
   sourceCursors: Map<
     string,
@@ -297,19 +309,27 @@ export class Aes67BridgeService {
       }
       const available = tx.maxWriteSample - tx.readSample;
       if (!tx.primed) {
-        if (available >= TX_TARGET_BUFFER_SAMPLES) {
+        if (available >= tx.adaptiveTargetSamples) {
           tx.primed = true;
           tx.underrunPackets = 0;
+          tx.inUnderrunGap = false;
         } else {
           continue;
         }
       }
       if (available < TX_PACKET_SAMPLES_48K) {
         tx.underrunPackets += 1;
-        tx.totalUnderrunPackets += 1;
+        tx.inUnderrunGap = true;
+        // Separate normal end-of-talk tail drain (sender stopped) from real mid-stream starvation
+        if (tx.lastIngressAt > 0 && now - tx.lastIngressAt <= 160) {
+          tx.totalUnderrunPackets += 1;
+        } else {
+          tx.tailDrainPackets += 1;
+        }
         if (tx.sourceCursors.size === 0 || tx.underrunPackets > TX_UNDERRUN_GRACE_PACKETS) {
           tx.primed = false;
           tx.underrunPackets = 0;
+          tx.inUnderrunGap = false;
           tx.readSample = 0;
           tx.maxWriteSample = 0;
           tx.lastOutSample = 0;
@@ -333,6 +353,7 @@ export class Aes67BridgeService {
         if (tx.maxWriteSample < tx.readSample) tx.maxWriteSample = tx.readSample;
       } else {
         tx.underrunPackets = 0;
+        tx.inUnderrunGap = false;
         for (let i = 0; i < TX_PACKET_SAMPLES_48K; i++) {
           const idx = (tx.readSample + i) % TX_RING_SAMPLES;
           outFrame[i] = softLimitSample(tx.ring[idx]);
@@ -474,12 +495,23 @@ export class Aes67BridgeService {
             readSample: 0,
             maxWriteSample: 0,
             underrunPackets: 0,
+            adaptiveTargetSamples: TX_TARGET_BUFFER_SAMPLES,
             lastOutSample: 0,
             packetsSent: 0,
             totalUnderrunPackets: 0,
+            realMidStreamUnderruns: 0,
+            tailDrainPackets: 0,
             lateSnaps: 0,
             driftSnaps: 0,
             lastInputRate: RTP_SAMPLE_RATE,
+            lastIngressAt: 0,
+            maxFrameGapMs: 0,
+            inWindowStartMs: Date.now(),
+            inWindowFrames: 0,
+            inWindowSamples: 0,
+            inFramesPerSec: 0,
+            inSamplesPerSec: 0,
+            inUnderrunGap: false,
             sourceCursors: new Map(),
             primed: false,
           });
@@ -643,29 +675,55 @@ export class Aes67BridgeService {
 
     tx.lastInputRate = safeRate;
 
+    // Live ingress rate & arrival-gap tracking (reveals slow browser clock or network stalls instantly)
+    if (tx.lastIngressAt > 0) {
+      const gap = now - tx.lastIngressAt;
+      if (gap < 250 && gap > tx.maxFrameGapMs) {
+        tx.maxFrameGapMs = gap;
+      }
+      // Confirmed real mid-stream underrun: stream resumed within 250 ms after draining dry
+      if (tx.inUnderrunGap && gap < 250) {
+        tx.realMidStreamUnderruns += 1;
+        // Adapt cushion upward cleanly (up to 90 ms) so repeated stalls stop underrunning
+        tx.adaptiveTargetSamples = Math.min(TX_ADAPTIVE_MAX_TARGET, tx.adaptiveTargetSamples + 480);
+      }
+    }
+    tx.lastIngressAt = now;
+    if (now - tx.inWindowStartMs >= 1000) {
+      const elapsedSec = Math.max(0.1, (now - tx.inWindowStartMs) / 1000);
+      tx.inFramesPerSec = Math.round(tx.inWindowFrames / elapsedSec);
+      tx.inSamplesPerSec = Math.round(tx.inWindowSamples / elapsedSec);
+      tx.inWindowStartMs = now;
+      tx.inWindowFrames = 0;
+      tx.inWindowSamples = 0;
+    }
+    tx.inWindowFrames += 1;
+    tx.inWindowSamples += sampleCount;
+
     let cur = tx.sourceCursors.get(sourceId);
     if (!cur || now - cur.lastAt > 250) {
       cur = {
-        writeSample: Math.max(tx.readSample + TX_TARGET_BUFFER_SAMPLES, tx.maxWriteSample - TX_TARGET_BUFFER_SAMPLES),
+        writeSample: Math.max(tx.readSample + tx.adaptiveTargetSamples, tx.maxWriteSample - tx.adaptiveTargetSamples),
         lastAt: now,
         prevSample: 0,
         phase: 0,
         lpState: 0,
         fadeInRemaining: TX_DECLICK_SAMPLES,
       };
-      if (cur.writeSample < tx.readSample + TX_TARGET_BUFFER_SAMPLES) {
-        cur.writeSample = tx.readSample + TX_TARGET_BUFFER_SAMPLES;
+      if (cur.writeSample < tx.readSample + tx.adaptiveTargetSamples) {
+        cur.writeSample = tx.readSample + tx.adaptiveTargetSamples;
       }
       tx.sourceCursors.set(sourceId, cur);
     } else if (cur.writeSample < tx.readSample) {
-      // Packet arrived late — snap forward with a short fade-in instead of popping
+      // Packet arrived late — restore full adaptive cushion (never shrink buffer to half!) with fade-in
       tx.lateSnaps += 1;
-      cur.writeSample = tx.readSample + Math.round(TX_TARGET_BUFFER_SAMPLES / 2);
+      tx.adaptiveTargetSamples = Math.min(TX_ADAPTIVE_MAX_TARGET, tx.adaptiveTargetSamples + 480);
+      cur.writeSample = tx.readSample + tx.adaptiveTargetSamples;
       cur.fadeInRemaining = TX_DECLICK_SAMPLES;
     } else if (cur.writeSample - tx.readSample > TX_MAX_BUFFER_SAMPLES) {
       // Source drifted far ahead — re-anchor cursor cleanly with fade-in
       tx.driftSnaps += 1;
-      cur.writeSample = tx.readSample + TX_TARGET_BUFFER_SAMPLES;
+      cur.writeSample = tx.readSample + tx.adaptiveTargetSamples;
       cur.fadeInRemaining = TX_DECLICK_SAMPLES;
     }
     cur.lastAt = now;
@@ -725,11 +783,17 @@ export class Aes67BridgeService {
     lastSentAgeMs: number | null;
     txPacketsSent: number;
     txUnderrunPackets: number;
+    txRealMidStreamUnderruns: number;
+    txTailDrainPackets: number;
     txLateSnaps: number;
     txDriftSnaps: number;
     txBufferMs: number;
+    txTargetBufferMs: number;
     txActiveSources: number;
     txLastInputRate: number;
+    txInFramesPerSec: number;
+    txInSamplesPerSec: number;
+    txMaxFrameGapMs: number;
   }> {
     const now = Date.now();
     const ids = new Set([...this.rxSockets.keys(), ...this.txStates.keys()]);
@@ -751,11 +815,17 @@ export class Aes67BridgeService {
         lastSentAgeMs: tx && tx.lastSendAt ? now - tx.lastSendAt : null,
         txPacketsSent: tx?.packetsSent || 0,
         txUnderrunPackets: tx?.totalUnderrunPackets || 0,
+        txRealMidStreamUnderruns: tx?.realMidStreamUnderruns || 0,
+        txTailDrainPackets: tx?.tailDrainPackets || 0,
         txLateSnaps: tx?.lateSnaps || 0,
         txDriftSnaps: tx?.driftSnaps || 0,
         txBufferMs: Number(((bufferedSamples / RTP_SAMPLE_RATE) * 1000).toFixed(1)),
+        txTargetBufferMs: Number((((tx?.adaptiveTargetSamples || TX_TARGET_BUFFER_SAMPLES) / RTP_SAMPLE_RATE) * 1000).toFixed(1)),
         txActiveSources: tx?.sourceCursors.size || 0,
         txLastInputRate: tx?.lastInputRate || 0,
+        txInFramesPerSec: tx?.inFramesPerSec || 0,
+        txInSamplesPerSec: tx?.inSamplesPerSec || 0,
+        txMaxFrameGapMs: tx?.maxFrameGapMs || 0,
       };
     });
   }
