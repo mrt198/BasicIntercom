@@ -156,8 +156,8 @@ function decryptRtpPacketPayload(
 
 function softLimitSample(s: number): number {
   if (!Number.isFinite(s)) return 0;
-  const knee = 0.82;
-  const headroom = 0.16;
+  const knee = 0.78;
+  const headroom = 0.18;
   if (s > knee) return knee + headroom * Math.tanh((s - knee) / headroom);
   if (s < -knee) return -knee - headroom * Math.tanh((-s - knee) / headroom);
   return s;
@@ -287,12 +287,12 @@ export class Aes67BridgeService {
       const packetsDue = Math.floor(this.txAccumMs);
       if (packetsDue <= 0) return;
       // Subtract only the packets we actually emit so timer jitter never silently throws away clock time
-      const toSend = Math.min(12, packetsDue);
+      const toSend = Math.min(8, packetsDue);
       this.txAccumMs -= toSend;
       for (let i = 0; i < toSend; i++) {
         this.pumpTxTick();
       }
-    }, 2);
+    }, 1);
     this.txPacerTimer.unref?.();
   }
 
@@ -322,13 +322,9 @@ export class Aes67BridgeService {
       if (available < TX_PACKET_SAMPLES_48K) {
         tx.underrunPackets += 1;
         tx.inUnderrunGap = true;
-        // Separate normal end-of-talk tail drain (sender stopped) from real mid-stream starvation
-        if (tx.lastIngressAt > 0 && now - tx.lastIngressAt <= 160) {
-          tx.totalUnderrunPackets += 1;
-        } else {
-          tx.tailDrainPackets += 1;
-        }
         if (tx.sourceCursors.size === 0 || tx.underrunPackets > TX_UNDERRUN_GRACE_PACKETS) {
+          // Confirmed end-of-talk tail drain (sender stopped cleanly)
+          tx.tailDrainPackets += tx.underrunPackets;
           tx.primed = false;
           tx.underrunPackets = 0;
           tx.inUnderrunGap = false;
@@ -361,7 +357,7 @@ export class Aes67BridgeService {
           const rawVal = tx.ring[idx];
           const absRaw = Math.abs(rawVal);
           if (absRaw > tx.peakAbs) tx.peakAbs = absRaw;
-          if (absRaw > 0.82) tx.softLimitedSamples += 1;
+          if (absRaw > 0.78) tx.softLimitedSamples += 1;
           outFrame[i] = softLimitSample(rawVal);
           tx.ring[idx] = 0; // clear slot after reading so future writes mix cleanly
         }
@@ -692,6 +688,8 @@ export class Aes67BridgeService {
       // Confirmed real mid-stream underrun: stream resumed within 250 ms after draining dry
       if (tx.inUnderrunGap && gap < 250) {
         tx.realMidStreamUnderruns += 1;
+        tx.totalUnderrunPackets += tx.underrunPackets;
+        tx.underrunPackets = 0;
         // Adapt cushion upward cleanly (up to 90 ms) so repeated stalls stop underrunning
         tx.adaptiveTargetSamples = Math.min(TX_ADAPTIVE_MAX_TARGET, tx.adaptiveTargetSamples + 480);
       }

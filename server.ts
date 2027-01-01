@@ -582,7 +582,7 @@ let panelServerError: string | null = null;
 let panelServerPortActive = Number(process.env.KORSAK_PANEL_PORT) || 3080;
 let activePanelHttpsServer: https.Server | null = null;
 
-const SBC_PANEL_LATEST_VERSION = '1.2.2';
+const SBC_PANEL_LATEST_VERSION = '1.2.3';
 const ESP32_P4_LATEST_VERSION = '1.2.1';
 const ESP32_FW_DIR = path.resolve(process.cwd(), 'data', 'firmware', 'esp32-p4');
 const ESP32_FW_BIN_PATH = path.join(ESP32_FW_DIR, 'firmware.bin');
@@ -2232,6 +2232,11 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
               hwCh.hardwareAudio.aes67ServerHost = resolveAdvertisedServerIp();
             }
           }
+          pushEngineLog(
+            'info',
+            'panel',
+            `Hardware panel hello: id=${rawHwId || peerId} ch=${effectiveChannelId} ver=${reportedVersion || 'unreported'} profile=${inferredProfile}`
+          );
         }
         syncPeersList();
         broadcast({ type: 'state:delta', state });
@@ -3012,9 +3017,9 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         }
         if (effDb === null) continue;
         // Hardware panels apply hw.outputGainDb locally on playback — avoid double-applying it here
-        // and clamp server mix gain at unity (1.0 / 0 dB) so AES67 TX never clips above 0 dBFS.
-        const totalDb = effDb + srcInGain;
-        aes67Bridge.sendBrowserPcmToPanel(dest.id, msg.pcmBase64, sr, Math.min(1.0, dbToLinear(totalDb)), srcId);
+        // and apply a -3 dB broadcast headroom ceiling (0.707) so peaks & partyline mixes stay clean.
+        const totalDb = effDb + srcInGain - 3;
+        aes67Bridge.sendBrowserPcmToPanel(dest.id, msg.pcmBase64, sr, Math.min(0.707, dbToLinear(totalDb)), srcId);
       }
       break;
     }
