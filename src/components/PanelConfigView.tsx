@@ -27,6 +27,8 @@ import {
   Headphones,
   Phone,
   Lock,
+  RefreshCw,
+  Upload,
 } from 'lucide-react';
 import {
   type HardwareAudioConfig,
@@ -278,12 +280,106 @@ export function PanelConfigView({
   const [dragOverSlot, setDragOverSlot] = useState<number | null>(null);
   const [paletteDropActive, setPaletteDropActive] = useState(false);
   const activeDragRef = useRef<PanelDragPayload | null>(null);
+  const [updateManifest, setUpdateManifest] = useState<{
+    sbc: { latestVersion: string; sha256: string | null; debUrl: string | null; debFilename: string | null };
+    esp32: { latestVersion: string; firmwareAvailable: boolean; sha256: string | null; sizeBytes: number };
+  } | null>(null);
+  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+  const [updatingPeerId, setUpdatingPeerId] = useState<string | null>(null);
+  const [esp32UploadVer, setEsp32UploadVer] = useState<string>('1.2.1');
+  const esp32FileInputRef = useRef<HTMLInputElement | null>(null);
 
   const authHeaders = useMemo<Record<string, string>>(() => {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
     if (authToken) h.Authorization = `Bearer ${authToken}`;
     return h;
   }, [authToken]);
+
+  const loadUpdateManifest = async () => {
+    try {
+      const res = await fetch('/api/panel-updates/manifest', { headers: authHeaders });
+      if (res.ok) {
+        const data = await res.json();
+        setUpdateManifest(data);
+        if (data?.esp32?.latestVersion) setEsp32UploadVer(data.esp32.latestVersion);
+      }
+    } catch {
+      // ignore offline
+    }
+  };
+
+  useEffect(() => {
+    void loadUpdateManifest();
+  }, [authToken]);
+
+  const handlePushPanelUpdate = async (peerId: string, label: string) => {
+    setUpdatingPeerId(peerId);
+    setUpdateNotice(null);
+    try {
+      const res = await fetch(`/api/panels/${encodeURIComponent(peerId)}/update`, {
+        method: 'POST',
+        headers: authHeaders,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setUpdateNotice(data.error || `Failed to trigger update on ${label}.`);
+      } else {
+        setUpdateNotice(`Update command sent to ${label}. It will verify SHA-256 and restart automatically.`);
+      }
+    } catch {
+      setUpdateNotice(`Network error sending update to ${label}.`);
+    } finally {
+      setUpdatingPeerId(null);
+    }
+  };
+
+  const handleUpdateAllPanels = async () => {
+    setUpdatingPeerId('all');
+    setUpdateNotice(null);
+    try {
+      const res = await fetch('/api/panels/update-all', { method: 'POST', headers: authHeaders });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setUpdateNotice(data.error || 'Failed to update panels.');
+      } else {
+        const count = Array.isArray(data.updated) ? data.updated.length : 0;
+        const skipped = Array.isArray(data.skipped) ? data.skipped.length : 0;
+        setUpdateNotice(`Triggered update on ${count} outdated panel(s)${skipped > 0 ? ` (${skipped} skipped)` : ''}.`);
+      }
+    } catch {
+      setUpdateNotice('Network error triggering batch update.');
+    } finally {
+      setUpdatingPeerId(null);
+    }
+  };
+
+  const handleEsp32FirmwareFile = async (file: File | undefined) => {
+    if (!file) return;
+    setUpdateNotice(null);
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      let binStr = '';
+      for (let i = 0; i < buf.length; i += 0x8000) {
+        binStr += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      }
+      const res = await fetch('/api/panel-updates/esp32-p4/upload', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ version: esp32UploadVer.trim() || '1.2.1', firmwareBase64: btoa(binStr) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setUpdateNotice(data.error || 'Failed to upload ESP32-P4 firmware.');
+      } else {
+        setUpdateNotice(`Uploaded ESP32-P4 firmware v${data.firmware.version} (${(data.firmware.sizeBytes / 1024).toFixed(0)} KB). Ready for OTA.`);
+        await loadUpdateManifest();
+      }
+    } catch {
+      setUpdateNotice('Error reading firmware binary.');
+    } finally {
+      if (esp32FileInputRef.current) esp32FileInputRef.current.value = '';
+    }
+  };
 
   useEffect(() => {
     if (!station) return;
@@ -1614,29 +1710,136 @@ export function PanelConfigView({
           </div>
         )}
 
-        {connectedPeersForStation.length > 0 && (
-          <div className="border-t border-[#1e252e] pt-2.5 flex flex-wrap gap-4 text-[11px]">
-            {connectedPeersForStation.map((peer) => {
-              const pProf = getPanelProfile(peer.panelProfileId);
-              return (
-                <div key={peer.id} className="flex items-center gap-2 text-[#94a3b8]">
-                  <span className="font-mono text-[#e6ecf2]">{peer.name}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{peer.hardwareModel || pProf.shortName}</span>
-                  {peer.panelProfileId && peer.panelProfileId !== selectedProfileId && (
+        {(() => {
+          const hwPeers = state.peers.filter((p) => p.clientType === 'streamdeck' || p.clientType === 'aes67-bridge');
+          const outdatedCount = hwPeers.filter((p) => p.updateStatus === 'outdated').length;
+          return (
+            <div className="border-t border-[#1e252e] pt-3 flex flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 text-[#94a3b8]">
+                  <span className="font-semibold text-[#e6ecf2]">Panel Software &amp; OTA Updates</span>
+                  {updateManifest && (
+                    <>
+                      <span aria-hidden="true" className="text-[#334155]">·</span>
+                      <span className="font-mono text-[#7dd3fc]">SBC v{updateManifest.sbc.latestVersion}</span>
+                      <span aria-hidden="true" className="text-[#334155]">·</span>
+                      <span className="font-mono text-[#cbd5e1]">
+                        ESP32-P4 v{updateManifest.esp32.latestVersion}{' '}
+                        {updateManifest.esp32.firmwareAvailable ? '(bin ready)' : '(no bin uploaded)'}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={esp32UploadVer}
+                    onChange={(e) => setEsp32UploadVer(e.target.value)}
+                    placeholder="1.2.1"
+                    className="w-16 bg-[#0b0e11] border border-[#2b333e] rounded px-1.5 py-1 font-mono text-[10px] text-[#f3f6fa]"
+                    title="ESP32-P4 firmware version label"
+                  />
+                  <input
+                    ref={esp32FileInputRef}
+                    type="file"
+                    accept=".bin"
+                    className="hidden"
+                    onChange={(e) => void handleEsp32FirmwareFile(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => esp32FileInputRef.current?.click()}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#181d24] border border-[#2b333e] text-[11px] text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer whitespace-nowrap"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Upload ESP32 .bin
+                  </button>
+                  {outdatedCount > 0 && (
                     <button
                       type="button"
-                      onClick={() => setSelectedProfileId(peer.panelProfileId!)}
-                      className="text-[#f59e0b] hover:underline font-medium cursor-pointer"
+                      disabled={updatingPeerId === 'all'}
+                      onClick={() => void handleUpdateAllPanels()}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#f59e0b] text-[#0b0e11] text-[11px] font-semibold hover:bg-[#fbbf24] disabled:opacity-50 cursor-pointer whitespace-nowrap"
                     >
-                      Edit detected layout
+                      <RefreshCw className={`w-3 h-3 ${updatingPeerId === 'all' ? 'animate-spin' : ''}`} />
+                      Update All ({outdatedCount})
                     </button>
                   )}
                 </div>
-              );
-            })}
-          </div>
-        )}
+              </div>
+
+              {hwPeers.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {hwPeers.map((peer) => {
+                    const pProf = getPanelProfile(peer.panelProfileId);
+                    const outdated = peer.updateStatus === 'outdated';
+                    const isUpdating = peer.updateStatus === 'updating' || peer.updateStatus === 'restarting' || updatingPeerId === peer.id;
+                    return (
+                      <div
+                        key={peer.id}
+                        className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded border border-[#232a33] bg-[#0b0e11] text-[11px]"
+                      >
+                        <span className="font-mono font-semibold text-[#e6ecf2]">{peer.channelId.toUpperCase()}</span>
+                        <span className="text-[#94a3b8]">{peer.hardwareModel || pProf.shortName}</span>
+                        <span className="font-mono text-[#cbd5e1]">
+                          {peer.softwareVersion ? `v${peer.softwareVersion}` : 'v?'}
+                        </span>
+                        <span
+                          className={`font-mono text-[10px] ${
+                            peer.updateStatus === 'up-to-date'
+                              ? 'text-[#86efac]'
+                              : peer.updateStatus === 'error'
+                              ? 'text-[#fca5a5]'
+                              : outdated
+                              ? 'text-[#fde047]'
+                              : 'text-[#7dd3fc]'
+                          }`}
+                        >
+                          {peer.updateStatus === 'up-to-date'
+                            ? 'Up to date'
+                            : peer.updateStatus === 'updating'
+                            ? 'Updating…'
+                            : peer.updateStatus === 'restarting'
+                            ? 'Restarting…'
+                            : peer.updateStatus === 'error'
+                            ? peer.updateMessage || 'Update error'
+                            : `Outdated → v${peer.latestVersion || '?'}`}
+                        </span>
+                        {peer.panelProfileId && peer.channelId === station.id && peer.panelProfileId !== selectedProfileId && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProfileId(peer.panelProfileId!)}
+                            className="text-[#f59e0b] hover:underline font-medium cursor-pointer"
+                          >
+                            Edit layout
+                          </button>
+                        )}
+                        {(outdated || peer.updateStatus === 'error') && (
+                          <button
+                            type="button"
+                            disabled={isUpdating}
+                            onClick={() => void handlePushPanelUpdate(peer.id, peer.name)}
+                            className="px-2 py-0.5 rounded bg-[#f59e0b]/20 border border-[#f59e0b]/60 text-[#fde68a] hover:bg-[#f59e0b]/30 disabled:opacity-50 cursor-pointer"
+                          >
+                            {isUpdating ? 'Updating…' : 'Update'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="text-[10px] text-[#64748b]">
+                  No hardware SBC or ESP32-P4 panels connected yet — versions and one-click OTA/self-update buttons appear automatically when panels check in.
+                </div>
+              )}
+
+              {updateNotice && (
+                <div className="text-[11px] font-mono text-[#7dd3fc]">{updateNotice}</div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* mDNS / DNS-SD Auto-Discovery */}
@@ -2447,20 +2650,398 @@ export function PanelConfigView({
         )}
       </div>
 
-      {/* Physical Hardware / Virtual Faceplate Canvas */}
-      <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8e99a8]">
-          <span>
-            {swapModeFromSlot !== null
-              ? `Swap mode: click another slot to swap with Key #${swapModeFromSlot + 1}.`
-              : `Page ${activePage + 1} of ${pageCount} — drag buttons between slots to move/swap, or drag any channel or control from the palette below onto a key.`}
-          </span>
-          <span className="font-mono">{profile.detectionHint}</span>
+      {/* Compact Key Panel (Left) + Available Buttons Palette (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(310px,470px)_minmax(0,1fr)] gap-4 items-start">
+        <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-3.5 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#8e99a8]">
+            <span>
+              {swapModeFromSlot !== null
+                ? `Swap: click target slot for Key #${swapModeFromSlot + 1}.`
+                : `Page ${activePage + 1} of ${pageCount} — drag tiles from right or between slots.`}
+            </span>
+            <span className="font-mono text-[10px]">{profile.cols}×{profile.rows}</span>
+          </div>
+          <div className="overflow-x-auto flex justify-center">
+            <div className="w-full origin-top">
+              {renderPhysicalCanvas()}
+            </div>
+          </div>
         </div>
-        {renderPhysicalCanvas()}
+
+        {/* Drag & Drop Palette: Available Buttons (to the right of Key Panel) */}
+        <div
+          onDragOver={(e) => {
+            if (activeDragRef.current?.kind === 'slot') {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              setPaletteDropActive(true);
+            }
+          }}
+          onDragLeave={() => setPaletteDropActive(false)}
+          onDrop={handlePaletteDrop}
+          className={`bg-[#12161b] border rounded-lg p-3.5 flex flex-col gap-3 transition-colors max-h-[540px] overflow-y-auto ${
+            paletteDropActive ? 'border-[#ef4444] bg-[#2a1215]/40' : 'border-[#232a33]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232a33] pb-2">
+            <div>
+              <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+                Available Buttons
+              </h3>
+              <p className="text-[11px] text-[#8e99a8] mt-0.5">
+                {draggingSlot !== null
+                  ? `Drop Key #${draggingSlot + 1} here to unassign.`
+                  : `Drag onto a key or click to assign to Key #${selectedSlot + 1}.`}
+              </p>
+            </div>
+            {draggingSlot !== null && (
+              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded border border-dashed border-[#ef4444] text-[11px] text-[#fca5a5]">
+                <Trash2 className="w-3 h-3" />
+                Clear Key #{draggingSlot + 1}
+              </div>
+            )}
+          </div>
+
+          {/* Level & Panel Control Buttons */}
+          <div className="flex flex-col gap-1.5">
+            <div className="text-[10px] font-medium text-[#eab308] uppercase tracking-wider">
+              Control Keys
+              {profile.encoders.length === 0 && (
+                <span className="text-[#8e99a8] font-normal normal-case ml-1.5">
+                  (No encoders on {profile.shortName})
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {PANEL_CONTROL_PALETTE.map((item) => {
+                const slots = assignedSlotsByAction.get(item.action);
+                return (
+                  <button
+                    key={item.action}
+                    type="button"
+                    draggable
+                    onDragStart={(e) =>
+                      startDrag(e, { kind: 'action', action: item.action, defaultLabel: item.shortLabel })
+                    }
+                    onDragEnd={clearDragState}
+                    onClick={() =>
+                      assignPayloadToSlot(selectedSlot, {
+                        kind: 'action',
+                        action: item.action,
+                        defaultLabel: item.shortLabel,
+                      })
+                    }
+                    className="flex items-center gap-1.5 px-2 py-1.5 rounded bg-[#0b0e11] border border-[#2b333e] hover:border-[#eab308] text-left cursor-grab active:cursor-grabbing transition-colors"
+                    title={`${item.name}: ${item.hint}`}
+                  >
+                    <GripVertical className="w-3 h-3 text-[#475569] shrink-0" />
+                    <span
+                      className="w-5 h-5 rounded flex items-center justify-center shrink-0 border border-[#2b333e]"
+                      style={{ backgroundColor: `${item.color}18`, color: item.color }}
+                    >
+                      <ActionGlyph action={item.action} className="w-3 h-3" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1">
+                        <span className="font-mono text-[11px] font-semibold text-[#f3f6fa]">{item.shortLabel}</span>
+                        {slots && slots.length > 0 && (
+                          <span className="font-mono text-[9px] text-[#86efac]">#{slots.join(',#')}</span>
+                        )}
+                      </div>
+                      <div className="text-[9px] text-[#8e99a8] whitespace-nowrap">{item.hint}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Available Channel Buttons grouped by Port Class */}
+          <div className="flex flex-col gap-2.5">
+            {[
+              { title: 'Panel Stations', items: groupedTargets.panelPorts },
+              { title: 'Partyline & Group Buses', items: groupedTargets.buses },
+              { title: '4-Wire & AES67 Ports', items: groupedTargets.fourWirePorts },
+              { title: 'IFB Outputs', items: groupedTargets.ifbs },
+              { title: 'Program Feeds', items: groupedTargets.programs },
+            ]
+              .filter((g) => g.items.length > 0)
+              .map((group) => (
+                <div key={group.title} className="flex flex-col gap-1">
+                  <div className="text-[10px] font-medium text-[#94a3b8] uppercase tracking-wider">{group.title}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {group.items.map((ch) => {
+                      const slots = assignedSlotsByChannel.get(ch.id);
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          draggable
+                          onDragStart={(e) => startDrag(e, { kind: 'channel', targetId: ch.id })}
+                          onDragEnd={clearDragState}
+                          onClick={() => assignPayloadToSlot(selectedSlot, { kind: 'channel', targetId: ch.id })}
+                          className={`flex items-center gap-1.5 px-2 py-1 rounded border text-left cursor-grab active:cursor-grabbing transition-colors ${
+                            slots && slots.length > 0
+                              ? 'bg-[#101820] border-[#2f4156] hover:border-[#f59e0b]'
+                              : 'bg-[#0b0e11] border-[#262e39] hover:border-[#f59e0b]'
+                          }`}
+                          title={`Drag ${ch.label} (${ch.name}) onto any slot`}
+                        >
+                          <GripVertical className="w-3 h-3 text-[#475569] shrink-0" />
+                          <span
+                            className="w-1.5 h-4 rounded-sm shrink-0"
+                            style={{ backgroundColor: ch.color || '#f59e0b' }}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1">
+                              <span className="font-mono text-[11px] font-semibold text-[#f3f6fa]">{ch.label}</span>
+                              {slots && slots.length > 0 && (
+                                <span className="font-mono text-[9px] text-[#7dd3fc]">#{slots.join(',#')}</span>
+                              )}
+                            </div>
+                            <div className="text-[9px] text-[#8e99a8] truncate max-w-[115px]">{ch.name}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
       </div>
 
-      {/* Permanent Speak & Permanent Listen Drop Zones */}
+      {/* Directly Below: Key Slot / Encoder Inspector */}
+      <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-4 flex flex-col gap-3.5">
+        {selectedEncoderId ? (
+          <>
+            <div className="flex items-center justify-between border-b border-[#232a33] pb-2.5">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+                  Rotary Encoder {profile.encoders.find((e) => e.id === selectedEncoderId)?.label}
+                </h3>
+                <p className="text-[11px] text-[#8e99a8] mt-0.5">
+                  Assigned physical turn action on {profile.shortName}.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedEncoderId(null)}
+                className="text-xs text-[#94a3b8] hover:text-[#f3f6fa] cursor-pointer"
+              >
+                Back to Key #{selectedSlot + 1}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {(Object.keys(ENCODER_FUNCTION_LABELS) as EncoderFunction[]).map((fn) => {
+                const active = (encoderConfig[selectedEncoderId] || 'selected-gain') === fn;
+                return (
+                  <button
+                    key={fn}
+                    type="button"
+                    onClick={() => handleEncoderChange(selectedEncoderId, fn)}
+                    className={`p-3 rounded-md border text-left text-xs transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
+                        : 'bg-[#0b0e11] border-[#262e39] text-[#cbd5e1] hover:border-[#4b5563]'
+                    }`}
+                  >
+                    <div className="font-medium">{ENCODER_FUNCTION_LABELS[fn]}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232a33] pb-2.5">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+                  Key Slot #{selectedSlot + 1}
+                  <span className="font-mono text-xs text-[#8e99a8] ml-2">
+                    Row {Math.floor(selectedSlot / profile.cols) + 1}, Col {(selectedSlot % profile.cols) + 1}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-[#8e99a8] mt-0.5">
+                  Physical key on {profile.shortName} for station {station.label}.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSwapModeFromSlot(swapModeFromSlot === selectedSlot ? null : selectedSlot)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs cursor-pointer ${
+                    swapModeFromSlot === selectedSlot
+                      ? 'bg-[#eab308]/15 border-[#eab308] text-[#fde047]'
+                      : 'bg-[#0b0e11] border-[#2b333e] text-[#cbd5e1] hover:border-[#f59e0b]'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  {swapModeFromSlot === selectedSlot ? 'Cancel Swap' : 'Swap Slot'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearSelectedKey}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#2b333e] bg-[#0b0e11] text-xs text-[#fca5a5] hover:border-[#ef4444]/60 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clear Key
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                Key Function
+                <select
+                  value={selectedAction}
+                  onChange={(e) => handleUpdateSelectedKey({ action: e.target.value as PanelKeyAction })}
+                  className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                >
+                  {(Object.keys(KEY_ACTION_LABELS) as PanelKeyAction[]).map((act) => (
+                    <option key={act} value={act}>
+                      {KEY_ACTION_LABELS[act]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                Custom OLED / Key Label
+                <input
+                  type="text"
+                  maxLength={10}
+                  value={selectedKey.customLabel || ''}
+                  onChange={(e) => handleUpdateSelectedKey({ customLabel: e.target.value })}
+                  placeholder={selectedAction === 'channel' ? channelMap.get(selectedKey.targetId)?.label || 'Auto' : 'Auto'}
+                  className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                />
+              </label>
+
+              {selectedAction === 'sip-dial' && (
+                <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                  Preset SIP Number (optional)
+                  <input
+                    type="text"
+                    maxLength={32}
+                    value={selectedKey.sipNumber || ''}
+                    onChange={(e) => handleUpdateSelectedKey({ sipNumber: e.target.value })}
+                    placeholder="Blank opens keypad"
+                    className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#38bdf8]"
+                  />
+                </label>
+              )}
+
+              {(selectedAction === 'channel' ||
+                selectedAction === 'listen-only' ||
+                selectedAction === 'default-talk' ||
+                selectedAction === 'default-listen') && (
+                <>
+                  <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                    Target Channel
+                    <select
+                      value={selectedKey.targetId}
+                      onChange={(e) => handleUpdateSelectedKey({ targetId: e.target.value, action: selectedAction })}
+                      className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                    >
+                      <option value="">Choose channel...</option>
+                      {groupedTargets.panelPorts.length > 0 && (
+                        <optgroup label="Panel Ports">
+                          {groupedTargets.panelPorts.map((c) => (
+                            <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {groupedTargets.fourWirePorts.length > 0 && (
+                        <optgroup label="4-Wire Ports">
+                          {groupedTargets.fourWirePorts.map((c) => (
+                            <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {groupedTargets.buses.length > 0 && (
+                        <optgroup label="Partyline & Group Buses">
+                          {groupedTargets.buses.map((c) => (
+                            <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {groupedTargets.ifbs.length > 0 && (
+                        <optgroup label="IFB Outputs">
+                          {groupedTargets.ifbs.map((c) => (
+                            <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {groupedTargets.programs.length > 0 && (
+                        <optgroup label="Program Feeds">
+                          {groupedTargets.programs.map((c) => (
+                            <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
+                    Talk / Listen Mode
+                    <select
+                      value={selectedKey.mode}
+                      onChange={(e) => handleUpdateSelectedKey({ mode: e.target.value as PanelKeyMode })}
+                      className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
+                    >
+                      <option value="both">Both (Talk + Latch)</option>
+                      <option value="smart">Smart (Tap Latch / 2× Listen / Hold &gt;1s Mom)</option>
+                      <option value="momentary">Momentary (Push-to-Talk)</option>
+                      <option value="latch">Latch Toggle</option>
+                      <option value="listen-only">Listen Only</option>
+                    </select>
+                  </label>
+                </>
+              )}
+            </div>
+
+            {selectedAction !== 'empty' && (
+              <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#1e252e] pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-[#94a3b8]">Key Color</span>
+                  {KEY_COLOR_SWATCHES.map((sw) => {
+                    const active = (selectedKey.customColor || '') === sw.value;
+                    return (
+                      <button
+                        key={sw.label}
+                        type="button"
+                        onClick={() => handleUpdateSelectedKey({ customColor: sw.value })}
+                        className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1.5 cursor-pointer ${
+                          active ? 'border-[#f59e0b] bg-[#2a210d] text-[#f8fafc]' : 'border-[#262e39] bg-[#0b0e11] text-[#94a3b8]'
+                        }`}
+                      >
+                        {sw.value && <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: sw.value }} />}
+                        {sw.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedAction === 'channel' && (
+                  <label className="flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={selectedKey.listenActive}
+                      onChange={(e) => handleUpdateSelectedKey({ listenActive: e.target.checked })}
+                      className="accent-[#f59e0b]"
+                    />
+                    Listen active by default
+                  </label>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Directly Below Key Slot: Permanent Speak & Permanent Listen Drop Zones */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {(
           [
@@ -2578,415 +3159,37 @@ export function PanelConfigView({
         })}
       </div>
 
-      {/* Drag & Drop Palette: Available Channels + Level / System Control Buttons */}
-      <div
-        onDragOver={(e) => {
-          if (activeDragRef.current?.kind === 'slot') {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'move';
-            setPaletteDropActive(true);
-          }
-        }}
-        onDragLeave={() => setPaletteDropActive(false)}
-        onDrop={handlePaletteDrop}
-        className={`bg-[#12161b] border rounded-lg p-4 flex flex-col gap-4 transition-colors ${
-          paletteDropActive ? 'border-[#ef4444] bg-[#2a1215]/40' : 'border-[#232a33]'
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#232a33] pb-2.5">
+      {/* Hardware Bridge Layout JSON API Preview */}
+      <div className="bg-[#12161b] border border-[#232a33] rounded-lg overflow-hidden flex flex-col">
+        <div className="p-4 border-b border-[#232a33] flex items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
-              Available Buttons Palette
-            </h3>
-            <p className="text-[11px] text-[#8e99a8] mt-0.5">
-              {draggingSlot !== null
-                ? `Drop Key #${draggingSlot + 1} onto another slot to move/swap, or drop here to unassign.`
-                : `Drag any channel or level button onto a panel key above, or click a tile to assign it to Key #${selectedSlot + 1}.`}
+            <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">Hardware Bridge JSON</h3>
+            <p className="font-mono text-[10px] text-[#8e99a8] mt-0.5">
+              GET /api/panel-config/{station.id}/{selectedProfileId}
             </p>
           </div>
-          {draggingSlot !== null && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-dashed border-[#ef4444] text-xs text-[#fca5a5]">
-              <Trash2 className="w-3.5 h-3.5" />
-              Drop here to clear Key #{draggingSlot + 1}
-            </div>
-          )}
-        </div>
-
-        {/* Level & Panel Control Buttons (essential for panels without rotary encoders) */}
-        <div className="flex flex-col gap-2">
-          <div className="text-[11px] font-medium text-[#eab308]">
-            Level &amp; Panel Control Keys
-            {profile.encoders.length === 0 && (
-              <span className="text-[#8e99a8] font-normal ml-2">
-                (Recommended for {profile.shortName} — no physical rotary encoders)
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {PANEL_CONTROL_PALETTE.map((item) => {
-              const slots = assignedSlotsByAction.get(item.action);
-              return (
-                <button
-                  key={item.action}
-                  type="button"
-                  draggable
-                  onDragStart={(e) =>
-                    startDrag(e, { kind: 'action', action: item.action, defaultLabel: item.shortLabel })
-                  }
-                  onDragEnd={clearDragState}
-                  onClick={() =>
-                    assignPayloadToSlot(selectedSlot, {
-                      kind: 'action',
-                      action: item.action,
-                      defaultLabel: item.shortLabel,
-                    })
-                  }
-                  className="flex items-center gap-2 px-3 py-2 rounded-md bg-[#0b0e11] border border-[#2b333e] hover:border-[#eab308] text-left cursor-grab active:cursor-grabbing transition-colors"
-                  title={`${item.name}: ${item.hint}`}
-                >
-                  <GripVertical className="w-3.5 h-3.5 text-[#475569] shrink-0" />
-                  <span
-                    className="w-6 h-6 rounded flex items-center justify-center shrink-0 border border-[#2b333e]"
-                    style={{ backgroundColor: `${item.color}18`, color: item.color }}
-                  >
-                    <ActionGlyph action={item.action} className="w-3.5 h-3.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-semibold text-[#f3f6fa]">{item.shortLabel}</span>
-                      {slots && slots.length > 0 && (
-                        <span className="font-mono text-[10px] text-[#86efac]">
-                          #{slots.join(', #')}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-[#8e99a8] whitespace-nowrap">{item.hint}</div>
-                  </div>
-                </button>
-              );
-            })}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopyJson()}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer"
+            >
+              {copiedJson ? <Check className="w-3.5 h-3.5 text-[#22c55e]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedJson ? 'Copied' : 'Copy'}
+            </button>
+            <a
+              href={`/api/panel-config/${station.id}/${selectedProfileId}`}
+              download={`korsak-${station.id}-${selectedProfileId}.json`}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24]"
+            >
+              <Download className="w-3.5 h-3.5" />
+              JSON
+            </a>
           </div>
         </div>
-
-        {/* Available Channel Buttons grouped by Port Class */}
-        <div className="flex flex-col gap-3">
-          {[
-            { title: 'Panel Stations', items: groupedTargets.panelPorts },
-            { title: 'Partyline & Group Buses', items: groupedTargets.buses },
-            { title: '4-Wire & AES67 Ports', items: groupedTargets.fourWirePorts },
-            { title: 'IFB Outputs', items: groupedTargets.ifbs },
-            { title: 'Program Feeds', items: groupedTargets.programs },
-          ]
-            .filter((g) => g.items.length > 0)
-            .map((group) => (
-              <div key={group.title} className="flex flex-col gap-1.5">
-                <div className="text-[11px] font-medium text-[#94a3b8]">{group.title}</div>
-                <div className="flex flex-wrap gap-2">
-                  {group.items.map((ch) => {
-                    const slots = assignedSlotsByChannel.get(ch.id);
-                    return (
-                      <button
-                        key={ch.id}
-                        type="button"
-                        draggable
-                        onDragStart={(e) => startDrag(e, { kind: 'channel', targetId: ch.id })}
-                        onDragEnd={clearDragState}
-                        onClick={() => assignPayloadToSlot(selectedSlot, { kind: 'channel', targetId: ch.id })}
-                        className={`flex items-center gap-2 px-3 py-1.5 rounded-md border text-left cursor-grab active:cursor-grabbing transition-colors ${
-                          slots && slots.length > 0
-                            ? 'bg-[#101820] border-[#2f4156] hover:border-[#f59e0b]'
-                            : 'bg-[#0b0e11] border-[#262e39] hover:border-[#f59e0b]'
-                        }`}
-                        title={`Drag ${ch.label} (${ch.name}) onto any slot`}
-                      >
-                        <GripVertical className="w-3.5 h-3.5 text-[#475569] shrink-0" />
-                        <span
-                          className="w-2 h-5 rounded-sm shrink-0"
-                          style={{ backgroundColor: ch.color || '#f59e0b' }}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono text-xs font-semibold text-[#f3f6fa]">{ch.label}</span>
-                            {slots && slots.length > 0 && (
-                              <span className="font-mono text-[10px] text-[#7dd3fc]">
-                                #{slots.join(', #')}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-[#8e99a8] truncate max-w-[140px]">{ch.name}</div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-        </div>
-      </div>
-
-      {/* Selected Key / Encoder Inspector + Live Export */}
-      <div className="grid grid-cols-1 xl:grid-cols-[1.35fr_1fr] gap-5 items-start">
-        <div className="bg-[#12161b] border border-[#232a33] rounded-lg p-5 flex flex-col gap-4">
-          {selectedEncoderId ? (
-            <>
-              <div className="flex items-center justify-between border-b border-[#232a33] pb-3">
-                <div>
-                  <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
-                    Rotary Encoder {profile.encoders.find((e) => e.id === selectedEncoderId)?.label}
-                  </h3>
-                  <p className="text-[11px] text-[#8e99a8] mt-0.5">
-                    Assigned physical turn action on {profile.shortName}.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedEncoderId(null)}
-                  className="text-xs text-[#94a3b8] hover:text-[#f3f6fa] cursor-pointer"
-                >
-                  Back to Key #{selectedSlot + 1}
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {(Object.keys(ENCODER_FUNCTION_LABELS) as EncoderFunction[]).map((fn) => {
-                  const active = (encoderConfig[selectedEncoderId] || 'selected-gain') === fn;
-                  return (
-                    <button
-                      key={fn}
-                      type="button"
-                      onClick={() => handleEncoderChange(selectedEncoderId, fn)}
-                      className={`p-3 rounded-md border text-left text-xs transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#2a210d] border-[#f59e0b] text-[#f8fafc]'
-                          : 'bg-[#0b0e11] border-[#262e39] text-[#cbd5e1] hover:border-[#4b5563]'
-                      }`}
-                    >
-                      <div className="font-medium">{ENCODER_FUNCTION_LABELS[fn]}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#232a33] pb-3">
-                <div>
-                  <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
-                    Key Slot #{selectedSlot + 1}
-                    <span className="font-mono text-xs text-[#8e99a8] ml-2">
-                      Row {Math.floor(selectedSlot / profile.cols) + 1}, Col {(selectedSlot % profile.cols) + 1}
-                    </span>
-                  </h3>
-                  <p className="text-[11px] text-[#8e99a8] mt-0.5">
-                    Physical key on {profile.shortName} for station {station.label}.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSwapModeFromSlot(swapModeFromSlot === selectedSlot ? null : selectedSlot)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded border text-xs cursor-pointer ${
-                      swapModeFromSlot === selectedSlot
-                        ? 'bg-[#eab308]/15 border-[#eab308] text-[#fde047]'
-                        : 'bg-[#0b0e11] border-[#2b333e] text-[#cbd5e1] hover:border-[#f59e0b]'
-                    }`}
-                  >
-                    <ArrowLeftRight className="w-3.5 h-3.5" />
-                    {swapModeFromSlot === selectedSlot ? 'Cancel Swap' : 'Swap Slot'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClearSelectedKey}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-[#2b333e] bg-[#0b0e11] text-xs text-[#fca5a5] hover:border-[#ef4444]/60 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Clear Key
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
-                  Key Function
-                  <select
-                    value={selectedAction}
-                    onChange={(e) => handleUpdateSelectedKey({ action: e.target.value as PanelKeyAction })}
-                    className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
-                  >
-                    {(Object.keys(KEY_ACTION_LABELS) as PanelKeyAction[]).map((act) => (
-                      <option key={act} value={act}>
-                        {KEY_ACTION_LABELS[act]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
-                  Custom OLED / Key Label
-                  <input
-                    type="text"
-                    maxLength={10}
-                    value={selectedKey.customLabel || ''}
-                    onChange={(e) => handleUpdateSelectedKey({ customLabel: e.target.value })}
-                    placeholder={selectedAction === 'channel' ? channelMap.get(selectedKey.targetId)?.label || 'Auto' : 'Auto'}
-                    className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
-                  />
-                </label>
-
-                {selectedAction === 'sip-dial' && (
-                  <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
-                    Preset SIP Number (optional — blank opens keypad)
-                    <input
-                      type="text"
-                      maxLength={32}
-                      value={selectedKey.sipNumber || ''}
-                      onChange={(e) => handleUpdateSelectedKey({ sipNumber: e.target.value })}
-                      placeholder="e.g. 1001 or leave blank for keypad"
-                      className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#38bdf8]"
-                    />
-                  </label>
-                )}
-
-                {(selectedAction === 'channel' ||
-                  selectedAction === 'listen-only' ||
-                  selectedAction === 'default-talk' ||
-                  selectedAction === 'default-listen') && (
-                  <>
-                    <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
-                      Target Channel
-                      <select
-                        value={selectedKey.targetId}
-                        onChange={(e) => handleUpdateSelectedKey({ targetId: e.target.value, action: selectedAction })}
-                        className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs font-mono text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
-                      >
-                        <option value="">Choose channel...</option>
-                        {groupedTargets.panelPorts.length > 0 && (
-                          <optgroup label="Panel Ports">
-                            {groupedTargets.panelPorts.map((c) => (
-                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedTargets.fourWirePorts.length > 0 && (
-                          <optgroup label="4-Wire Ports">
-                            {groupedTargets.fourWirePorts.map((c) => (
-                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedTargets.buses.length > 0 && (
-                          <optgroup label="Partyline & Group Buses">
-                            {groupedTargets.buses.map((c) => (
-                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedTargets.ifbs.length > 0 && (
-                          <optgroup label="IFB Outputs">
-                            {groupedTargets.ifbs.map((c) => (
-                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {groupedTargets.programs.length > 0 && (
-                          <optgroup label="Program Feeds">
-                            {groupedTargets.programs.map((c) => (
-                              <option key={c.id} value={c.id}>{c.label} — {c.name}</option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
-                    </label>
-
-                    <label className="flex flex-col gap-1.5 text-xs text-[#94a3b8]">
-                      Talk / Listen Mode
-                      <select
-                        value={selectedKey.mode}
-                        onChange={(e) => handleUpdateSelectedKey({ mode: e.target.value as PanelKeyMode })}
-                        className="bg-[#0b0e11] border border-[#2b333e] rounded-md px-3 py-2 text-xs text-[#f3f6fa] focus:outline-none focus:border-[#f59e0b]"
-                      >
-                        <option value="both">Both (Talk + Latch)</option>
-                        <option value="smart">Smart (Tap Latch / 2× Listen / Hold &gt;1s Mom)</option>
-                        <option value="momentary">Momentary (Push-to-Talk)</option>
-                        <option value="latch">Latch Toggle</option>
-                        <option value="listen-only">Listen Only</option>
-                      </select>
-                    </label>
-                  </>
-                )}
-              </div>
-
-              {selectedAction !== 'empty' && (
-                <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#1e252e] pt-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs text-[#94a3b8]">Key Color</span>
-                    {KEY_COLOR_SWATCHES.map((sw) => {
-                      const active = (selectedKey.customColor || '') === sw.value;
-                      return (
-                        <button
-                          key={sw.label}
-                          type="button"
-                          onClick={() => handleUpdateSelectedKey({ customColor: sw.value })}
-                          className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1.5 cursor-pointer ${
-                            active ? 'border-[#f59e0b] bg-[#2a210d] text-[#f8fafc]' : 'border-[#262e39] bg-[#0b0e11] text-[#94a3b8]'
-                          }`}
-                        >
-                          {sw.value && <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: sw.value }} />}
-                          {sw.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {selectedAction === 'channel' && (
-                    <label className="flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedKey.listenActive}
-                        onChange={(e) => handleUpdateSelectedKey({ listenActive: e.target.checked })}
-                        className="accent-[#f59e0b]"
-                      />
-                      Listen active by default
-                    </label>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        {/* Hardware Bridge Layout JSON API Preview */}
-        <div className="bg-[#12161b] border border-[#232a33] rounded-lg overflow-hidden flex flex-col">
-          <div className="p-4 border-b border-[#232a33] flex items-center justify-between gap-2">
-            <div>
-              <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">Hardware Bridge JSON</h3>
-              <p className="font-mono text-[10px] text-[#8e99a8] mt-0.5">
-                GET /api/panel-config/{station.id}/{selectedProfileId}
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleCopyJson()}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#181d24] border border-[#2b333e] text-xs text-[#e6ecf2] hover:border-[#f59e0b] cursor-pointer"
-              >
-                {copiedJson ? <Check className="w-3.5 h-3.5 text-[#22c55e]" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedJson ? 'Copied' : 'Copy'}
-              </button>
-              <a
-                href={`/api/panel-config/${station.id}/${selectedProfileId}`}
-                download={`korsak-${station.id}-${selectedProfileId}.json`}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#f59e0b] text-[#0b0e11] text-xs font-semibold hover:bg-[#fbbf24]"
-              >
-                <Download className="w-3.5 h-3.5" />
-                JSON
-              </a>
-            </div>
-          </div>
-          <pre className="p-4 text-[11px] font-mono leading-relaxed text-[#cbd5e1] bg-[#0b0e11] overflow-auto max-h-[280px]">
-            {exportPayload}
-          </pre>
-        </div>
+        <pre className="p-4 text-[11px] font-mono leading-relaxed text-[#cbd5e1] bg-[#0b0e11] overflow-auto max-h-[240px]">
+          {exportPayload}
+        </pre>
       </div>
     </div>
   );

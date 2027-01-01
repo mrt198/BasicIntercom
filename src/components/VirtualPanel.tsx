@@ -65,6 +65,7 @@ interface VirtualPanelProps {
     destId: string;
     gainDb?: number;
     muted?: boolean;
+    active?: boolean;
     mode?: CrosspointMode;
   }) => void;
   onSetPanelKey: (panelId: string, key: PanelKeyConfig, profileId?: PanelProfileId) => void;
@@ -309,7 +310,7 @@ export function VirtualPanel({
         defaultTalkIds.push(k.targetId);
         onSetTalk(activePanel.id, k.targetId, true);
       } else if (k.action === 'default-listen' || k.action === 'listen-only') {
-        onSetCrosspoint({ sourceId: k.targetId, destId: activePanel.id, muted: false });
+        onSetCrosspoint({ sourceId: k.targetId, destId: activePanel.id, muted: false, active: true });
       }
     }
     if (defaultTalkIds.length > 0) {
@@ -423,19 +424,25 @@ export function VirtualPanel({
   const toggleListenOnKey = (k: PanelKeyConfig, targetId: string) => {
     if (!activePanel) return;
     const revXp = state.crosspoints[crosspointKey(targetId, activePanel.id)];
-    const currentlyMuted = revXp ? revXp.muted : !k.listenActive;
-    const nextMuted = !currentlyMuted;
+    const currentlyListening = revXp
+      ? !revXp.muted && Boolean(revXp.active || revXp.mode === 'pgm')
+      : Boolean(k.listenActive);
+    const nextListen = !currentlyListening;
+    const nextMuted = !nextListen;
+    // Listening always routes the opposite crosspoint: target -> this panel
+    // (for panel sources e.g. DIR listens to PROD => PROD -> DIR; for 4-wire ports => 4W -> DIR)
     onSetCrosspoint({
       sourceId: targetId,
       destId: activePanel.id,
       muted: nextMuted,
+      active: nextListen,
     });
     onSetPanelKey(
       activePanel.id,
-      { ...k, listenActive: !nextMuted },
+      { ...k, listenActive: nextListen },
       activeProfileId
     );
-    flashSmartStatus(targetId, nextMuted ? 'Listen Off' : 'Listen On');
+    flashSmartStatus(targetId, nextListen ? 'Listen On' : 'Listen Off');
   };
 
   const getIncomingTally = (targetId: string): { active: boolean; callers: string[] } => {
@@ -1423,7 +1430,7 @@ export function VirtualPanel({
               const isSmartHolding = smartHoldingId === target.id;
               const isSmartMomentary = smartMomentaryIds.has(target.id);
               const smartToast = smartStatusToast[target.id];
-              const isListening = revXp ? !revXp.muted : k.listenActive;
+              const isListening = revXp ? !revXp.muted && Boolean(revXp.active || revXp.mode === 'pgm') : k.listenActive;
               const gainDb = xp ? xp.gainDb : 0;
               const pct = Math.max(0, Math.min(100, ((gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100));
               const signalPct = isMutedTx
@@ -1860,7 +1867,7 @@ export function VirtualPanel({
                 const isTalking = Boolean(xp?.active && xp?.mode !== 'pgm');
                 const isMutedTx = Boolean(xp?.muted);
                 const isLatched = Boolean(latchedTargets.has(target.id) && (isTalking || !observedActiveLatchesRef.current.has(target.id)));
-                const isListening = revXp ? !revXp.muted : k.listenActive;
+                const isListening = revXp ? !revXp.muted && Boolean(revXp.active || revXp.mode === 'pgm') : k.listenActive;
                 const gainDb = xp ? xp.gainDb : 0;
                 const pct = Math.max(0, Math.min(100, ((gainDb - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)) * 100));
                 const signalPct = isMutedTx

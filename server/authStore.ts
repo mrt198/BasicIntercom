@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import QRCode from 'qrcode';
 import {
   type AuthSession,
@@ -38,6 +40,107 @@ const MAX_REVOKED_TOKENS = 5000;
 const MAX_LDAP_SESSIONS = 500;
 const LOGIN_WINDOW_MS = 60_000;
 const MAX_LOGIN_ATTEMPTS_PER_WINDOW = 10;
+
+const AUTH_STORE_DIR = path.resolve(process.cwd(), 'data');
+const AUTH_STORE_FILE = path.join(AUTH_STORE_DIR, 'auth-store.json');
+
+interface PersistedAuthStore {
+  version: 1;
+  users: StoredPanelUser[];
+  securitySettings?: Partial<SecuritySettings>;
+  ldapConfig?: Partial<LdapConfig>;
+  ldapMappings?: LdapRoleMapping[];
+}
+
+function saveAuthStore(): void {
+  try {
+    if (!fs.existsSync(AUTH_STORE_DIR)) {
+      fs.mkdirSync(AUTH_STORE_DIR, { recursive: true, mode: 0o700 });
+    }
+    const safeLdap: Partial<LdapConfig> = { ...ldapConfig };
+    delete (safeLdap as { bindPasswordSet?: boolean }).bindPasswordSet;
+    const payload: PersistedAuthStore = {
+      version: 1,
+      users: Array.from(users.values()),
+      securitySettings: { ...securitySettings },
+      ldapConfig: safeLdap,
+      ldapMappings: Array.from(ldapMappings.values()),
+    };
+    const tmpPath = `${AUTH_STORE_FILE}.tmp-${process.pid}`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, AUTH_STORE_FILE);
+  } catch (err) {
+    console.warn('[auth-store] Failed to persist auth store:', err instanceof Error ? err.message : err);
+  }
+}
+
+function loadAuthStore(): boolean {
+  try {
+    if (!fs.existsSync(AUTH_STORE_FILE)) return false;
+    const raw = JSON.parse(fs.readFileSync(AUTH_STORE_FILE, 'utf8')) as PersistedAuthStore;
+    if (!raw || !Array.isArray(raw.users)) return false;
+    let loadedUsers = 0;
+    for (const u of raw.users) {
+      if (
+        !u ||
+        typeof u.id !== 'string' ||
+        typeof u.username !== 'string' ||
+        typeof u.passwordSalt !== 'string' ||
+        typeof u.passwordHashHex !== 'string'
+      ) {
+        continue;
+      }
+      const nr = normalizeRole(u.role);
+      users.set(u.id, {
+        ...u,
+        username: u.username.toLowerCase(),
+        role: nr,
+        permissions: sanitizePermissions(u.permissions, nr),
+        allowedPanelIds: Array.isArray(u.allowedPanelIds) ? u.allowedPanelIds : [],
+        passwordVersion: typeof u.passwordVersion === 'number' && u.passwordVersion >= 1 ? u.passwordVersion : 1,
+        mustChangePassword: Boolean(u.mustChangePassword),
+        source: 'local',
+      });
+      loadedUsers++;
+    }
+    if (raw.securitySettings && typeof raw.securitySettings === 'object') {
+      const p = raw.securitySettings;
+      if (typeof p.requirePanelAuth === 'boolean') securitySettings.requirePanelAuth = p.requirePanelAuth;
+      if (typeof p.requireEncryptedExternal === 'boolean') securitySettings.requireEncryptedExternal = p.requireEncryptedExternal;
+      if (typeof p.enableControlEnvelopeEncryption === 'boolean') securitySettings.enableControlEnvelopeEncryption = p.enableControlEnvelopeEncryption;
+      if (p.tunnelMode === 'cloudflare-tunnel' || p.tunnelMode === 'tailscale-vpn' || p.tunnelMode === 'direct-tls-turn' || p.tunnelMode === 'wireguard') {
+        securitySettings.tunnelMode = p.tunnelMode;
+      }
+      if (typeof p.publicExternalUrl === 'string' && p.publicExternalUrl.trim()) {
+        securitySettings.publicExternalUrl = sanitizeBaseUrl(p.publicExternalUrl);
+      }
+      if (typeof p.turnServerUrl === 'string') {
+        securitySettings.turnServerUrl = p.turnServerUrl;
+      }
+      if (typeof p.turnTlsPort === 'number' && p.turnTlsPort >= 1 && p.turnTlsPort <= 65535) {
+        securitySettings.turnTlsPort = Math.round(p.turnTlsPort);
+      }
+    }
+    if (raw.ldapConfig && typeof raw.ldapConfig === 'object') {
+      ldapConfig = {
+        ...ldapConfig,
+        ...raw.ldapConfig,
+        bindPasswordSet: Boolean(ldapBindPassword),
+      };
+    }
+    if (Array.isArray(raw.ldapMappings)) {
+      for (const m of raw.ldapMappings) {
+        if (m && typeof m.id === 'string' && typeof m.identifier === 'string') {
+          ldapMappings.set(m.id, m);
+        }
+      }
+    }
+    return loadedUsers > 0;
+  } catch (err) {
+    console.warn('[auth-store] Failed to load auth store:', err instanceof Error ? err.message : err);
+    return false;
+  }
+}
 
 const users = new Map<string, StoredPanelUser>();
 const invites = new Map<string, StoredInvite>();
@@ -215,6 +318,7 @@ export function updateSecuritySettings(patch: Partial<SecuritySettings>): Securi
   if (typeof patch.turnTlsPort === 'number' && patch.turnTlsPort >= 1 && patch.turnTlsPort <= 65535) {
     securitySettings.turnTlsPort = Math.round(patch.turnTlsPort);
   }
+  saveAuthStore();
   return getSecuritySettings();
 }
 
@@ -278,6 +382,7 @@ export function createPanelUser(params: {
     passwordHashHex,
   };
   users.set(id, user);
+  saveAuthStore();
   return { ok: true, user: toSummary(user) };
 }
 
@@ -325,6 +430,7 @@ export function updatePanelUser(
       user.role = nr;
     }
   }
+  saveAuthStore();
   return { ok: true, user: toSummary(user) };
 }
 
@@ -356,6 +462,7 @@ export function changeOwnPassword(
   user.passwordHashHex = hashPassword(cleanNew, salt);
   user.passwordVersion += 1;
   user.mustChangePassword = false;
+  saveAuthStore();
   return { ok: true, session: issueToken(toSummary(user), isEncryptedTransport, user.passwordVersion) };
 }
 
@@ -392,10 +499,16 @@ function seedDefaultUsers() {
   }
 }
 
-seedDefaultUsers();
+const loadedExistingAuth = loadAuthStore();
+if (!loadedExistingAuth) {
+  seedDefaultUsers();
+  saveAuthStore();
+}
 
 export function deletePanelUser(userId: string): boolean {
-  return users.delete(userId);
+  const deleted = users.delete(userId);
+  if (deleted) saveAuthStore();
+  return deleted;
 }
 
 // --- LDAP Configuration & User/Group Role Mappings ---
@@ -449,6 +562,7 @@ export function updateLdapConfig(
 
   next.bindPasswordSet = Boolean(ldapBindPassword);
   ldapConfig = next;
+  saveAuthStore();
   return { ok: true, config: getLdapConfig() };
 }
 
@@ -495,11 +609,14 @@ export function createLdapMapping(params: {
     createdAt: Date.now(),
   };
   ldapMappings.set(mapping.id, mapping);
+  saveAuthStore();
   return { ok: true, mapping };
 }
 
 export function deleteLdapMapping(id: string): boolean {
-  return ldapMappings.delete(id);
+  const deleted = ldapMappings.delete(id);
+  if (deleted) saveAuthStore();
+  return deleted;
 }
 
 function resolveLdapAccess(username: string, userDn: string, groups: string[]): {

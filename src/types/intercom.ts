@@ -776,6 +776,10 @@ export interface ConnectedPeer {
   endpointDetail?: string;
   availableAudioDevices?: HardwareAudioDeviceInfo[];
   hardwarePanelId?: string;
+  softwareVersion?: string;
+  latestVersion?: string;
+  updateStatus?: 'up-to-date' | 'outdated' | 'updating' | 'restarting' | 'error' | 'unknown';
+  updateMessage?: string;
   connectedAt: number;
 }
 
@@ -816,6 +820,14 @@ export type ServerMessage =
   | { type: 'audio:level'; channelId: string; inputDbfs: number; outputDbfs: number }
   | { type: 'audio:pcm'; sourceId: string; sampleRate: number; pcmBase64: string }
   | { type: 'panel:assign'; channelId: string; label: string; name: string }
+  | {
+      type: 'panel:update';
+      kind: 'sbc-script' | 'esp32-ota';
+      targetVersion: string;
+      downloadUrl: string;
+      sha256: string;
+      sizeBytes?: number;
+    }
   | { type: 'sip:state'; sip: SipState }
   | { type: 'error'; message: string };
 
@@ -831,8 +843,10 @@ export type ClientMessage =
       hardwareModel?: string;
       endpointDetail?: string;
       hardwarePanelId?: string;
+      softwareVersion?: string;
       availableAudioDevices?: HardwareAudioDeviceInfo[];
     }
+  | { type: 'panel:update-status'; status: 'updating' | 'restarting' | 'up-to-date' | 'error'; version?: string; message?: string }
   | { type: 'channel:create'; channel: Omit<IntercomChannel, 'activeTalkerCount' | 'isTransmitting' | 'createdAt'> }
   | { type: 'channel:update'; channelId: string; patch: Partial<IntercomChannel> }
   | { type: 'channel:delete'; channelId: string }
@@ -840,7 +854,7 @@ export type ClientMessage =
   | { type: 'dsp:reset'; channelId: string }
   | { type: 'engine:setDebug'; enabled: boolean }
   | { type: 'engine:clearLogs'; kind: 'overload' | 'debug' | 'all' }
-  | { type: 'crosspoint:set'; sourceId: string; destId: string; gainDb?: number; muted?: boolean; mode?: CrosspointMode; dimDb?: number; ifbPriority?: IfbPriority }
+  | { type: 'crosspoint:set'; sourceId: string; destId: string; gainDb?: number; muted?: boolean; active?: boolean; mode?: CrosspointMode; dimDb?: number; ifbPriority?: IfbPriority }
   | { type: 'ifb:configure'; channelId: string; defaultSourceId?: string; dimDb?: number; sourcePriorities?: Record<string, IfbPriority> }
   | { type: 'crosspoint:talk'; sourceId: string; destId: string; active: boolean }
   | { type: 'crosspoint:clear'; sourceId: string; destId: string }

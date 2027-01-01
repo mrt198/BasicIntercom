@@ -66,15 +66,12 @@ function computeIncomingAudioGain(
       !toBus.muted &&
       toBus.gainDb > -60 &&
       toBus.active &&
-      fromBus &&
-      !fromBus.muted &&
-      fromBus.gainDb > -60 &&
-      fromBus.active
+      ((fromBus && !fromBus.muted && fromBus.gainDb > -60 && (fromBus.active || bus.type === 'partyline' || bus.type === 'group')) ||
+        (!fromBus && Array.isArray(bus.memberIds) && bus.memberIds.includes(destPanelId)))
     ) {
       const effDb =
         toBus.gainDb +
-        fromBus.gainDb +
-        (fromBus.isDimmed ? fromBus.dimDb : 0) +
+        (fromBus ? fromBus.gainDb + (fromBus.isDimmed ? fromBus.dimDb : 0) : 0) +
         (srcCh.inputGainDb || 0) +
         (destCh.outputGainDb || 0);
       bestLinear = Math.max(bestLinear, dbToLinear(effDb));
@@ -101,6 +98,7 @@ export interface IntercomClient {
     destId: string;
     gainDb?: number;
     muted?: boolean;
+    active?: boolean;
     mode?: CrosspointMode;
     dimDb?: number;
     ifbPriority?: IfbPriority;

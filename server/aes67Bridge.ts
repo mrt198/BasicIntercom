@@ -26,6 +26,9 @@ interface RxSocketEntry {
   decimPhase: number;
 }
 
+const TX_RING_SAMPLES = 4800; // 100 ms ring buffer @ 48 kHz
+const TX_TARGET_BUFFER_SAMPLES = 768; // ~16 ms jitter cushion before draining to avoid underflow clicks
+
 interface TxStreamState {
   channelId: string;
   mode: AudioTransportMode;
@@ -40,6 +43,13 @@ interface TxStreamState {
   timestamp: number;
   ssrc: number;
   lastSendAt: number;
+  // Per-target 48 kHz mix ring buffer (sums multiple concurrent browser talkers cleanly)
+  ring: Float32Array;
+  readPos: number;
+  buffered: number;
+  // Per-source write cursors so concurrent talkers sum into the same timeline instead of appending end-to-end
+  sourceCursors: Map<string, { writePos: number; lastAt: number; prevSample: number; phase: number; lpState: number }>;
+  primed: boolean;
 }
 
 function deriveEncryptionKey(psk: string | undefined, mode: AudioEncryptionMode): Buffer | null {
@@ -116,19 +126,10 @@ function decryptRtpPacketPayload(
   }
 }
 
-function resampleLinear(input: Float32Array, srcRate: number, dstRate: number): Float32Array {
-  if (srcRate === dstRate || input.length === 0) return input;
-  const outLen = Math.max(1, Math.round((input.length * dstRate) / srcRate));
-  const out = new Float32Array(outLen);
-  const ratio = input.length / outLen;
-  for (let i = 0; i < outLen; i++) {
-    const pos = i * ratio;
-    const i0 = Math.floor(pos);
-    const i1 = Math.min(input.length - 1, i0 + 1);
-    const frac = pos - i0;
-    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
-  }
-  return out;
+function softLimitSample(s: number): number {
+  if (!Number.isFinite(s)) return 0;
+  if (s > 0.9 || s < -0.9) return Math.tanh(s);
+  return s;
 }
 
 function decodeRtpPayloadToMonoFloat(
@@ -226,6 +227,9 @@ export class Aes67BridgeService {
   private txStates = new Map<string, TxStreamState>();
   private txSocket: dgram.Socket | null = null;
   private txSocketReady = false;
+  private txPacerTimer: NodeJS.Timeout | null = null;
+  private txLastTickNs: bigint | null = null;
+  private txAccumMs = 0;
   private wsFallbackLevels = new Map<string, { dbfs: number; outDbfs: number; at: number }>();
 
   constructor(
@@ -233,6 +237,89 @@ export class Aes67BridgeService {
     private onHardwarePcm: (channelId: string, sampleRate: number, pcmBase64: string, dbfs: number) => void,
     private onHardwareLevel: (channelId: string, inputDbfs: number, outputDbfs: number) => void
   ) {}
+
+  private ensureTxPacer(): void {
+    if (this.txPacerTimer) return;
+    this.txLastTickNs = process.hrtime.bigint();
+    this.txAccumMs = 0;
+    this.txPacerTimer = setInterval(() => {
+      const nowNs = process.hrtime.bigint();
+      const prevNs = this.txLastTickNs ?? nowNs;
+      this.txLastTickNs = nowNs;
+      const elapsedMs = Number(nowNs - prevNs) / 1_000_000;
+      this.txAccumMs = Math.min(12, this.txAccumMs + Math.max(0, elapsedMs));
+      const packetsDue = Math.floor(this.txAccumMs);
+      if (packetsDue <= 0) return;
+      this.txAccumMs -= packetsDue;
+      const capped = Math.min(4, packetsDue);
+      for (let i = 0; i < capped; i++) {
+        this.pumpTxTick();
+      }
+    }, 2);
+    this.txPacerTimer.unref?.();
+  }
+
+  private pumpTxTick(): void {
+    const sock = this.txSocket && this.txSocketReady ? this.txSocket : null;
+    if (!sock) return;
+    const now = Date.now();
+    const outFrame = new Float32Array(TX_PACKET_SAMPLES_48K);
+
+    for (const tx of this.txStates.values()) {
+      // Drop stale source cursors
+      for (const [srcId, cur] of tx.sourceCursors.entries()) {
+        if (now - cur.lastAt > 250) {
+          tx.sourceCursors.delete(srcId);
+        }
+      }
+      if (!tx.primed) {
+        if (tx.buffered >= TX_TARGET_BUFFER_SAMPLES) {
+          tx.primed = true;
+        } else {
+          continue;
+        }
+      }
+      if (tx.buffered < TX_PACKET_SAMPLES_48K) {
+        if (tx.sourceCursors.size === 0) {
+          tx.primed = false;
+          tx.buffered = 0;
+          tx.readPos = 0;
+          tx.ring.fill(0);
+        }
+        continue;
+      }
+
+      for (let i = 0; i < TX_PACKET_SAMPLES_48K; i++) {
+        const idx = (tx.readPos + i) % TX_RING_SAMPLES;
+        outFrame[i] = softLimitSample(tx.ring[idx]);
+        tx.ring[idx] = 0; // clear slot after reading so future writes mix cleanly
+      }
+      tx.readPos = (tx.readPos + TX_PACKET_SAMPLES_48K) % TX_RING_SAMPLES;
+      tx.buffered = Math.max(0, tx.buffered - TX_PACKET_SAMPLES_48K);
+
+      const pkt = encodeMonoFloatToRtpPacket(
+        outFrame,
+        0,
+        TX_PACKET_SAMPLES_48K,
+        tx.bitDepth,
+        tx.channels,
+        tx.payloadType,
+        tx.seq,
+        tx.timestamp,
+        tx.ssrc,
+        tx.encryptionMode,
+        tx.encryptionKey
+      );
+      tx.seq = (tx.seq + 1) & 0xffff;
+      tx.timestamp = (tx.timestamp + TX_PACKET_SAMPLES_48K) >>> 0;
+      try {
+        sock.send(pkt, 0, pkt.length, tx.port, tx.address);
+        tx.lastSendAt = now;
+      } catch {
+        // ignore transient UDP error
+      }
+    }
+  }
 
   private ensureTxSocket(): dgram.Socket | null {
     if (this.txSocket && this.txSocketReady) return this.txSocket;
@@ -337,6 +424,11 @@ export class Aes67BridgeService {
             timestamp: Math.floor(Math.random() * 0xffffffff),
             ssrc: Math.floor(Math.random() * 0xffffffff) >>> 0,
             lastSendAt: 0,
+            ring: new Float32Array(TX_RING_SAMPLES),
+            readPos: 0,
+            buffered: 0,
+            sourceCursors: new Map(),
+            primed: false,
           });
         } else {
           prev.mode = rxMode;
@@ -349,6 +441,7 @@ export class Aes67BridgeService {
           prev.encryptionKey = encKey;
         }
         this.ensureTxSocket();
+        this.ensureTxPacer();
       }
     }
 
@@ -469,16 +562,18 @@ export class Aes67BridgeService {
     });
   }
 
-  /** Send browser Virtual Panel PCM (Int16 mono) as real AES67 L24/L16 48kHz RTP (unicast or multicast) to target panel. */
+  /** Queue & mix browser Virtual Panel PCM (Int16 mono) into target panel's paced 48kHz AES67 TX stream. */
   public sendBrowserPcmToPanel(
     targetChannelId: string,
     pcmBase64: string,
     sampleRate: number,
-    gainLinear: number
+    gainLinear: number,
+    sourceId = 'browser'
   ): boolean {
     const tx = this.txStates.get(targetChannelId);
     const sock = this.ensureTxSocket();
     if (!tx || !sock || gainLinear <= 0.0005) return false;
+    this.ensureTxPacer();
 
     let raw: Buffer;
     try {
@@ -489,36 +584,59 @@ export class Aes67BridgeService {
     const sampleCount = Math.floor(raw.length / 2);
     if (sampleCount <= 0) return false;
 
-    const srcFloat = new Float32Array(sampleCount);
-    for (let i = 0; i < sampleCount; i++) {
-      srcFloat[i] = (raw.readInt16LE(i * 2) / 32768) * gainLinear;
-    }
-    const up = resampleLinear(srcFloat, Math.max(8000, Math.min(96000, sampleRate)), RTP_SAMPLE_RATE);
+    const clampedGain = Math.min(1.8, Math.max(0, gainLinear));
+    const safeRate = Math.max(8000, Math.min(96000, Math.round(sampleRate || RTP_SAMPLE_RATE)));
+    const now = Date.now();
 
-    for (let off = 0; off < up.length; off += TX_PACKET_SAMPLES_48K) {
-      const count = Math.min(TX_PACKET_SAMPLES_48K, up.length - off);
-      const pkt = encodeMonoFloatToRtpPacket(
-        up,
-        off,
-        count,
-        tx.bitDepth,
-        tx.channels,
-        tx.payloadType,
-        tx.seq,
-        tx.timestamp,
-        tx.ssrc,
-        tx.encryptionMode,
-        tx.encryptionKey
-      );
-      tx.seq = (tx.seq + 1) & 0xffff;
-      tx.timestamp = (tx.timestamp + count) >>> 0;
-      try {
-        sock.send(pkt, 0, pkt.length, tx.port, tx.address);
-      } catch {
-        return false;
+    let cur = tx.sourceCursors.get(sourceId);
+    if (!cur || now - cur.lastAt > 200) {
+      cur = {
+        writePos: (tx.readPos + Math.max(tx.buffered, TX_TARGET_BUFFER_SAMPLES)) % TX_RING_SAMPLES,
+        lastAt: now,
+        prevSample: 0,
+        phase: 0,
+        lpState: 0,
+      };
+      tx.sourceCursors.set(sourceId, cur);
+    }
+    cur.lastAt = now;
+
+    // Helper: write one 48 kHz sample into the ring buffer, summing cleanly with any concurrent talker
+    const writeSample = (val: number) => {
+      const idx = cur!.writePos;
+      tx.ring[idx] = tx.ring[idx] + val;
+      cur!.writePos = (idx + 1) % TX_RING_SAMPLES;
+      const ahead = (cur!.writePos - tx.readPos + TX_RING_SAMPLES) % TX_RING_SAMPLES;
+      if (ahead > tx.buffered && ahead < TX_RING_SAMPLES - 96) {
+        tx.buffered = ahead;
+      } else if (ahead >= TX_RING_SAMPLES - 96) {
+        // Prevent ring wrap overrun under heavy stall by dropping oldest excess
+        tx.readPos = (cur!.writePos - TX_TARGET_BUFFER_SAMPLES + TX_RING_SAMPLES) % TX_RING_SAMPLES;
+        tx.buffered = TX_TARGET_BUFFER_SAMPLES;
+      }
+    };
+
+    if (safeRate === RTP_SAMPLE_RATE) {
+      for (let i = 0; i < sampleCount; i++) {
+        const s = (raw.readInt16LE(i * 2) / 32768) * clampedGain;
+        writeSample(s);
+      }
+    } else {
+      // Phase-continuous linear interpolation + gentle 1-pole low-pass smoothing (eliminates 16->48kHz mirror buzz)
+      const step = safeRate / RTP_SAMPLE_RATE;
+      const lpAlpha = safeRate < RTP_SAMPLE_RATE ? 0.42 : 1.0;
+      for (let i = 0; i < sampleCount; i++) {
+        const s = (raw.readInt16LE(i * 2) / 32768) * clampedGain;
+        while (cur.phase < 1.0) {
+          const interp = cur.prevSample + (s - cur.prevSample) * cur.phase;
+          cur.lpState += lpAlpha * (interp - cur.lpState);
+          writeSample(cur.lpState);
+          cur.phase += step;
+        }
+        cur.phase -= 1.0;
+        cur.prevSample = s;
       }
     }
-    tx.lastSendAt = Date.now();
     return true;
   }
 
@@ -555,6 +673,10 @@ export class Aes67BridgeService {
   }
 
   public close(): void {
+    if (this.txPacerTimer) {
+      clearInterval(this.txPacerTimer);
+      this.txPacerTimer = null;
+    }
     for (const id of [...this.rxSockets.keys()]) this.closeRx(id);
     if (this.txSocket) {
       try {

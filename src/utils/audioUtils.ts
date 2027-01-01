@@ -585,26 +585,60 @@ class LocalAudioEngine {
   private connectPcmBridgeNode() {
     if (!this.ctx || !this.limiterNode || !this.pcmBridgeCb) return;
     if (this.pcmBridgeProc) return;
-    const targetRate = 16000;
+    const targetRate = 48000;
+    const frameSamples = 480; // 10 ms clean frame @ 48 kHz (exact match to AES67 native rate)
     const proc = this.ctx.createScriptProcessor(512, 1, 1);
     const silent = this.ctx.createGain();
     silent.gain.value = 0;
     const srcRate = this.ctx.sampleRate;
-    let phase = 0;
+    const frameBuf = new Float32Array(frameSamples);
+    let framePos = 0;
+    let resamplePhase = 0;
+    let prevSample = 0;
+
+    const flushFrame = (cb: (sampleRate: number, pcmBase64: string) => void) => {
+      const bytes = new Uint8Array(frameSamples * 2);
+      const view = new DataView(bytes.buffer);
+      for (let i = 0; i < frameSamples; i++) {
+        // Gentle soft-knee clip so peaks never wrap or square-clip
+        let s = frameBuf[i];
+        if (s > 0.92 || s < -0.92) {
+          s = Math.tanh(s);
+        }
+        view.setInt16(i * 2, Math.max(-32767, Math.min(32767, Math.round(s * 32767))), true);
+      }
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      cb(targetRate, btoa(bin));
+    };
 
     proc.onaudioprocess = (ev) => {
       const cb = this.pcmBridgeCb;
       if (!cb) return;
       const input = ev.inputBuffer.getChannelData(0);
       let sumSq = 0;
-      const outSamples: number[] = [];
       for (let i = 0; i < input.length; i++) {
-        const s = input[i];
-        sumSq += s * s;
-        phase += targetRate;
-        if (phase >= srcRate) {
-          phase -= srcRate;
-          outSamples.push(Math.max(-1, Math.min(1, s)));
+        const cur = input[i];
+        sumSq += cur * cur;
+        if (srcRate === targetRate) {
+          frameBuf[framePos++] = cur;
+          if (framePos >= frameSamples) {
+            flushFrame(cb);
+            framePos = 0;
+          }
+        } else {
+          // Linear interpolation upsampler/resampler with continuous phase (e.g. 44.1 kHz -> 48 kHz)
+          const step = srcRate / targetRate;
+          while (resamplePhase < 1.0) {
+            frameBuf[framePos++] = prevSample + (cur - prevSample) * resamplePhase;
+            if (framePos >= frameSamples) {
+              flushFrame(cb);
+              framePos = 0;
+            }
+            resamplePhase += step;
+          }
+          resamplePhase -= 1.0;
+          prevSample = cur;
         }
       }
       if (input.length > 0) {
@@ -612,15 +646,6 @@ class LocalAudioEngine {
         this.micLevel = Math.min(1, rms * 3.5);
         this.micRmsDb = rms > 0.0005 ? Math.max(-60, Math.min(0, 20 * Math.log10(rms))) : -60;
       }
-      if (outSamples.length === 0) return;
-      const bytes = new Uint8Array(outSamples.length * 2);
-      const view = new DataView(bytes.buffer);
-      for (let i = 0; i < outSamples.length; i++) {
-        view.setInt16(i * 2, Math.round(outSamples[i] * 32767), true);
-      }
-      let bin = '';
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      cb(targetRate, btoa(bin));
     };
 
     this.limiterNode.connect(proc);

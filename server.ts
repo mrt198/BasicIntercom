@@ -574,10 +574,102 @@ let panelServerError: string | null = null;
 let panelServerPortActive = Number(process.env.KORSAK_PANEL_PORT) || 3080;
 let activePanelHttpsServer: https.Server | null = null;
 
+const SBC_PANEL_LATEST_VERSION = '1.2.1';
+const ESP32_P4_LATEST_VERSION = '1.2.1';
+const ESP32_FW_DIR = path.resolve(process.cwd(), 'data', 'firmware', 'esp32-p4');
+const ESP32_FW_BIN_PATH = path.join(ESP32_FW_DIR, 'firmware.bin');
+const ESP32_FW_META_PATH = path.join(ESP32_FW_DIR, 'meta.json');
+
+function readEsp32FirmwareMeta(): { version: string; sha256: string; sizeBytes: number; uploadedAt: string } | null {
+  try {
+    if (!fs.existsSync(ESP32_FW_BIN_PATH) || !fs.existsSync(ESP32_FW_META_PATH)) return null;
+    const meta = JSON.parse(fs.readFileSync(ESP32_FW_META_PATH, 'utf8'));
+    if (!meta || typeof meta.version !== 'string' || typeof meta.sha256 !== 'string') return null;
+    return {
+      version: meta.version,
+      sha256: meta.sha256,
+      sizeBytes: Number(meta.sizeBytes) || fs.statSync(ESP32_FW_BIN_PATH).size,
+      uploadedAt: String(meta.uploadedAt || ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getLatestSbcScriptInfo(): { version: string; sha256: string; sizeBytes: number; content: string } | null {
+  const bundle = CODEBASE_BUNDLES.find((b) => b.id === 'streamdeck-studio');
+  const file = bundle?.files.find((f) => f.filename === 'korsak_streamdeck.py');
+  if (!file) return null;
+  const buf = Buffer.from(file.content, 'utf8');
+  return {
+    version: SBC_PANEL_LATEST_VERSION,
+    sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+    sizeBytes: buf.length,
+    content: file.content,
+  };
+}
+
+function isEsp32Profile(profileId?: PanelProfileId): boolean {
+  return profileId === 'esp32-p4-poe' || profileId === 'esp32-s3';
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da < db ? -1 : 1;
+  }
+  return 0;
+}
+
+function computePeerUpdateInfo(peer: Pick<ConnectedPeer, 'clientType' | 'panelProfileId' | 'softwareVersion'>): {
+  latestVersion?: string;
+  updateStatus: ConnectedPeer['updateStatus'];
+} {
+  if (peer.clientType === 'desktop-panel' || peer.clientType === 'mobile-panel') {
+    return { updateStatus: 'up-to-date' };
+  }
+  const latest = isEsp32Profile(peer.panelProfileId)
+    ? readEsp32FirmwareMeta()?.version || ESP32_P4_LATEST_VERSION
+    : SBC_PANEL_LATEST_VERSION;
+  if (!peer.softwareVersion) {
+    return { latestVersion: latest, updateStatus: 'outdated' };
+  }
+  return {
+    latestVersion: latest,
+    updateStatus: compareSemver(peer.softwareVersion, latest) < 0 ? 'outdated' : 'up-to-date',
+  };
+}
+
 function recomputeDerivedState() {
   const talkCountPerDest = new Map<string, number>();
   const transmittingSources = new Set<string>();
   const validChannelIds = new Set(state.channels.map((c) => c.id));
+
+  // Ensure every partyline/group member has a default listener crosspoint if none exists yet
+  for (const ch of state.channels) {
+    if ((ch.type === 'partyline' || ch.type === 'group') && Array.isArray(ch.memberIds)) {
+      const busMode: Crosspoint['mode'] = ch.type === 'partyline' ? 'partyline' : 'group';
+      for (const mId of ch.memberIds) {
+        if (!mId || mId === ch.id || !validChannelIds.has(mId)) continue;
+        const fromKey = crosspointKey(ch.id, mId);
+        if (!state.crosspoints[fromKey]) {
+          state.crosspoints[fromKey] = {
+            sourceId: ch.id,
+            destId: mId,
+            gainDb: ch.type === 'partyline' ? -1.5 : 0,
+            muted: false,
+            mode: busMode,
+            active: true,
+            isDimmed: false,
+            dimDb: -18,
+          };
+        }
+      }
+    }
+  }
 
   // Enforce permanent speak & permanent listen routes configured per station
   for (const ch of state.channels) {
@@ -1834,6 +1926,7 @@ const PANEL_PORT_ALLOWED_WS_TYPES = new Set<ClientMessage['type']>([
   'audio:chime',
   'audio:level',
   'audio:pcm',
+  'panel:update-status',
   'rtc:signal',
 ]);
 
@@ -1986,6 +2079,14 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           boundChannelId && state.channels.some((c) => c.id === boundChannelId)
             ? boundChannelId
             : requestedChannelId;
+        const reportedVersion = typeof msg.softwareVersion === 'string'
+          ? sanitizeStr(msg.softwareVersion, 32)
+          : undefined;
+        const updateInfo = computePeerUpdateInfo({
+          clientType: msg.clientType,
+          panelProfileId: inferredProfile,
+          softwareVersion: reportedVersion,
+        });
         entry.peer = {
           id: peerId,
           name: sanitizeStr(msg.name, 48, 'Operator'),
@@ -1998,6 +2099,9 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
           endpointDetail: msg.endpointDetail ? sanitizeStr(msg.endpointDetail, 120) : undefined,
           availableAudioDevices: sanitizeAvailableAudioDevices(msg.availableAudioDevices),
           hardwarePanelId: rawHwId || undefined,
+          softwareVersion: reportedVersion,
+          latestVersion: updateInfo.latestVersion,
+          updateStatus: updateInfo.updateStatus,
           connectedAt: Date.now(),
         };
         if (boundChannelId && boundChannelId !== requestedChannelId && entry.ws.readyState === WebSocket.OPEN) {
@@ -2308,7 +2412,7 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         gainDb: msg.gainDb !== undefined ? clampGain(msg.gainDb) : existing?.gainDb ?? 0,
         muted: msg.muted !== undefined ? Boolean(msg.muted) : existing?.muted ?? false,
         mode: requestedMode ?? existing?.mode ?? defaultMode,
-        active: existing?.active ?? (defaultMode === 'pgm'),
+        active: msg.active !== undefined ? Boolean(msg.active) : existing?.active ?? (defaultMode === 'pgm'),
         isDimmed: existing?.isDimmed ?? false,
         dimDb: msg.dimDb !== undefined ? clampGain(msg.dimDb) : existing?.dimDb ?? dest.ifbDimDb ?? -18,
         ifbPriority: msg.ifbPriority !== undefined ? sanitizePriority(msg.ifbPriority) : existing?.ifbPriority ?? 0,
@@ -2826,7 +2930,21 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         }
         if (effDb === null) continue;
         const totalDb = effDb + srcInGain + (dest.outputGainDb || 0);
-        aes67Bridge.sendBrowserPcmToPanel(dest.id, msg.pcmBase64, sr, Math.min(2, dbToLinear(totalDb)));
+        aes67Bridge.sendBrowserPcmToPanel(dest.id, msg.pcmBase64, sr, Math.min(1.8, dbToLinear(totalDb)), srcId);
+      }
+      break;
+    }
+
+    case 'panel:update-status': {
+      const entry = clients.get(peerId);
+      if (entry?.peer) {
+        entry.peer.updateStatus = msg.status;
+        if (msg.version) {
+          entry.peer.softwareVersion = sanitizeStr(msg.version, 32);
+        }
+        entry.peer.updateMessage = msg.message ? sanitizeStr(msg.message, 120) : undefined;
+        syncPeersList();
+        broadcast({ type: 'state:delta', state });
       }
       break;
     }
@@ -5327,6 +5445,190 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/vnd.debian.binary-package');
     res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
     res.sendFile(debPath);
+  });
+
+  // Panel software/firmware version manifest & OTA/self-update endpoints
+  app.get('/api/panel-updates/manifest', (_req, res) => {
+    const sbcScript = getLatestSbcScriptInfo();
+    const esp32Meta = readEsp32FirmwareMeta();
+    const debManifest = readDebPackagesManifest();
+    const sbcDeb = debManifest?.packages?.find((p: { packageName?: string }) => p.packageName === 'korsak-sbc-panel') || null;
+    res.json({
+      sbc: {
+        latestVersion: SBC_PANEL_LATEST_VERSION,
+        scriptUrl: '/api/panel-updates/sbc/korsak_streamdeck.py',
+        sha256: sbcScript?.sha256 || null,
+        sizeBytes: sbcScript?.sizeBytes || 0,
+        debFilename: sbcDeb?.filename || null,
+        debUrl: sbcDeb?.downloadUrl || null,
+      },
+      esp32: {
+        latestVersion: esp32Meta?.version || ESP32_P4_LATEST_VERSION,
+        firmwareAvailable: Boolean(esp32Meta),
+        firmwareUrl: esp32Meta ? '/api/panel-updates/esp32-p4/firmware.bin' : null,
+        sha256: esp32Meta?.sha256 || null,
+        sizeBytes: esp32Meta?.sizeBytes || 0,
+        uploadedAt: esp32Meta?.uploadedAt || null,
+      },
+    });
+  });
+
+  app.get('/api/panel-updates/sbc/korsak_streamdeck.py', (_req, res) => {
+    const info = getLatestSbcScriptInfo();
+    if (!info) {
+      res.status(404).send('SBC panel script not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+    res.setHeader('X-Korsak-Version', info.version);
+    res.setHeader('X-Korsak-Sha256', info.sha256);
+    res.send(info.content);
+  });
+
+  app.get('/api/panel-updates/esp32-p4/firmware.bin', (_req, res) => {
+    const meta = readEsp32FirmwareMeta();
+    if (!meta || !fs.existsSync(ESP32_FW_BIN_PATH)) {
+      res.status(404).send('No ESP32-P4 firmware binary uploaded yet');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', 'attachment; filename="korsak-esp32-p4-firmware.bin"');
+    res.setHeader('X-Korsak-Version', meta.version);
+    res.setHeader('X-Korsak-Sha256', meta.sha256);
+    res.sendFile(ESP32_FW_BIN_PATH);
+  });
+
+  app.post('/api/panel-updates/esp32-p4/upload', (req, res) => {
+    if (!requirePermission(req, res, 'systemOptions')) return;
+    const body = (req.body || {}) as { version?: string; firmwareBase64?: string };
+    const version = sanitizeStr(body.version, 32, ESP32_P4_LATEST_VERSION);
+    if (!/^[0-9]+(\.[0-9]+){1,3}(-[a-zA-Z0-9.-]+)?$/.test(version)) {
+      res.status(400).json({ error: 'Invalid firmware version (use e.g. 1.2.1).' });
+      return;
+    }
+    if (typeof body.firmwareBase64 !== 'string' || body.firmwareBase64.length < 16) {
+      res.status(400).json({ error: 'Missing firmware binary payload.' });
+      return;
+    }
+    let bin: Buffer;
+    try {
+      bin = Buffer.from(body.firmwareBase64, 'base64');
+    } catch {
+      res.status(400).json({ error: 'Invalid base64 firmware payload.' });
+      return;
+    }
+    if (bin.length < 1024 || bin.length > 8 * 1024 * 1024) {
+      res.status(400).json({ error: 'Firmware size must be between 1 KB and 8 MB.' });
+      return;
+    }
+    fs.mkdirSync(ESP32_FW_DIR, { recursive: true });
+    const sha256 = crypto.createHash('sha256').update(bin).digest('hex');
+    const resolvedBin = path.resolve(ESP32_FW_DIR, 'firmware.bin');
+    if (!resolvedBin.startsWith(ESP32_FW_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid firmware path.' });
+      return;
+    }
+    fs.writeFileSync(resolvedBin, bin);
+    const meta = { version, sha256, sizeBytes: bin.length, uploadedAt: new Date().toISOString() };
+    fs.writeFileSync(ESP32_FW_META_PATH, JSON.stringify(meta, null, 2), 'utf8');
+    // Re-evaluate connected ESP32-P4 peers
+    for (const entry of clients.values()) {
+      if (entry.peer && isEsp32Profile(entry.peer.panelProfileId)) {
+        const info = computePeerUpdateInfo(entry.peer);
+        entry.peer.latestVersion = info.latestVersion;
+        entry.peer.updateStatus = info.updateStatus;
+      }
+    }
+    syncPeersList();
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true, firmware: meta });
+  });
+
+  const dispatchPanelUpdate = (targetPeerId: string, req: express.Request): { ok: boolean; error?: string } => {
+    const entry = clients.get(targetPeerId);
+    if (!entry?.peer || entry.ws.readyState !== WebSocket.OPEN) {
+      return { ok: false, error: 'Panel is not connected.' };
+    }
+    const fallbackHost = `${mdnsService.getStatus().serverHost}:${mdnsService.getStatus().serverPort}`;
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || fallbackHost).split(',')[0].trim();
+    const hostHeader = /^[a-zA-Z0-9._:[\]-]+$/.test(rawHost) ? rawHost : fallbackHost;
+    const protoHeader = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+    const baseUrl = `${protoHeader === 'https' ? 'https' : 'http'}://${hostHeader}`;
+
+    if (isEsp32Profile(entry.peer.panelProfileId)) {
+      const meta = readEsp32FirmwareMeta();
+      if (!meta) {
+        return { ok: false, error: 'Upload an ESP32-P4 firmware.bin binary first before pushing OTA.' };
+      }
+      entry.peer.updateStatus = 'updating';
+      entry.peer.updateMessage = `Sending OTA v${meta.version}`;
+      entry.ws.send(
+        JSON.stringify({
+          type: 'panel:update',
+          kind: 'esp32-ota',
+          targetVersion: meta.version,
+          downloadUrl: `${baseUrl}/api/panel-updates/esp32-p4/firmware.bin`,
+          sha256: meta.sha256,
+          sizeBytes: meta.sizeBytes,
+        } satisfies ServerMessage)
+      );
+      return { ok: true };
+    }
+
+    if (entry.peer.clientType === 'streamdeck' || entry.peer.clientType === 'aes67-bridge') {
+      const info = getLatestSbcScriptInfo();
+      if (!info) return { ok: false, error: 'Latest SBC panel script unavailable.' };
+      entry.peer.updateStatus = 'updating';
+      entry.peer.updateMessage = `Sending v${info.version}`;
+      entry.ws.send(
+        JSON.stringify({
+          type: 'panel:update',
+          kind: 'sbc-script',
+          targetVersion: info.version,
+          downloadUrl: `${baseUrl}/api/panel-updates/sbc/korsak_streamdeck.py`,
+          sha256: info.sha256,
+          sizeBytes: info.sizeBytes,
+        } satisfies ServerMessage)
+      );
+      return { ok: true };
+    }
+
+    return { ok: false, error: 'This panel type updates automatically via browser refresh.' };
+  };
+
+  app.post('/api/panels/:peerId/update', (req, res) => {
+    if (!requirePermission(req, res, 'panelTypes')) return;
+    const result = dispatchPanelUpdate(String(req.params.peerId || ''), req);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    syncPeersList();
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/panels/update-all', (req, res) => {
+    if (!requirePermission(req, res, 'panelTypes')) return;
+    const updated: string[] = [];
+    const skipped: Array<{ peerId: string; reason: string }> = [];
+    for (const [id, entry] of clients.entries()) {
+      if (!entry.peer) continue;
+      if (
+        entry.peer.clientType !== 'streamdeck' &&
+        entry.peer.clientType !== 'aes67-bridge' &&
+        !isEsp32Profile(entry.peer.panelProfileId)
+      ) {
+        continue;
+      }
+      if (entry.peer.updateStatus !== 'outdated') continue;
+      const r = dispatchPanelUpdate(id, req);
+      if (r.ok) updated.push(id);
+      else skipped.push({ peerId: id, reason: r.error || 'skipped' });
+    }
+    syncPeersList();
+    broadcast({ type: 'state:delta', state });
+    res.json({ ok: true, updated, skipped });
   });
 
   app.get('/api/download/:bundleId/:filename(*)', (req, res) => {
