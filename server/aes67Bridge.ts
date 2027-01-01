@@ -282,12 +282,12 @@ export class Aes67BridgeService {
         // Long event-loop stall: reset accumulator cleanly rather than bursting 200 ms of stale audio
         this.txAccumMs = 1;
       } else {
-        this.txAccumMs = Math.min(24, this.txAccumMs + Math.max(0, elapsedMs));
+        this.txAccumMs = Math.min(32, this.txAccumMs + Math.max(0, elapsedMs));
       }
       const packetsDue = Math.floor(this.txAccumMs);
       if (packetsDue <= 0) return;
       // Subtract only the packets we actually emit so timer jitter never silently throws away clock time
-      const toSend = Math.min(8, packetsDue);
+      const toSend = Math.min(20, packetsDue);
       this.txAccumMs -= toSend;
       for (let i = 0; i < toSend; i++) {
         this.pumpTxTick();

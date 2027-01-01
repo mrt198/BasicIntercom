@@ -582,7 +582,7 @@ let panelServerError: string | null = null;
 let panelServerPortActive = Number(process.env.KORSAK_PANEL_PORT) || 3080;
 let activePanelHttpsServer: https.Server | null = null;
 
-const SBC_PANEL_LATEST_VERSION = '1.2.3';
+const SBC_PANEL_LATEST_VERSION = '1.2.4';
 const ESP32_P4_LATEST_VERSION = '1.2.1';
 const ESP32_FW_DIR = path.resolve(process.cwd(), 'data', 'firmware', 'esp32-p4');
 const ESP32_FW_BIN_PATH = path.join(ESP32_FW_DIR, 'firmware.bin');
