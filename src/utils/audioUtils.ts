@@ -62,7 +62,11 @@ class LocalAudioEngine {
   private currentInputLabel = '';
   private pcmBridgeCb: ((sampleRate: number, pcmBase64: string) => void) | null = null;
   private pcmBridgeProc: ScriptProcessorNode | null = null;
+  private pcmBridgeWorklet: AudioWorkletNode | null = null;
   private pcmBridgeSilentGain: GainNode | null = null;
+  private pcmWorkletLoading = false;
+  private pcmWorkletReady = false;
+  private pcmWorkletFailed = false;
   private pcmNextPlayAt = new Map<string, number>();
   private masterVolume = 0.85;
 
@@ -587,6 +591,13 @@ class LocalAudioEngine {
   }
 
   private disconnectPcmBridgeNode() {
+    if (this.pcmBridgeWorklet) {
+      try {
+        this.pcmBridgeWorklet.port.onmessage = null;
+        this.pcmBridgeWorklet.disconnect();
+      } catch { /* noop */ }
+      this.pcmBridgeWorklet = null;
+    }
     if (this.pcmBridgeProc) {
       try {
         this.pcmBridgeProc.onaudioprocess = null;
@@ -600,26 +611,19 @@ class LocalAudioEngine {
     }
   }
 
-  private connectPcmBridgeNode() {
-    if (!this.ctx || !this.limiterNode || !this.pcmBridgeCb) return;
-    if (this.pcmBridgeProc) return;
-    const targetRate = 48000;
-    const frameSamples = 480; // 10 ms clean frame @ 48 kHz (exact match to AES67 native rate)
-    const proc = this.ctx.createScriptProcessor(1024, 1, 1);
-    const silent = this.ctx.createGain();
-    silent.gain.value = 0;
-    const srcRate = this.ctx.sampleRate;
-    const frameBuf = new Float32Array(frameSamples);
-    let framePos = 0;
-    let resamplePhase = 0;
-    let prevSample = 0;
-
-    const flushFrame = (cb: (sampleRate: number, pcmBase64: string) => void) => {
-      const bytes = new Uint8Array(frameSamples * 2);
+  private emitPcmInt16Frame(
+    samples: Int16Array | Float32Array,
+    sampleRate: number,
+    cb: (sampleRate: number, pcmBase64: string) => void
+  ) {
+    let bytes: Uint8Array;
+    if (samples instanceof Int16Array) {
+      bytes = new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength);
+    } else {
+      bytes = new Uint8Array(samples.length * 2);
       const view = new DataView(bytes.buffer);
-      for (let i = 0; i < frameSamples; i++) {
-        // Continuous soft-knee limiter above ±0.82 (avoids step discontinuity from raw tanh(s))
-        let s = frameBuf[i];
+      for (let i = 0; i < samples.length; i++) {
+        let s = samples[i];
         if (s > 0.82) {
           s = 0.82 + 0.16 * Math.tanh((s - 0.82) / 0.16);
         } else if (s < -0.82) {
@@ -627,10 +631,138 @@ class LocalAudioEngine {
         }
         view.setInt16(i * 2, Math.max(-32767, Math.min(32767, Math.round(s * 32767))), true);
       }
-      let bin = '';
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      cb(targetRate, btoa(bin));
-    };
+    }
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    cb(sampleRate, btoa(bin));
+  }
+
+  private connectPcmBridgeWorklet(ctx: AudioContext): boolean {
+    if (this.pcmWorkletFailed || typeof AudioWorkletNode === 'undefined' || !ctx.audioWorklet) {
+      return false;
+    }
+    if (!this.pcmWorkletReady) {
+      if (this.pcmWorkletLoading) return true;
+      this.pcmWorkletLoading = true;
+      const code = `
+class KorsakPcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.targetRate = 48000;
+    this.frameSamples = 480;
+    this.buf = new Int16Array(this.frameSamples);
+    this.pos = 0;
+    this.phase = 0;
+    this.prev = 0;
+  }
+  softLimit(s) {
+    if (s > 0.82) return 0.82 + 0.16 * Math.tanh((s - 0.82) / 0.16);
+    if (s < -0.82) return -0.82 + 0.16 * Math.tanh((s + 0.82) / 0.16);
+    return s;
+  }
+  pushSample(s) {
+    const c = this.softLimit(s);
+    this.buf[this.pos++] = Math.max(-32767, Math.min(32767, Math.round(c * 32767)));
+    if (this.pos >= this.frameSamples) {
+      const out = this.buf.slice(0);
+      this.port.postMessage({ pcm: out.buffer, rate: this.targetRate }, [out.buffer]);
+      this.pos = 0;
+    }
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    if (sampleRate === this.targetRate) {
+      for (let i = 0; i < ch.length; i++) this.pushSample(ch[i]);
+    } else {
+      const step = sampleRate / this.targetRate;
+      for (let i = 0; i < ch.length; i++) {
+        const cur = ch[i];
+        while (this.phase < 1.0) {
+          this.pushSample(this.prev + (cur - this.prev) * this.phase);
+          this.phase += step;
+        }
+        this.phase -= 1.0;
+        this.prev = cur;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('korsak-pcm-capture', KorsakPcmCaptureProcessor);
+`;
+      const blob = new Blob([code], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      ctx.audioWorklet
+        .addModule(url)
+        .then(() => {
+          URL.revokeObjectURL(url);
+          this.pcmWorkletLoading = false;
+          this.pcmWorkletReady = true;
+          if (this.pcmBridgeCb && this.limiterNode && this.ctx === ctx && !this.pcmBridgeWorklet) {
+            this.disconnectPcmBridgeNode();
+            this.connectPcmBridgeNode();
+          }
+        })
+        .catch(() => {
+          URL.revokeObjectURL(url);
+          this.pcmWorkletLoading = false;
+          this.pcmWorkletFailed = true;
+          if (this.pcmBridgeCb && this.limiterNode && this.ctx === ctx) {
+            this.connectPcmBridgeScriptFallback(ctx);
+          }
+        });
+      return true;
+    }
+
+    try {
+      const node = new AudioWorkletNode(ctx, 'korsak-pcm-capture', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+      });
+      const silent = ctx.createGain();
+      silent.gain.value = 0;
+      node.port.onmessage = (ev: MessageEvent<{ pcm: ArrayBuffer; rate: number }>) => {
+        const cb = this.pcmBridgeCb;
+        if (!cb || !ev.data?.pcm) return;
+        const int16 = new Int16Array(ev.data.pcm);
+        let sumSq = 0;
+        for (let i = 0; i < int16.length; i++) {
+          const v = int16[i] / 32768;
+          sumSq += v * v;
+        }
+        if (int16.length > 0) {
+          const rms = Math.sqrt(sumSq / int16.length);
+          this.micLevel = Math.min(1, rms * 3.5);
+          this.micRmsDb = rms > 0.0005 ? Math.max(-60, Math.min(0, 20 * Math.log10(rms))) : -60;
+        }
+        this.emitPcmInt16Frame(int16, ev.data.rate || 48000, cb);
+      };
+      this.limiterNode!.connect(node);
+      node.connect(silent);
+      silent.connect(ctx.destination);
+      this.pcmBridgeWorklet = node;
+      this.pcmBridgeSilentGain = silent;
+      return true;
+    } catch {
+      this.pcmWorkletFailed = true;
+      return false;
+    }
+  }
+
+  private connectPcmBridgeScriptFallback(ctx: AudioContext) {
+    if (!this.limiterNode || !this.pcmBridgeCb || this.pcmBridgeProc) return;
+    const targetRate = 48000;
+    const frameSamples = 480; // 10 ms clean frame @ 48 kHz (exact match to AES67 native rate)
+    const proc = ctx.createScriptProcessor(512, 1, 1); // 10.67 ms — keeps burst latency small
+    const silent = ctx.createGain();
+    silent.gain.value = 0;
+    const srcRate = ctx.sampleRate;
+    const frameBuf = new Float32Array(frameSamples);
+    let framePos = 0;
+    let resamplePhase = 0;
+    let prevSample = 0;
 
     proc.onaudioprocess = (ev) => {
       const cb = this.pcmBridgeCb;
@@ -643,7 +775,7 @@ class LocalAudioEngine {
         if (srcRate === targetRate) {
           frameBuf[framePos++] = cur;
           if (framePos >= frameSamples) {
-            flushFrame(cb);
+            this.emitPcmInt16Frame(frameBuf, targetRate, cb);
             framePos = 0;
           }
         } else {
@@ -652,7 +784,7 @@ class LocalAudioEngine {
           while (resamplePhase < 1.0) {
             frameBuf[framePos++] = prevSample + (cur - prevSample) * resamplePhase;
             if (framePos >= frameSamples) {
-              flushFrame(cb);
+              this.emitPcmInt16Frame(frameBuf, targetRate, cb);
               framePos = 0;
             }
             resamplePhase += step;
@@ -670,9 +802,16 @@ class LocalAudioEngine {
 
     this.limiterNode.connect(proc);
     proc.connect(silent);
-    silent.connect(this.ctx.destination);
+    silent.connect(ctx.destination);
     this.pcmBridgeProc = proc;
     this.pcmBridgeSilentGain = silent;
+  }
+
+  private connectPcmBridgeNode() {
+    if (!this.ctx || !this.limiterNode || !this.pcmBridgeCb) return;
+    if (this.pcmBridgeWorklet || this.pcmBridgeProc) return;
+    if (this.connectPcmBridgeWorklet(this.ctx)) return;
+    this.connectPcmBridgeScriptFallback(this.ctx);
   }
 
   public setPcmBridgeCallback(cb: ((sampleRate: number, pcmBase64: string) => void) | null) {

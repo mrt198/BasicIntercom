@@ -995,11 +995,19 @@ export function useIntercomClient(): IntercomClient {
     }
   }, [activePanelId, connected, detectedLocalProfile, send]);
 
-  // Keep browser mic Web Audio DSP synchronized with the active station's DSP settings
+  // Keep browser mic Web Audio DSP synchronized only when the active station's DSP actually changes
+  const lastDspKeyRef = useRef<string>('');
   useEffect(() => {
-    if (!micActive || !state) return;
+    if (!micActive || !state) {
+      lastDspKeyRef.current = '';
+      return;
+    }
     const ch = state.channels.find((c) => c.id === activePanelId);
-    if (ch?.dsp) audioEngine.applyDsp(ch.dsp);
+    if (!ch?.dsp) return;
+    const key = `${activePanelId}:${JSON.stringify(ch.dsp)}`;
+    if (key === lastDspKeyRef.current) return;
+    lastDspKeyRef.current = key;
+    audioEngine.applyDsp(ch.dsp);
   }, [activePanelId, micActive, state]);
 
   const toggleMic = useCallback(
