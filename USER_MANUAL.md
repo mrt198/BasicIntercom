@@ -9,7 +9,7 @@ Welcome to **Korsak Intercom**. This manual covers day-to-day console operation,
 1. [First Sign-In, Access Levels & Panel-Only Port](#1-first-sign-in-access-levels--panel-only-port)
 2. [Crosspoint Matrix & Level Mode](#2-crosspoint-matrix--level-mode)
 3. [Virtual Panel, Shortcuts, Multi-Page & System Audio](#3-virtual-panel-shortcuts-multi-page--system-audio)
-4. [Panel Config: Auto-Detect, Pages, Permanent Routes & Audio](#4-panel-config-auto-detect-pages-permanent-routes--audio)
+4. [Panel Config: Auto-Detect, OTA Updates, Layout & Permanent Routes](#4-panel-config-auto-detect-ota-updates-layout--permanent-routes)
 5. [Audio Meterbridge & Admin Solo Balancing](#5-audio-meterbridge--admin-solo-balancing)
 6. [Source DSP, Noise Gate & AEC](#6-source-dsp-noise-gate--aec)
 7. [Channels, 4-Wire Listen Config & mDNS Discovery](#7-channels-4-wire-listen-config--mdns-discovery)
@@ -20,15 +20,15 @@ Welcome to **Korsak Intercom**. This manual covers day-to-day console operation,
 12. [Access Control, Permission Tick Boxes & LDAP](#12-access-control-permission-tick-boxes--ldap)
 13. [Engine Health, Remote Access & System Test](#13-engine-health-remote-access--system-test)
 14. [General Options (Ports, HTTPS Certificates & Themes)](#14-general-options-ports-https-certificates--themes)
-15. [SBC OS Prerequisites & Troubleshooting](#15-sbc-os-prerequisites--troubleshooting)
+15. [Debian Packages (.deb), SBC OS Prerequisites & Troubleshooting](#15-debian-packages-deb-sbc-os-prerequisites--troubleshooting)
 
 ---
 
 ## 1. First Sign-In, Access Levels & Panel-Only Port
 
-- **Mandatory Login**: Default seeded credentials (`admin` / `admin`, `config` / `config`, `user` / `user`) force a password change on first login.
+- **Mandatory Login & Password Persistence**: Default seeded credentials (`admin` / `admin`, `config` / `config`, `user` / `user`) force a password change on first login. Updated passwords, security settings, and LDAP mappings are persisted across restarts in `data/auth-store.json` (mode `0600`) using salted `scrypt` password hashes only (never plaintext passwords or LDAP bind passwords).
 - **Role Scope**:
-  - **Admin (`admin`)**: Full access across routing, channels, DSP, IFB, Meterbridge (including **Solo**), Access Control/LDAP, Configurations, and General Options.
+  - **Admin (`admin`)**: Full access across routing, channels, DSP, IFB, Meterbridge (including **Solo**), Access Control/LDAP, Configurations, OTA updates, and General Options.
   - **Config (`config`)**: Manages Panel Types & Layouts, Source DSP, IFB Config, Channels & 4-Wire, and Meterbridge gain trims.
   - **User (`user`)**: Virtual Panel operation and Panel Layout editing only.
 - **Dedicated Virtual Panel HTTPS Port (`3080`)**: End-user panels run on `https://<server-ip>:3080` (or `/?mode=panel`) so **Chrome and Edge on Windows** allow microphone capture across the LAN.
@@ -51,26 +51,31 @@ The **Crosspoint Matrix** displays every **Source (rows)** routed to every **Des
 
 1. **Select Station & Profile**: Choose your assigned **Panel Port** and switch between **Desktop** and **Mobile** layouts.
 2. **Audio Input & Output**: Select **USB Headset / Mic**, **System Audio Input Device** (PipeWire `.monitor`, BlackHole, Stereo Mix), **OS System Audio Capture** (`getDisplayMedia`), and an independent output device (`setSinkId`).
-3. **Talk Modes**: **Momentary**, **Latch**, **Both**, **Smart** (single tap = Latch, double tap = Listen, hold `> 1 s` = Momentary), **Listen-Only**, **Default Talk** (starts latched ON), and **Default Listen** (starts listening on load).
-4. **Gain & Master Volume**: Each key includes **`−` / `+`** trim buttons beside its level bar. Use the header **Master Volume** slider or assign **Volume + / Volume −** keys.
-5. **Multi-Page & Permanent Badges**: When a panel has multiple pages, **`PG 1` … `PG N`** tabs and **`PG -` / `PG +`** keys switch pages. Always-on routes display **`PERM TALK`** / **`PERM LISTEN`** chips.
-6. **Configurable Keyboard Shortcuts (`Keys Off` / `Keys On`)**: Enable or disable shortcuts, apply the **Numberpad** or **First-Char** preset, or click any row to capture a custom key (duplicates are rejected automatically).
+3. **Talk Modes & Reverse Listen**: **Momentary**, **Latch**, **Both**, **Smart** (single tap = Latch, double tap = Listen, hold `> 1 s` = Momentary), **Listen-Only**, **Default Talk** (starts latched ON), and **Default Listen** (starts listening on load). Enabling **Listen** on a panel source opens the opposite-direction crosspoint (`PROD → DIR`); on a 4-wire port it listens to the incoming audio source (`4W → panel`).
+4. **WebRTC → AES67 & Partyline/Group Audio**: Browser talk audio is captured at native **48 kHz mono** (soft-limited) and mixed server-side into a paced **1 ms AES67 ring buffer** so WebRTC panels talk cleanly to AES67 hardware panels, Partylines, and Groups with low distortion.
+5. **Gain & Master Volume**: Each key includes **`−` / `+`** trim buttons beside its level bar. Use the header **Master Volume** slider or assign **Volume + / Volume −** keys.
+6. **Multi-Page & Permanent Badges**: When a panel has multiple pages, **`PG 1` … `PG N`** tabs and **`PG -` / `PG +`** keys switch pages. Always-on routes display **`PERM TALK`** / **`PERM LISTEN`** chips.
+7. **Configurable Keyboard Shortcuts (`Keys Off` / `Keys On`)**: Enable or disable shortcuts, apply the **Numberpad** or **First-Char** preset, or click any row to capture a custom key (duplicates are rejected automatically).
 
 ![Virtual Panel with Keyboard Shortcuts and Trim Controls](public/docs/images/virtual-panel.svg)
 
 ---
 
-## 4. Panel Config: Auto-Detect, Pages, Permanent Routes & Audio
+## 4. Panel Config: Auto-Detect, OTA Updates, Layout & Permanent Routes
 
 Open **Panel Config** to customize layouts across every supported panel profile (see **`PANELS.md`** for hardware specs, wiring, and 3D case details).
 
+- **Redesigned Workspace Layout**:
+  1. **Panel Software & OTA Updates** (top bar inside Endpoint Detection): Shows latest SBC (`v1.2.1`) and ESP32-P4 firmware versions, connected panel versions/status badges, **Upload ESP32 `.bin`**, **Update All**, and per-panel **Update** buttons.
+  2. **Compact Key Panel (left) + Available Buttons Palette (right)**: Drag channels or control keys (**Level Mode**, **Level ±**, **Volume ±**, **Reply**, **SIP Dial**, **Page ±**, **All Mute**) from the scrollable palette onto any slot, drag slots to swap, or drop a slot back onto the palette to clear it.
+  3. **Key Slot / Encoder Inspector** (directly below the panel & palette): Edit action, mode, label, colour, SIP number, or rotary encoders.
+  4. **Permanent Speak & Permanent Listen Drop Zones** (directly below the inspector): Drop any channel (or pick from the dropdown) for always-talking or always-audible routes enforced live by the server.
 - **Hardware Auto-Detection**: Connected Stream Deck panels running `korsak_streamdeck.py` (`KORSAK_PANEL_PROFILE=auto`) automatically identify their model (`MK.2`, `XL`, `Studio 1U`) and open **Panel Config** directly to the matching profile.
-- **Page Count & Page Selector**: Choose how many pages the panel uses (**Pages** dropdown, default **1**, up to **8**) and click **`Page 1` … `Page N`** to drag and arrange keys for each bank.
-- **Drag-and-Drop Palette**: Drag channels or control buttons (**Level Mode**, **Level ±**, **Volume ±**, **Reply**, **SIP Dial**, **Page ±**, **All Mute**) onto any slot, drag slots to swap, or drag outside the grid to clear.
-- **Permanent Speak & Permanent Listen Drop Zones**: Drop any channel (or pick from the dropdown) into **Permanent Speak** (always talking from this panel) or **Permanent Listen** (always audible on this panel). Both are enforced live by the server.
-- **Hardware Audio & ESP32-P4 Options**: Select audio preset (**USB Headset**, **I2S Mic & Amp**, **USB Audio Device**, **Internal Codec**, or **Custom ALSA**), set TX/RX Unicast or Multicast, and configure optional encryption. For **ESP32-P4-ETH**, toggle between **Built-in Mic & Spk (ES8311)** and **USB Headset (OTG)**, freely configure all **4 buttons**, and enable/assign the optional **ADC Volume Pot (`GPIO16–23`)**.
+- **Page Count & Page Selector**: Choose how many pages the panel uses (**Pages** dropdown, default **1**, up to **8**) and click **`Page 1` … `Page N`** to edit each bank independently.
+- **Hardware Audio & ESP32-P4 Options**: Select audio preset (**USB Headset**, **I2S Mic & Amp**, **USB Audio Device**, **Internal Codec**, or **Custom ALSA**), set TX/RX Unicast or Multicast, and configure optional encryption. For **ESP32-P4-ETH**, toggle between **Built-in Mic & Spk (ES8311)** and **USB Headset (OTG)**, freely configure all **4 buttons**, enable/assign the optional **ADC Volume Pot (`GPIO16–23`)**, and view/enlarge the **3D-printed enclosure render**.
+- **Auto-Update Workflow (SHA-256 Verified)**: SBC panels download `korsak_streamdeck.py` (`v1.2.1`), verify SHA-256 and Python syntax (`py_compile`), save a `.bak` backup, and restart automatically. ESP32-P4 panels download the uploaded `firmware.bin` (1 KB–8 MB), verify SHA-256, flash the OTA partition, and reboot. Both trigger routes (`panelTypes`) and upload (`systemOptions`) require admin sign-in.
 
-![Panel Config with Stream Deck Grid and SBC Audio/AES67](public/docs/images/panel-config.svg)
+![Panel Config with OTA Updates, Compact Key Panel, Available Buttons Palette and Permanent Routes](public/docs/images/panel-config.svg)
 
 ---
 
@@ -141,7 +146,7 @@ Open **Configurations** to save named snapshots of channels, crosspoints, panel 
 
 ## 12. Access Control, Permission Tick Boxes & LDAP
 
-Open **Access Control** (Admin only) to manage local accounts with granular permission tick boxes, restrict users to specific Panel Ports, or connect an **LDAP / LDAPS** directory and map users/groups to Korsak roles.
+Open **Access Control** (Admin only) to manage local accounts with granular permission tick boxes, restrict users to specific Panel Ports, or connect an **LDAP / LDAPS** directory and map users/groups to Korsak roles. All local user accounts, salted password hashes, security flags, and LDAP role mappings are persisted automatically in `data/auth-store.json` (`0600`) across server restarts.
 
 ---
 
@@ -161,19 +166,32 @@ Open **Access Control** (Admin only) to manage local accounts with granular perm
 
 ---
 
-## 15. SBC OS Prerequisites & Troubleshooting
+## 15. Debian Packages (`.deb`), SBC OS Prerequisites & Troubleshooting
+
+### Prebuilt Debian Packages (`v1.2.1` — Native `libopus0`)
+
+All `.deb` files under `dist-packages/` declare **`libopus0 (>= 1.3)`** for Virtual Panels and bundle `README.md`, `PANELS.md`, `USER_MANUAL.md`, and documentation artwork under `/usr/local/share/korsak*/docs/`:
+
+| Package | Arch | Target OS / Contents |
+| --- | --- | --- |
+| `korsak-engine_1.2.1_amd64.deb` | `amd64` | Debian 12+ / Ubuntu 22.04+ native C++ engine binary + systemd + `daemon.conf` |
+| `korsak-engine_1.2.1_arm64.deb` | `arm64` | **RPiOS 64-bit** (Pi 3/4/5) & **Armbian `arm64`** (NanoPi NEO2) engine |
+| `korsak-engine_1.2.1_armhf.deb` | `armhf` | **RPiOS 32-bit** (Pi 2/3) & **Armbian `armhf`** engine |
+| `korsak-sbc-panel_1.2.1_all.deb` | `all` | **RPiOS & Armbian** SBC panel (`korsak_streamdeck.py v1.2.1`, `korsak-sbc-setup-venv`, udev rules, RT/AES67 sysctl, systemd unit) |
 
 ### Common SBC Setup (Raspberry Pi OS & Armbian)
 
 ```bash
 # Install SBC Panel package (includes libopus0, udev rules, RT/AES67 sysctl & systemd unit):
 sudo apt update
-sudo apt install ./dist-packages/korsak-sbc-panel_1.2.0_all.deb
+sudo apt install ./dist-packages/korsak-sbc-panel_1.2.1_all.deb
 sudo korsak-sbc-setup-venv        # add --with-crypto only if using encryption
 sudo nano /etc/systemd/system/korsak-streamdeck.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now korsak-streamdeck
 ```
+
+*Tip: Existing `v1.2.0` SBC panels can pull the `v1.2.1` script once from `http://<server-ip>:3000/api/panel-updates/sbc/korsak_streamdeck.py` to enable one-click self-updates from **Panel Config** going forward.*
 
 - **Wired Ethernet Mandatory for AES67**: Avoid Wi-Fi for uncompressed RTP/PTP. Set CPU governor to `performance` and disable Energy Efficient Ethernet (`ethtool --set-eee eth0 eee off`).
 - **PTPv2**: Use `ptp4l -i eth0 -m -s -H` + `phc2sys` on hardware-PTP NICs (Pi 4/5) or `ptp4l -i eth0 -m -s -S` on software-PTP SBCs (Pi 2/3, NanoPi NEO2).
@@ -188,6 +206,9 @@ sudo systemctl enable --now korsak-streamdeck
 | **Windows Chrome/Edge: "Media Devices API not available"** | Open the HTTPS Virtual Panel port (`https://<server-ip>:3080`) or trust the certificate from **General Options**. |
 | **Solo button disabled on Meterbridge** | Solo requires the **`admin`** role. |
 | **SBC AES67 packets stutter or drop** | Use wired Ethernet, set `ptime` to `1 ms` (Pi 2/3/NanoPi), enable `performance` governor, and ensure `net.ipv4.igmp_max_memberships=128`. |
+| **Listen key stays silent on panel or 4-wire** | Update SBC script / ESP32 firmware to **`v1.2.1`** so Listen sets `active: true` on the reverse crosspoint (`PROD → DIR` / `4W → panel`). |
+| **SBC panel doesn't show an Update button** | Existing `v1.2.0` scripts do not report `softwareVersion`; download `v1.2.1` once from `/api/panel-updates/sbc/korsak_streamdeck.py` and restart the service. |
+| **ESP32-P4 OTA update button says no bin uploaded** | Upload the compiled `firmware.bin` (1 KB–8 MB) inside **Panel Config → Panel Software & OTA Updates** first. |
 | **No mic audio on Pi 2/3/4/5 analog jack** | Pi 2/3/4 jacks are output-only and Pi 5 has none — select **USB Headset**, **USB Audio Device**, or **I2S Mic & Amp**. |
 | **No audio on NanoPi NEO2 onboard codec** | Enable `overlays=analog-codec` in `/boot/armbianEnv.txt`, reboot, select **`internal-codec`**, and unmute in `alsamixer`. |
 | **Pi 5 GPIO panel fails to start** | Install `sudo apt install -y python3-lgpio`. |

@@ -48,7 +48,7 @@ Virtual Panels run in any modern browser over the dedicated **HTTPS port (`3080`
 
 ## 3. Elgato Stream Deck (MK.2, XL & Studio 1U on SBC)
 
-Attach any Elgato Stream Deck to a **Raspberry Pi (2/3/4/5)** or **NanoPi NEO2** running `korsak-sbc-panel_1.2.0_all.deb` (compatible with both **Raspberry Pi OS** and **Armbian**).
+Attach any Elgato Stream Deck to a **Raspberry Pi (2/3/4/5)** or **NanoPi NEO2** running `korsak-sbc-panel_1.2.1_all.deb` (compatible with both **Raspberry Pi OS** and **Armbian**).
 
 ### Hardware Auto-Detection
 - By default, `korsak-streamdeck.service` sets `KORSAK_PANEL_PROFILE=auto`.
@@ -70,7 +70,7 @@ Attach any Elgato Stream Deck to a **Raspberry Pi (2/3/4/5)** or **NanoPi NEO2**
 
 ```bash
 sudo apt update
-sudo apt install ./dist-packages/korsak-sbc-panel_1.2.0_all.deb
+sudo apt install ./dist-packages/korsak-sbc-panel_1.2.1_all.deb
 sudo korsak-sbc-setup-venv              # add --with-crypto only if using encryption
 sudo nano /etc/systemd/system/korsak-streamdeck.service  # verify User= and audio device
 sudo systemctl daemon-reload
@@ -90,7 +90,14 @@ List detected ALSA/PortAudio devices before editing the service unit:
 
 A compact, single-cable IEEE 802.3af **PoE** hardware panel built around the **Waveshare ESP32-P4-ETH** (dual-core RISC-V 400 MHz, 32 MB PSRAM, hardware AES-128/256 DMA accelerator) and a **240×240 ST7789 IPS SPI display + 4 tactile button module**.
 
-Download the complete ESP-IDF v5.4+ bundle from **Hardware & Code → Waveshare ESP32-P4-ETH PoE + 240×240 IPS Panel** (includes firmware, `BUILD_GUIDE_ESP32P4.md`, and the parametric OpenSCAD 3D-printable case `korsak_esp32p4_enclosure.scad`).
+Download the complete ESP-IDF v5.4+ bundle from **Hardware & Code → Waveshare ESP32-P4-ETH PoE + 240×240 IPS Panel** (includes firmware `v1.2.1`, `BUILD_GUIDE_ESP32P4.md`, and the parametric OpenSCAD 3D-printable case `korsak_esp32p4_enclosure.scad`).
+
+![3D-Printed Waveshare ESP32-P4-ETH PoE Enclosure Render](public/docs/images/esp32-p4-enclosure.jpg)
+
+### 3D-Printed Enclosure Overview (`korsak_esp32p4_enclosure.scad`)
+- **Dimensions**: `118 × 88 × 40 mm` rounded PLA/PETG shell with a matching `25°` desk tilt stand (`part="front"`, `"back"`, or `"stand"`).
+- **Front Faceplate**: Recessed `240×240` ST7789 IPS window (left), centered MEMS mic pinhole above, 5-slot speaker grille below, `2×2` grid of 4 tactile push buttons (right), and optional `7.2 mm` potentiometer bushing in the upper-right corner.
+- **Side / Bottom Ports**: Left-wall RJ45 PoE Ethernet cutout, dual bottom USB-C cutouts (debug/power + native OTG headset), and rear PoE ventilation slots.
 
 ### Key Hardware Options (Selectable in Panel Config)
 - **Audio Mode**:
@@ -99,6 +106,7 @@ Download the complete ESP-IDF v5.4+ bundle from **Hardware & Code → Waveshare 
 - **4 Freely Configurable Buttons (`GPIO26–29`)**: All four buttons map dynamically to your **Panel Config** layout (`esp32-p4-poe` 2×2 profile) — assign any channel, `Listen-Only`, `Default Talk`, `Default Listen`, `Reply`, `Volume ±`, `Page ±`, `All Mute`, or `SIP Dial`.
 - **Optional Analog Volume Pot (`ADC1`)**: Wire a **10 kΩ linear taper potentiometer** between `3V3` and `GND` with the wiper on **`GPIO16` (`ADC1_CH0`)** (and an optional `0.1 µF` cap to `GND`). Spare non-conflicting ADC1 pins are **`GPIO16–19`** (`ADC1_CH0–CH3`). Toggle and pick the pin (`GPIO16–23`) directly inside **Panel Config**.
 - **Encryption**: Hardware-accelerated **AES-128-GCM** runs at `< 5%` CPU load on mono 48 kHz L24 audio.
+- **OTA Firmware Updates**: Build `firmware.bin`, upload it from **Panel Config → Panel Software & OTA Updates**, and push it to any connected ESP32-P4-ETH over HTTP with SHA-256 verification before flashing and rebooting.
 
 ### Wiring Summary
 
@@ -114,20 +122,27 @@ Download the complete ESP-IDF v5.4+ bundle from **Hardware & Code → Waveshare 
 
 ---
 
-## 5. Key Types, Multi-Page & Permanent Routes
+## 5. Panel Config Layout, Key Types & Auto-Updates
 
-Open **Panel Config** to drag any channel or function key onto a panel slot:
+Open **Panel Config** to assign stations, inspect software versions, and edit layouts:
 
-![Panel Config with Layout Editor, Auto-Detection and Audio Settings](public/docs/images/panel-config.svg)
+![Panel Config with OTA Updates, Compact Key Panel, Available Buttons Palette and Permanent Routes](public/docs/images/panel-config.svg)
+
+### Redesigned Workspace Order
+1. **Top Bar — Endpoint Detection & Panel Software / OTA Updates**: Shows latest SBC script (`v1.2.1`) and ESP32-P4 firmware versions, connected panel versions/status badges, **Upload ESP32 `.bin`**, **Update All**, and per-panel **Update** buttons.
+2. **Upper Row — Compact Key Panel (Left) + Available Buttons Palette (Right)**: Drag channels or control keys straight from the scrollable palette onto the grid, swap keys directly, or drag a slot back onto the palette to clear it.
+3. **Directly Below — Key Slot / Encoder Inspector**: Configure action, talk mode, label, colour, SIP dial preset, or rotary encoder bindings for the selected key.
+4. **Underneath — Permanent Speak & Permanent Listen**: Drop zones for always-talking and always-audible routes.
+5. **Bottom — Hardware Bridge JSON**: Live preview and download of `/api/panel-config/:panelId/:profileId`.
 
 ### Available Key Actions
 
 | Action | Label | Behaviour |
 | --- | --- | --- |
 | **Channel** | *(Channel name)* | Talk/listen crosspoint (`Momentary`, `Latch`, `Both`, or `Smart` mode) |
-| **Listen-Only** | `LISTEN` | Mutes/unmutes incoming listen without opening talkback (ideal for 4-wires/partylines) |
+| **Listen-Only** | `LISTEN` | Opens/closes the **reverse incoming crosspoint** (`PROD → DIR` for a panel source, or `4W → panel` for a 4-wire) without opening talkback |
 | **Default Talk** | `DEF TALK` | Starts latched **ON** when the panel loads (open talkback) |
-| **Default Listen** | `DEF LSTN` | Starts actively **listening** when the panel loads |
+| **Default Listen** | `DEF LSTN` | Starts actively **listening** (reverse crosspoint active) when the panel loads |
 | **Reply** | `REPLY` | Talks back to the most recent incoming caller |
 | **Level Mode / + / −** | `LVL` / `LVL+` / `LVL-` | Adjusts the selected key's crosspoint level |
 | **Volume + / −** | `VOL+` / `VOL-` | Drives overall master volume (ALSA `amixer` on SBC, slider on Virtual Panel) |
@@ -139,14 +154,29 @@ Open **Panel Config** to drag any channel or function key onto a panel slot:
 - Every panel defaults to **1 page**. Use the **Pages** selector (`1–8`) in **Panel Config** to add banks, click **`Page 1` … `Page N`** to edit each bank independently, and place **`PG -` / `PG +`** keys on the grid to navigate from hardware or browser panels.
 
 ### Permanent Speak & Permanent Listen
-- Directly beneath the faceplate in **Panel Config**, drag any channel (or pick from the dropdown) into:
+- Directly beneath the Key Slot Inspector in **Panel Config**, drag any channel (or pick from the dropdown) into:
   - **Permanent Speak**: Always talking from this panel without holding or latching a key.
   - **Permanent Listen**: Always audible in this panel's headset or speaker.
 - Both routes are enforced authoritatively by the server and shown as status chips on Virtual Panels.
 
+### Panel Software & Firmware Auto-Updates (SBC & ESP32-P4)
+- Every SBC (`korsak_streamdeck.py`) and ESP32-P4-ETH panel reports its `softwareVersion` during `peer:hello`.
+- **SBC Self-Update (`v1.2.1`)**: Click **Update** (or **Update All** for all outdated panels). The panel downloads `/api/panel-updates/sbc/korsak_streamdeck.py`, verifies its **SHA-256** checksum and Python syntax (`py_compile`), saves a `.bak` backup, atomically replaces the script, and restarts automatically.
+  - *Existing `v1.2.0` SBC panels*: Install the updated `korsak_streamdeck.py` once to enable in-UI self-updates for all future releases.
+- **ESP32-P4 OTA (`v1.2.1`)**: Upload a compiled `firmware.bin` (1 KB–8 MB) with its version label in **Panel Config** (admin `systemOptions` permission), then click **Update** on the panel. The firmware verifies SHA-256 before flashing the OTA partition and rebooting.
+- **Access & Integrity**: Triggering updates (`panelTypes`) and uploading binaries (`systemOptions`) require signed-in admin permissions; download URLs sanitize the request `Host` header.
+
 ---
 
-## 6. SBC Board Quick Matrix (Raspberry Pi & NanoPi NEO2)
+## 6. SBC Board Quick Matrix & Debian Packages (`.deb`)
+
+### Prebuilt SBC Panel Package (`v1.2.1` — `libopus0`)
+- **`korsak-sbc-panel_1.2.1_all.deb`** — Architecture-independent package for **Raspberry Pi OS** (`armhf`/`arm64`) and **Armbian** (NanoPi NEO2 `arm64`/`armhf`). Declares **`libopus0 (>= 1.3)`** and installs:
+  - `/opt/korsak/korsak_streamdeck.py` (`v1.2.1` with built-in self-update & reverse Listen support) and `korsak-sbc-setup-venv` helper (`--with-crypto` optional)
+  - `/etc/systemd/system/korsak-streamdeck.service` (`KORSAK_PANEL_PROFILE=auto` by default)
+  - `/etc/udev/rules.d/99-streamdeck.rules` for non-root USB HID access
+  - RT/AES67 sysctl tuning (`igmp_max_memberships`, UDP buffers) and bundled docs/images under `/usr/local/share/korsak-sbc-panel/docs/`
+- Fresh installs of `korsak-sbc-panel_1.2.1_all.deb` include one-click self-updating from **Panel Config** out of the box. Existing `v1.2.0` installations can upgrade via `sudo apt install ./korsak-sbc-panel_1.2.1_all.deb` or pull `korsak_streamdeck.py` once from `/api/panel-updates/sbc/korsak_streamdeck.py`.
 
 | Board | Recommended OS | Network & PTP | Safe AES67 Profile | Audio Notes |
 | --- | --- | --- | --- | --- |
@@ -156,4 +186,4 @@ Open **Panel Config** to drag any channel or function key onto a panel slot:
 | **Raspberry Pi 5** | RPiOS Lite 64-bit (`arm64`, 6.6+) | Dedicated RP1 GbE; **HW PTP (`-H`)** | `0.25 ms` or `1 ms` | **No 3.5 mm jack**; install `python3-lgpio` for GPIO; 5V/5A PSU |
 | **NanoPi NEO2** | Armbian Bookworm (`arm64`, 6.x) + `zram` | Dedicated RGMII GbE; Software PTP (`-S`) | `1 ms`, 1 mono/stereo | **Mandatory heatsink**; onboard Mic + Line-Out via `overlays=analog-codec` |
 
-*(For OS prerequisites, sysctl multicast tuning, `ptp4l`, and troubleshooting steps, see **`USER_MANUAL.md`**.)*
+*(For OS prerequisites, engine `.deb` packages, sysctl tuning, `ptp4l`, and troubleshooting steps, see **`USER_MANUAL.md`**.)*

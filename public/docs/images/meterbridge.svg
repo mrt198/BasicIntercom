@@ -36,7 +36,7 @@
   <rect x="14" y="16" width="32" height="32" rx="7" fill="url(#amberGrad)"/>
   <text x="30" y="38" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="18" font-weight="800" fill="#0b0e11">K</text>
   <text x="56" y="30" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#f3f6fa">Korsak</text>
-  <text x="56" y="44" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#64748b">INTERCOM v1.2.0</text>
+  <text x="56" y="44" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="9.5" fill="#64748b">INTERCOM v1.2.1</text>
   <line x1="14" y1="60" x2="190" y2="60" stroke="#232a33" stroke-width="1"/>
 
   

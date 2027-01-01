@@ -104,7 +104,7 @@ function shell(activeId: string, title: string, subtitle: string, headerRight: s
   <rect x="14" y="16" width="32" height="32" rx="7" fill="url(#amberGrad)"/>
   <text x="30" y="38" text-anchor="middle" font-family="${FONT_SANS}" font-size="18" font-weight="800" fill="${C.bg}">K</text>
   <text x="56" y="30" font-family="${FONT_SANS}" font-size="14" font-weight="700" fill="${C.text}">Korsak</text>
-  <text x="56" y="44" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">INTERCOM v1.2.0</text>
+  <text x="56" y="44" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">INTERCOM v1.2.1</text>
   <line x1="14" y1="60" x2="190" y2="60" stroke="${C.border}" stroke-width="1"/>
 
   ${navRows}
@@ -485,109 +485,143 @@ function makePanelConfig(): string {
     { l: 'PROD', sub: 'SMART', bg: '#7f1d1d', bd: '#ef4444' },
     { l: 'PARTY A', sub: 'DEF TALK', bg: '#14532d', bd: '#22c55e' },
     { l: 'STAGE', sub: 'TALK', bg: '#7f1d1d', bd: '#ef4444' },
-    { l: 'REPLY', sub: 'LAST CALL', bg: '#78350f', bd: '#f59e0b' },
-    { l: 'SIP DIAL', sub: 'KEYPAD', bg: '#581c87', bd: '#a855f7' },
+    { l: 'REPLY', sub: 'LAST', bg: '#78350f', bd: '#f59e0b' },
+    { l: 'SIP', sub: 'DIALPAD', bg: '#581c87', bd: '#a855f7' },
     { l: 'CAM-1', sub: 'MOMENT', bg: '#064e3b', bd: '#10b981' },
     { l: 'PGM-1', sub: 'LISTEN', bg: '#0c4a6e', bd: '#38bdf8' },
     { l: '4W-1', sub: 'LISTEN', bg: '#0c4a6e', bd: '#38bdf8' },
-    { l: 'VOL +', sub: 'ALSA +5%', bg: '#134e4a', bd: '#14b8a6' },
-    { l: 'VOL −', sub: 'ALSA −5%', bg: '#134e4a', bd: '#14b8a6' },
-    { l: 'LVL +', sub: 'GAIN UP', bg: '#1e293b', bd: '#64748b' },
-    { l: 'LVL −', sub: 'GAIN DN', bg: '#1e293b', bd: '#64748b' },
-    { l: 'LVL MODE', sub: 'HOLD', bg: '#78350f', bd: '#f59e0b' },
-    { l: 'PAGE', sub: 'NEXT', bg: '#1e293b', bd: '#475569' },
+    { l: 'VOL +', sub: '+5%', bg: '#134e4a', bd: '#14b8a6' },
+    { l: 'VOL −', sub: '−5%', bg: '#134e4a', bd: '#14b8a6' },
+    { l: 'LVL +', sub: 'UP', bg: '#1e293b', bd: '#64748b' },
+    { l: 'LVL −', sub: 'DN', bg: '#1e293b', bd: '#64748b' },
+    { l: 'LVL', sub: 'MODE', bg: '#78350f', bd: '#f59e0b' },
+    { l: 'PG +', sub: 'PAGE', bg: '#1e293b', bd: '#475569' },
     { l: '', sub: 'EMPTY', bg: '#0d1116', bd: '#232a33' },
   ];
 
   const tileSvgs = tiles.map((t, idx) => {
     const col = idx % 5;
     const row = Math.floor(idx / 5);
-    const x = 264 + col * 112;
-    const y = 148 + row * 98;
+    const x = 250 + col * 78;
+    const y = 216 + row * 68;
     return `
-      <rect x="${x}" y="${y}" width="102" height="88" rx="10" fill="${t.bg}" stroke="${t.bd}" stroke-width="2.5"/>
-      <text x="${x + 51}" y="${y + 46}" text-anchor="middle" font-family="${FONT_SANS}" font-size="13.5" font-weight="800" fill="${C.text}">${t.l}</text>
-      <text x="${x + 51}" y="${y + 68}" text-anchor="middle" font-family="${FONT_MONO}" font-size="9" fill="#cbd5e1">${t.sub}</text>
+      <rect x="${x}" y="${y}" width="72" height="60" rx="8" fill="${t.bg}" stroke="${t.bd}" stroke-width="2"/>
+      <text x="${x + 36}" y="${y + 32}" text-anchor="middle" font-family="${FONT_SANS}" font-size="11" font-weight="800" fill="${C.text}">${t.l}</text>
+      <text x="${x + 36}" y="${y + 47}" text-anchor="middle" font-family="${FONT_MONO}" font-size="8" fill="#cbd5e1">${t.sub}</text>
     `;
   }).join('');
 
-  const palette = ['CAM-2', 'IFB-1', 'DIR', 'LISTEN-ONLY', 'DEFAULT TALK', 'DEFAULT LISTEN', 'SIP DIAL', 'VOL +', 'VOL −', 'ALL MUTE'];
+  const palette = [
+    { label: 'DIR', c: C.red },
+    { label: 'PROD', c: C.red },
+    { label: 'STAGE', c: C.red },
+    { label: 'CAM-1', c: C.green },
+    { label: 'CAM-2', c: C.green },
+    { label: 'PARTY A', c: C.cyan },
+    { label: 'PGM-1', c: C.cyan },
+    { label: '4W-1', c: C.teal },
+    { label: 'IFB-1', c: C.amber },
+    { label: 'LISTEN-ONLY', c: C.cyan },
+    { label: 'DEFAULT TALK', c: C.green },
+    { label: 'DEFAULT LISTEN', c: C.cyan },
+    { label: 'REPLY', c: C.amber },
+    { label: 'SIP DIAL', c: C.purple },
+    { label: 'LVL MODE', c: C.amber },
+    { label: 'LVL + / −', c: '#64748b' },
+    { label: 'VOL + / −', c: C.teal },
+    { label: 'PG − / +', c: '#64748b' },
+    { label: 'ALL MUTE', c: C.red },
+    { label: 'BEEP', c: '#64748b' },
+  ];
   const palSvgs = palette.map((p, i) => {
-    const col = i % 5;
-    const row = Math.floor(i / 5);
-    const x = 252 + col * 114;
-    const y = 528 + row * 42;
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const x = 682 + col * 140;
+    const y = 216 + row * 40;
     return `
-      <rect x="${x}" y="${y}" width="106" height="32" rx="6" fill="${C.elev}" stroke="${C.borderStrong}"/>
-      <text x="${x + 53}" y="${y + 20}" text-anchor="middle" font-family="${FONT_MONO}" font-size="9.5" font-weight="600" fill="${C.text}">${p}</text>
+      <rect x="${x}" y="${y}" width="132" height="32" rx="6" fill="${C.elev}" stroke="${p.c}" stroke-opacity="0.55"/>
+      <circle cx="${x + 12}" cy="${y + 16}" r="3.5" fill="${p.c}"/>
+      <text x="${x + 22}" y="${y + 20}" font-family="${FONT_MONO}" font-size="9.5" font-weight="600" fill="${C.text}">${p.label}</text>
     `;
   }).join('');
 
   const body = `
-    <!-- Stream Deck Grid -->
-    <rect x="232" y="84" width="612" height="384" rx="10" fill="${C.surface}" stroke="${C.border}"/>
-    <text x="256" y="114" font-family="${FONT_SANS}" font-size="13.5" font-weight="700" fill="${C.text}">Stream Deck MK.2 (5×3 Keys) — DIR Station</text>
-    <text x="256" y="132" font-family="${FONT_MONO}" font-size="10" fill="${C.textMuted}">Drag buttons to swap · Drag off grid to clear · Vivid color key faces</text>
+    <!-- Top Bar: Panel Software & OTA Updates -->
+    <rect x="232" y="76" width="1022" height="82" rx="10" fill="${C.surface}" stroke="${C.border}"/>
+    <text x="252" y="102" font-family="${FONT_SANS}" font-size="13" font-weight="700" fill="${C.text}">Panel Software &amp; OTA Updates</text>
+    <text x="498" y="102" font-family="${FONT_MONO}" font-size="10" fill="${C.green}">SBC v1.2.1 · ESP32-P4 v1.2.1</text>
+
+    <rect x="920" y="86" width="118" height="26" rx="5" fill="${C.elev}" stroke="${C.borderStrong}"/>
+    <text x="979" y="103" text-anchor="middle" font-family="${FONT_SANS}" font-size="10" font-weight="600" fill="${C.text}">Upload ESP32 .bin</text>
+    <rect x="1046" y="86" width="96" height="26" rx="5" fill="${C.amber}"/>
+    <text x="1094" y="103" text-anchor="middle" font-family="${FONT_SANS}" font-size="10" font-weight="700" fill="${C.bg}">Update All</text>
+    <rect x="1150" y="86" width="88" height="26" rx="5" fill="${C.elev}" stroke="${C.borderStrong}"/>
+    <text x="1194" y="103" text-anchor="middle" font-family="${FONT_SANS}" font-size="10" font-weight="600" fill="${C.textMuted}">Pages: 2 ▾</text>
+
+    <rect x="252" y="118" width="484" height="30" rx="6" fill="${C.bg}" stroke="${C.borderStrong}"/>
+    <circle cx="268" cy="133" r="4" fill="${C.amber}"/>
+    <text x="280" y="137" font-family="${FONT_MONO}" font-size="10" font-weight="700" fill="${C.text}">sbc-pi2-booth · Stream Deck MK.2</text>
+    <text x="530" y="137" font-family="${FONT_MONO}" font-size="9.5" fill="${C.amber}">v1.2.0 → v1.2.1</text>
+    <rect x="668" y="123" width="60" height="20" rx="4" fill="${C.amber}"/>
+    <text x="698" y="137" text-anchor="middle" font-family="${FONT_SANS}" font-size="9.5" font-weight="700" fill="${C.bg}">Update</text>
+
+    <rect x="748" y="118" width="490" height="30" rx="6" fill="${C.bg}" stroke="${C.borderStrong}"/>
+    <circle cx="764" cy="133" r="4" fill="${C.green}"/>
+    <text x="776" y="137" font-family="${FONT_MONO}" font-size="10" font-weight="700" fill="${C.text}">esp32p4-studio-a · PoE 240×240</text>
+    <text x="1084" y="137" font-family="${FONT_MONO}" font-size="9.5" fill="${C.green}">v1.2.1 Up to date</text>
+
+    <!-- Row 1 Left: Compact Key Panel -->
+    <rect x="232" y="172" width="416" height="260" rx="10" fill="${C.surface}" stroke="${C.border}"/>
+    <text x="250" y="198" font-family="${FONT_SANS}" font-size="12.5" font-weight="700" fill="${C.text}">Stream Deck MK.2 — Page 1 / 2</text>
+    <text x="598" y="198" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">5×3</text>
     ${tileSvgs}
 
-    <!-- Palette -->
-    <rect x="232" y="484" width="612" height="190" rx="10" fill="${C.surface}" stroke="${C.border}"/>
-    <text x="256" y="512" font-family="${FONT_SANS}" font-size="13" font-weight="700" fill="${C.text}">Available Buttons — Drag &amp; Drop Palette</text>
+    <!-- Row 1 Right: Available Buttons Palette -->
+    <rect x="664" y="172" width="590" height="260" rx="10" fill="${C.surface}" stroke="${C.border}"/>
+    <text x="682" y="198" font-family="${FONT_SANS}" font-size="12.5" font-weight="700" fill="${C.text}">Available Buttons</text>
+    <text x="802" y="198" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textMuted}">Drag onto a key or click to assign · Drop slot here to clear</text>
     ${palSvgs}
-    <text x="256" y="638" font-family="${FONT_MONO}" font-size="10" fill="${C.textDim}">Tip: Hold Level Mode + press LVL+ / LVL− on Stream Deck to trim listen crosspoints</text>
 
-    <!-- Right side: Hardware SBC Audio & AES67 + mDNS -->
-    <rect x="862" y="84" width="392" height="360" rx="10" fill="${C.surface}" stroke="${C.border}"/>
-    <text x="884" y="114" font-family="${FONT_SANS}" font-size="13.5" font-weight="700" fill="${C.text}">Hardware SBC Audio &amp; AES67</text>
-    <text x="884" y="146" font-family="${FONT_MONO}" font-size="10" fill="${C.textDim}">AUDIO DEVICE PRESET</text>
-    <rect x="884" y="154" width="348" height="32" rx="6" fill="${C.bg}" stroke="${C.borderStrong}"/>
-    <text x="898" y="175" font-family="${FONT_SANS}" font-size="12" fill="${C.text}">USB Headset (plughw:CARD=Seri,DEV=0)</text>
+    <!-- Row 2: Full-width Key Slot / Encoder Inspector -->
+    <rect x="232" y="446" width="1022" height="106" rx="10" fill="${C.surface}" stroke="${C.border}"/>
+    <text x="252" y="472" font-family="${FONT_SANS}" font-size="12.5" font-weight="700" fill="${C.text}">Key Slot #1 Inspector — PROD</text>
+    <text x="454" y="472" font-family="${FONT_MONO}" font-size="9.5" fill="${C.cyan}">Listen opens reverse crosspoint (PROD → DIR)</text>
+    ${[
+      { lbl: 'ACTION', val: 'Channel · PROD' },
+      { lbl: 'KEY MODE', val: 'Smart (Tap/Hold/Dbl)' },
+      { lbl: 'LABEL', val: 'PROD' },
+      { lbl: 'FILL COLOUR', val: '#7f1d1d (Crimson)' },
+    ].map((f, i) => {
+      const x = 252 + i * 248;
+      return `
+        <text x="${x}" y="498" font-family="${FONT_MONO}" font-size="9" fill="${C.textDim}">${f.lbl}</text>
+        <rect x="${x}" y="505" width="234" height="32" rx="6" fill="${C.bg}" stroke="${C.borderStrong}"/>
+        <text x="${x + 12}" y="525" font-family="${FONT_SANS}" font-size="11.5" fill="${C.text}">${f.val}</text>
+      `;
+    }).join('')}
 
-    <text x="884" y="212" font-family="${FONT_MONO}" font-size="10" fill="${C.textDim}">SEND (TX) TRANSPORT</text>
-    <rect x="884" y="220" width="170" height="30" rx="6" fill="${C.amberSoft}" stroke="${C.amber}"/>
-    <text x="969" y="240" text-anchor="middle" font-family="${FONT_SANS}" font-size="11.5" font-weight="700" fill="${C.amber}">Unicast (Default)</text>
-    <rect x="1062" y="220" width="170" height="30" rx="6" fill="${C.elev}" stroke="${C.borderStrong}"/>
-    <text x="1147" y="240" text-anchor="middle" font-family="${FONT_SANS}" font-size="11.5" fill="${C.textMuted}">Multicast</text>
+    <!-- Row 3: Permanent Speak & Permanent Listen Drop Zones -->
+    <rect x="232" y="566" width="502" height="108" rx="10" fill="${C.surface}" stroke="${C.red}" stroke-opacity="0.45"/>
+    <text x="252" y="592" font-family="${FONT_SANS}" font-size="12.5" font-weight="700" fill="#fca5a5">Permanent Speak (Always Talking)</text>
+    <text x="252" y="610" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textMuted}">Drop a channel or pick below to transmit continuously</text>
+    <rect x="252" y="624" width="112" height="30" rx="6" fill="${C.redSoft}" stroke="${C.red}"/>
+    <text x="308" y="643" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" fill="#fca5a5">PARTY A ×</text>
+    <rect x="374" y="624" width="340" height="30" rx="6" fill="${C.bg}" stroke="${C.borderStrong}" stroke-dasharray="4 3"/>
+    <text x="544" y="643" text-anchor="middle" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">+ Drop channel here</text>
 
-    <text x="884" y="276" font-family="${FONT_MONO}" font-size="10" fill="${C.textDim}">RETURN (RX) TRANSPORT</text>
-    <rect x="884" y="284" width="170" height="30" rx="6" fill="${C.amberSoft}" stroke="${C.amber}"/>
-    <text x="969" y="304" text-anchor="middle" font-family="${FONT_SANS}" font-size="11.5" font-weight="700" fill="${C.amber}">Unicast (Default)</text>
-    <rect x="1062" y="284" width="170" height="30" rx="6" fill="${C.elev}" stroke="${C.borderStrong}"/>
-    <text x="1147" y="304" text-anchor="middle" font-family="${FONT_SANS}" font-size="11.5" fill="${C.textMuted}">Multicast</text>
-
-    <text x="884" y="340" font-family="${FONT_MONO}" font-size="10" fill="${C.textDim}">OPTIONAL AUDIO ENCRYPTION (AEAD)</text>
-    <rect x="884" y="348" width="348" height="32" rx="6" fill="${C.bg}" stroke="${C.borderStrong}"/>
-    <text x="898" y="369" font-family="${FONT_SANS}" font-size="12" fill="${C.text}">None (Standard AES67 / ST 2110-30)</text>
-    <text x="884" y="404" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">Also supports AES-128-GCM (ESP32-P4 HW) &amp; ChaCha20-Poly1305</text>
-
-    <!-- mDNS card -->
-    <rect x="862" y="460" width="392" height="214" rx="10" fill="${C.surface}" stroke="${C.border}"/>
-    <text x="884" y="490" font-family="${FONT_SANS}" font-size="13.5" font-weight="700" fill="${C.text}">mDNS / DNS-SD Discovery</text>
-    <text x="884" y="508" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textMuted}">_korsak-panel._tcp.local · Assign live without reboot</text>
-
-    <rect x="884" y="524" width="348" height="62" rx="8" fill="${C.bg}" stroke="${C.borderStrong}"/>
-    <circle cx="900" cy="544" r="4" fill="${C.green}"/>
-    <text x="912" y="548" font-family="${FONT_MONO}" font-size="11" font-weight="700" fill="${C.text}">sbc-pi2-booth</text>
-    <text x="912" y="566" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">192.168.1.48 · Stream Deck MK.2</text>
-    <rect x="1086" y="540" width="68" height="28" rx="5" fill="${C.elev}" stroke="${C.borderStrong}"/>
-    <text x="1120" y="558" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" fill="${C.text}">DIR ▾</text>
-    <rect x="1162" y="540" width="58" height="28" rx="5" fill="${C.amber}"/>
-    <text x="1191" y="558" text-anchor="middle" font-family="${FONT_SANS}" font-size="10.5" font-weight="700" fill="${C.bg}">Assign</text>
-
-    <rect x="884" y="596" width="348" height="62" rx="8" fill="${C.bg}" stroke="${C.borderStrong}"/>
-    <circle cx="900" cy="616" r="4" fill="${C.green}"/>
-    <text x="912" y="620" font-family="${FONT_MONO}" font-size="11" font-weight="700" fill="${C.text}">esp32p4-studio-a</text>
-    <text x="912" y="638" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">192.168.1.53 · Waveshare PoE 240×240</text>
-    <rect x="1086" y="612" width="68" height="28" rx="5" fill="${C.elev}" stroke="${C.borderStrong}"/>
-    <text x="1120" y="630" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" fill="${C.text}">PROD ▾</text>
-    <rect x="1162" y="612" width="58" height="28" rx="5" fill="${C.amber}"/>
-    <text x="1191" y="630" text-anchor="middle" font-family="${FONT_SANS}" font-size="10.5" font-weight="700" fill="${C.bg}">Assign</text>
+    <rect x="752" y="566" width="502" height="108" rx="10" fill="${C.surface}" stroke="${C.green}" stroke-opacity="0.45"/>
+    <text x="772" y="592" font-family="${FONT_SANS}" font-size="12.5" font-weight="700" fill="#86efac">Permanent Listen (Always Audible)</text>
+    <text x="772" y="610" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textMuted}">Drop a channel or pick below to hear continuously</text>
+    <rect x="772" y="624" width="98" height="30" rx="6" fill="${C.greenSoft}" stroke="${C.green}"/>
+    <text x="821" y="643" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" fill="#86efac">PGM-1 ×</text>
+    <rect x="880" y="624" width="354" height="30" rx="6" fill="${C.bg}" stroke="${C.borderStrong}" stroke-dasharray="4 3"/>
+    <text x="1057" y="643" text-anchor="middle" font-family="${FONT_MONO}" font-size="9.5" fill="${C.textDim}">+ Drop channel here</text>
   `;
 
   return shell(
     'panel-config',
     'Panel Config',
-    'Drag-and-drop button layout, SBC audio preset, Unicast/Multicast transport & mDNS port assignment',
+    'OTA updates, compact key panel + button palette, slot inspector & permanent speak/listen routes',
     headerRight,
     body
   );

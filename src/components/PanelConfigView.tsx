@@ -29,6 +29,8 @@ import {
   Lock,
   RefreshCw,
   Upload,
+  Maximize2,
+  X,
 } from 'lucide-react';
 import {
   type HardwareAudioConfig,
@@ -287,6 +289,7 @@ export function PanelConfigView({
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
   const [updatingPeerId, setUpdatingPeerId] = useState<string | null>(null);
   const [esp32UploadVer, setEsp32UploadVer] = useState<string>('1.2.1');
+  const [showEnclosureModal, setShowEnclosureModal] = useState(false);
   const esp32FileInputRef = useRef<HTMLInputElement | null>(null);
 
   const authHeaders = useMemo<Record<string, string>>(() => {
@@ -2185,6 +2188,36 @@ export function PanelConfigView({
                   </label>
                 )}
               </div>
+              <div className="w-full pt-3 mt-1 border-t border-[#1e2530] flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setShowEnclosureModal(true)}
+                  className="group relative shrink-0 w-full sm:w-[220px] rounded-lg overflow-hidden border border-[#2b333e] bg-[#0e1217] hover:border-[#f59e0b] transition-colors cursor-zoom-in"
+                  title="Click to enlarge 3D-printed enclosure render"
+                >
+                  <img
+                    src="/docs/images/esp32-p4-enclosure.jpg"
+                    alt="3D-printed Waveshare ESP32-P4-ETH PoE enclosure render"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-auto block"
+                  />
+                  <span className="absolute bottom-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0b0e11]/90 border border-[#2b333e] text-[10px] font-mono text-[#e6ecf2]">
+                    <Maximize2 className="w-2.5 h-2.5 text-[#f59e0b]" />
+                    Enlarge
+                  </span>
+                </button>
+                <div className="flex flex-col gap-1 text-[11px] text-[#94a3b8] leading-relaxed">
+                  <span className="font-semibold text-[#f3f6fa]">3D-Printed Desktop Enclosure (118 × 88 × 40 mm)</span>
+                  <span>
+                    Rounded PLA/PETG shell on a 25° tilt stand with a recessed 240×240 IPS display, MEMS mic pinhole,
+                    5-slot speaker grille, 2×2 configurable button grid, optional 10 kΩ ADC1 volume knob (GPIO16),
+                    left-side RJ45 PoE jack, and dual bottom USB-C cutouts.
+                  </span>
+                  <span className="font-mono text-[10px] text-[#64748b]">
+                    Parametric OpenSCAD source: <span className="text-[#fbbf24]">korsak_esp32p4_enclosure.scad</span> in Hardware &amp; Code
+                  </span>
+                </div>
+              </div>
             </div>
           )}
 
@@ -3191,6 +3224,44 @@ export function PanelConfigView({
           {exportPayload}
         </pre>
       </div>
+
+      {/* ESP32-P4 3D Enclosure Lightbox */}
+      {showEnclosureModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowEnclosureModal(false)}
+        >
+          <div
+            className="relative max-w-4xl w-full rounded-xl overflow-hidden border border-[#2b333e] bg-[#0b0e11] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[#232a33] bg-[#12161b]">
+              <div>
+                <h3 className="font-display text-sm font-semibold text-[#f3f6fa]">
+                  Waveshare ESP32-P4-ETH PoE — 3D-Printed Enclosure Render
+                </h3>
+                <p className="font-mono text-[10px] text-[#8e99a8]">
+                  118 × 88 × 40 mm · 25° desk stand · 240×240 IPS · 4 buttons · opt. GPIO16 ADC volume pot
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowEnclosureModal(false)}
+                className="p-1.5 rounded hover:bg-[#1e2530] text-[#94a3b8] hover:text-[#f8fafc] cursor-pointer"
+                aria-label="Close enclosure preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src="/docs/images/esp32-p4-enclosure.jpg"
+              alt="3D-printed Waveshare ESP32-P4-ETH PoE enclosure render"
+              referrerPolicy="no-referrer"
+              className="w-full h-auto block"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

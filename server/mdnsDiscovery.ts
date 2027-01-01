@@ -266,6 +266,9 @@ export class MdnsDiscoveryService {
   private browseTimer: NodeJS.Timeout | null = null;
   private announceTimer: NodeJS.Timeout | null = null;
   private discovered = new Map<string, DiscoveredPanel>();
+  private txtCache = new Map<string, Record<string, string>>();
+  private srvCache = new Map<string, { port: number; target: string }>();
+  private ipCache = new Map<string, string>();
 
   constructor(
     private getConfig: () => MdnsDiscoveryConfig,
@@ -341,6 +344,9 @@ export class MdnsDiscoveryService {
       this.socket = null;
     }
     this.socketBound = false;
+    this.txtCache.clear();
+    this.srvCache.clear();
+    this.ipCache.clear();
   }
 
   private sendPacket(pkt: Buffer): void {
@@ -414,38 +420,90 @@ export class MdnsDiscoveryService {
 
     // Parse panel announcements (_korsak-panel._tcp.local)
     const ptrInstances = new Set<string>();
-    const txtByName = new Map<string, Record<string, string>>();
-    const srvByName = new Map<string, { port: number; target: string }>();
-    const ipByHost = new Map<string, string>();
+    const updatedInstances = new Set<string>();
 
     for (const r of parsed.records) {
       if (r.type === TYPE_PTR && r.name === PANEL_SERVICE_TYPE && r.ptr) {
-        if (r.ttl > 0) ptrInstances.add(r.ptr);
+        if (r.ttl > 0) {
+          ptrInstances.add(r.ptr);
+        } else {
+          // Goodbye packet
+          this.txtCache.delete(r.ptr);
+          this.srvCache.delete(r.ptr);
+        }
       } else if (r.type === TYPE_TXT && r.txt && r.name.endsWith(`.${PANEL_SERVICE_TYPE}`)) {
-        txtByName.set(r.name, r.txt);
+        if (r.ttl > 0) {
+          this.txtCache.set(r.name, r.txt);
+          updatedInstances.add(r.name);
+        } else {
+          this.txtCache.delete(r.name);
+        }
       } else if (r.type === TYPE_SRV && r.srvPort && r.srvTarget && r.name.endsWith(`.${PANEL_SERVICE_TYPE}`)) {
-        srvByName.set(r.name, { port: r.srvPort, target: r.srvTarget });
+        if (r.ttl > 0) {
+          this.srvCache.set(r.name, { port: r.srvPort, target: r.srvTarget });
+          updatedInstances.add(r.name);
+        } else {
+          this.srvCache.delete(r.name);
+        }
       } else if (r.type === TYPE_A && r.ipv4) {
-        ipByHost.set(r.name, r.ipv4);
+        if (r.ttl > 0) {
+          this.ipCache.set(r.name, r.ipv4);
+        } else {
+          this.ipCache.delete(r.name);
+        }
       }
     }
 
-    for (const instanceFqdn of ptrInstances) {
-      const txt = txtByName.get(instanceFqdn) || {};
-      const srv = srvByName.get(instanceFqdn);
+    // Keep caches bounded on busy LANs
+    for (const cache of [this.txtCache, this.srvCache, this.ipCache]) {
+      while (cache.size > 256) {
+        const firstKey = cache.keys().next().value;
+        if (firstKey === undefined) break;
+        cache.delete(firstKey);
+      }
+    }
+
+    const candidates = new Set<string>([...ptrInstances, ...updatedInstances]);
+    for (const instanceFqdn of candidates) {
+      const txt = this.txtCache.get(instanceFqdn);
+      const srv = this.srvCache.get(instanceFqdn);
       const rawInstance = instanceFqdn.replace(`.${PANEL_SERVICE_TYPE}`, '');
-      const id = sanitizeMdnsId(txt.id || rawInstance);
+      const fallbackId = rawInstance.replace(/^korsak-/i, '');
+      const id = sanitizeMdnsId(txt?.id || fallbackId);
       if (!id) continue;
 
-      const label = sanitizeText(txt.label || id.toUpperCase(), 10, id.toUpperCase().slice(0, 10)).toUpperCase();
-      const name = sanitizeText(txt.name || rawInstance, 48, `Panel ${label}`);
-      const rawProfile = sanitizeText(txt.profile || '', 32);
+      const existing = this.discovered.get(id);
+      // Do not fabricate a bogus :80 ghost entry from a bare PTR-only packet
+      // when neither TXT nor SRV has been received yet (all Korsak panels advertise SRV ports 8089-8092).
+      if (!srv && !txt && !existing) {
+        continue;
+      }
+      if (!srv && existing) {
+        existing.lastSeenAt = Date.now();
+        this.discovered.set(id, existing);
+        continue;
+      }
+      if (!srv) {
+        continue;
+      }
+
+      const label = sanitizeText(
+        txt?.label || existing?.label || id.toUpperCase(),
+        10,
+        id.toUpperCase().slice(0, 10)
+      ).toUpperCase();
+      const name = sanitizeText(txt?.name || existing?.name || rawInstance, 48, `Panel ${label}`);
+      const rawProfile = sanitizeText(txt?.profile || '', 32);
       const profileId: PanelProfileId =
-        rawProfile in PANEL_PROFILE_MAP ? (rawProfile as PanelProfileId) : 'streamdeck-mk2';
-      const rawTransport = sanitizeText(txt.transport || 'opus-webrtc', 20) as TransportType;
-      const transport: TransportType = VALID_TRANSPORTS.has(rawTransport) ? rawTransport : 'opus-webrtc';
-      const resolvedIp = (srv && ipByHost.get(srv.target)) || senderIp;
-      const port = srv?.port || 80;
+        rawProfile in PANEL_PROFILE_MAP
+          ? (rawProfile as PanelProfileId)
+          : existing?.profileId || 'streamdeck-mk2';
+      const rawTransport = sanitizeText(txt?.transport || '', 20) as TransportType;
+      const transport: TransportType = VALID_TRANSPORTS.has(rawTransport)
+        ? rawTransport
+        : existing?.transport || 'opus-webrtc';
+      const resolvedIp = this.ipCache.get(srv.target) || senderIp || existing?.host || '127.0.0.1';
+      const port = srv.port;
 
       this.recordPanel({
         id,

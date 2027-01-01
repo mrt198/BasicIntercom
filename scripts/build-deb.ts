@@ -5,7 +5,7 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { CODEBASE_BUNDLES } from '../src/data/codebases';
 
-const PKG_VERSION = '1.2.0';
+const PKG_VERSION = '1.2.1';
 const OUT_DIR = path.resolve(process.cwd(), 'dist-packages');
 
 interface DebManifest {
