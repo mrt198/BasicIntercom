@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   type ClientMessage,
   type ConnectedPeer,
@@ -167,7 +167,22 @@ export function useIntercomClient(): IntercomClient {
   const [state, setState] = useState<IntercomState | null>(null);
   const [connected, setConnected] = useState(false);
   const [peerId, setPeerId] = useState<string | null>(null);
-  const [activePanelId, setActivePanelId] = useState('dir');
+  const [activePanelId, setActivePanelIdState] = useState<string>(() => {
+    try {
+      const saved = window.localStorage.getItem('korsak.lastPanelId');
+      return saved && saved.trim() ? saved.trim() : 'dir';
+    } catch {
+      return 'dir';
+    }
+  });
+  const setActivePanelId = useCallback((id: string) => {
+    setActivePanelIdState(id);
+    try {
+      window.localStorage.setItem('korsak.lastPanelId', id);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [opusBitrateKbps, setOpusBitrateKbps] = useState(32);
   const [micActive, setMicActive] = useState(false);
@@ -206,6 +221,12 @@ export function useIntercomClient(): IntercomClient {
   const soloProgramBedActiveRef = useRef(false);
   const detectedRef = useRef(detectedLocalProfile);
   const reconnectTimerRef = useRef<number | null>(null);
+  const connectFnRef = useRef<(() => void) | null>(null);
+  const wantedMicRef = useRef<{ active: boolean; deviceId?: string; inputMode: SystemAudioInputMode }>({
+    active: false,
+    inputMode: 'headset',
+  });
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
   const rtcPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const remoteAudiosRef = useRef<Map<string, HTMLAudioElement>>(new Map());
   const remoteAnalysersRef = useRef<
@@ -375,18 +396,26 @@ export function useIntercomClient(): IntercomClient {
   }, [meteringEnabled]);
 
   // Tap local browser mic PCM into WebSocket bridge whenever mic is active & an AES67 hardware panel exists
+  // Derive stable boolean so state:delta updates (partyline/tally/meters) never tear down PCM capture mid-speech
+  const hasAes67Panel = useMemo(
+    () =>
+      Boolean(
+        state?.channels.some(
+          (c) => c.id !== activePanelId && c.type === 'panel' && c.hardwareAudio?.aes67RxEnabled
+        )
+      ),
+    [state?.channels, activePanelId]
+  );
+
   useEffect(() => {
-    const hasAes67Panel = Boolean(
-      state?.channels.some(
-        (c) => c.id !== activePanelId && c.type === 'panel' && c.hardwareAudio?.aes67RxEnabled
-      )
-    );
     if (!micActive || !hasAes67Panel) {
       audioEngine.setPcmBridgeCallback(null);
       return;
     }
     audioEngine.setPcmBridgeCallback((sampleRate, pcmBase64) => {
       if (!micActiveRef.current) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const curState = stateRef.current;
       const myId = activePanelRef.current;
       if (!curState) return;
@@ -406,7 +435,7 @@ export function useIntercomClient(): IntercomClient {
     return () => {
       audioEngine.setPcmBridgeCallback(null);
     };
-  }, [activePanelId, micActive, send, state]);
+  }, [activePanelId, micActive, hasAes67Panel, send]);
 
   // Broadcast local browser mic RMS dBFS so remote console Meterbridge views show live levels
   useEffect(() => {
@@ -422,19 +451,70 @@ export function useIntercomClient(): IntercomClient {
     return () => window.clearInterval(timer);
   }, [micActive, send]);
 
-  // Retry any autoplay-blocked unmuted remote audio elements on first/subsequent user interaction
+  // Keep screen awake & media session active while mic is open (prevents Android lock from killing audio)
   useEffect(() => {
-    const unlockPlayback = () => {
-      audioEngine.ensureContext();
-      applyCrosspointAudioGating();
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      mediaSession?: {
+        playbackState: 'none' | 'paused' | 'playing';
+        metadata: MediaMetadata | null;
+      };
     };
-    window.addEventListener('pointerdown', unlockPlayback, { passive: true });
-    window.addEventListener('keydown', unlockPlayback, { passive: true });
+
+    const requestWakeLock = async () => {
+      if (!micActive || document.visibilityState !== 'visible' || !nav.wakeLock) return;
+      if (wakeLockRef.current) return;
+      try {
+        const sentinel = await nav.wakeLock.request('screen');
+        wakeLockRef.current = sentinel;
+      } catch {
+        // unsupported or battery saver blocked
+      }
+    };
+
+    const releaseWakeLock = async () => {
+      const s = wakeLockRef.current;
+      wakeLockRef.current = null;
+      if (s) {
+        try {
+          await s.release();
+        } catch {
+          // ignore release error
+        }
+      }
+    };
+
+    if (nav.mediaSession) {
+      try {
+        nav.mediaSession.playbackState = micActive ? 'playing' : 'none';
+        if (micActive && typeof MediaMetadata !== 'undefined') {
+          nav.mediaSession.metadata = new MediaMetadata({
+            title: `Korsak Panel (${activePanelId.toUpperCase()})`,
+            artist: 'Live Intercom Audio',
+          });
+        }
+      } catch {
+        // ignore unsupported mediaSession fields
+      }
+    }
+
+    if (micActive) {
+      void requestWakeLock();
+    } else {
+      void releaseWakeLock();
+    }
+
+    const onVis = () => {
+      if (document.visibilityState === 'visible' && micActiveRef.current) {
+        void requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
     return () => {
-      window.removeEventListener('pointerdown', unlockPlayback);
-      window.removeEventListener('keydown', unlockPlayback);
+      document.removeEventListener('visibilitychange', onVis);
+      void releaseWakeLock();
     };
-  }, [applyCrosspointAudioGating]);
+  }, [activePanelId, micActive]);
 
   const cleanupRemotePeer = useCallback((remotePeerId: string) => {
     const pc = rtcPeersRef.current.get(remotePeerId);
@@ -645,14 +725,90 @@ export function useIntercomClient(): IntercomClient {
 
       return pc;
     },
-    [applyCrosspointAudioGating, attachOrUpdateLocalAudioTrack, cleanupRemotePeer, send, sendSdpOffer]
+      [applyCrosspointAudioGating, attachOrUpdateLocalAudioTrack, cleanupRemotePeer, send, sendSdpOffer]
   );
+
+  // Recover WebSocket, AudioContext, WebRTC peers, and mic track after Android screen lock / tab wake
+  useEffect(() => {
+    let recovering = false;
+    const recoverAudioAndConnection = async () => {
+      if (recovering) return;
+      recovering = true;
+      try {
+        await audioEngine.resumeContext();
+        const ws = wsRef.current;
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          if (reconnectTimerRef.current !== null) {
+            window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = null;
+          }
+          connectFnRef.current?.();
+        }
+        // Re-acquire mic if Android ended the track while locked
+        if (wantedMicRef.current.active && !audioEngine.hasLiveMicTrack()) {
+          const chDsp = stateRef.current?.channels.find((c) => c.id === activePanelRef.current)?.dsp;
+          const res = await audioEngine.startMic(
+            wantedMicRef.current.deviceId,
+            chDsp,
+            wantedMicRef.current.inputMode
+          );
+          if (res.stream) {
+            setMicActive(true);
+            setActiveInputLabel(res.label || 'Active Audio Input');
+            setAudioError(null);
+            for (const [remotePeerId, pc] of rtcPeersRef.current.entries()) {
+              if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
+                cleanupRemotePeer(remotePeerId);
+              } else {
+                const needsOffer = await attachOrUpdateLocalAudioTrack(remotePeerId, pc, res.stream);
+                if (needsOffer) {
+                  await sendSdpOffer(remotePeerId, pc);
+                }
+              }
+            }
+          }
+        }
+        applyCrosspointAudioGating();
+      } finally {
+        recovering = false;
+      }
+    };
+
+    const unlockPlayback = () => {
+      void recoverAudioAndConnection();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void recoverAudioAndConnection();
+      }
+    };
+    window.addEventListener('pointerdown', unlockPlayback, { passive: true });
+    window.addEventListener('keydown', unlockPlayback, { passive: true });
+    window.addEventListener('pageshow', onVisibilityChange);
+    window.addEventListener('focus', onVisibilityChange);
+    window.addEventListener('online', onVisibilityChange);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pointerdown', unlockPlayback);
+      window.removeEventListener('keydown', unlockPlayback);
+      window.removeEventListener('pageshow', onVisibilityChange);
+      window.removeEventListener('focus', onVisibilityChange);
+      window.removeEventListener('online', onVisibilityChange);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [applyCrosspointAudioGating, attachOrUpdateLocalAudioTrack, cleanupRemotePeer, sendSdpOffer]);
 
   useEffect(() => {
     let unmounted = false;
 
     const connect = () => {
       if (unmounted) return;
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
       const ws = new WebSocket(getWsUrl());
       wsRef.current = ws;
 
@@ -788,10 +944,12 @@ export function useIntercomClient(): IntercomClient {
       };
     };
 
+    connectFnRef.current = connect;
     connect();
 
     return () => {
       unmounted = true;
+      connectFnRef.current = null;
       if (reconnectTimerRef.current !== null) clearTimeout(reconnectTimerRef.current);
       wsRef.current?.close();
       for (const remotePeerId of Array.from(rtcPeersRef.current.keys())) {
@@ -848,6 +1006,7 @@ export function useIntercomClient(): IntercomClient {
     async (deviceId?: string, inputMode: SystemAudioInputMode = 'headset') => {
       setAudioError(null);
       if (micActive) {
+        wantedMicRef.current = { active: false, inputMode };
         audioEngine.stopMic();
         setMicActive(false);
         setActiveInputLabel('');
@@ -860,6 +1019,7 @@ export function useIntercomClient(): IntercomClient {
       const chDsp = state?.channels.find((c) => c.id === activePanelId)?.dsp;
       const result = await audioEngine.startMic(deviceId, chDsp, inputMode);
       if (result.stream) {
+        wantedMicRef.current = { active: true, deviceId, inputMode };
         setMicActive(true);
         setActiveInputLabel(result.label || 'Active Audio Input');
         if (state && peerId) {

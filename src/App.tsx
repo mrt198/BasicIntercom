@@ -103,6 +103,13 @@ export default function App() {
   const [addOpen, setAddOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [restoringSession, setRestoringSession] = useState<boolean>(() => {
+    try {
+      return Boolean(window.localStorage.getItem('korsak.authToken'));
+    } catch {
+      return false;
+    }
+  });
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [uiTheme, setUiTheme] = useState<UiThemeId>(() => {
@@ -138,7 +145,109 @@ export default function App() {
     }
   }, []);
 
-  // Keep WebSocket connection synchronized with the current in-memory Bearer token
+  // Restore existing session seamlessly after mobile lock / tab discard / page reload
+  useEffect(() => {
+    let savedToken: string | null = null;
+    try {
+      savedToken = window.localStorage.getItem('korsak.authToken');
+    } catch {
+      savedToken = null;
+    }
+    if (!savedToken) {
+      setRestoringSession(false);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/auth/me', {
+          headers: { Authorization: `Bearer ${savedToken}` },
+        });
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            try {
+              window.localStorage.removeItem('korsak.authToken');
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          user: AuthSession['user'];
+          expiresAt?: number;
+          encryptedTransport?: boolean;
+        };
+        if (!cancelled && data?.user) {
+          setAuthSession({
+            token: savedToken!,
+            user: data.user,
+            expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : Date.now() + 12 * 3600 * 1000,
+            encryptedTransport: Boolean(data.encryptedTransport),
+          });
+        }
+      } catch {
+        // leave token in storage for retry when network returns
+      } finally {
+        if (!cancelled) setRestoringSession(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist auth token when signed in
+  useEffect(() => {
+    if (!authSession?.token) return;
+    try {
+      window.localStorage.setItem('korsak.authToken', authSession.token);
+    } catch {
+      // ignore storage errors
+    }
+  }, [authSession?.token]);
+
+  // Restore last selected panel for this user (and fall back cleanly if restricted/deleted)
+  useEffect(() => {
+    if (!authSession?.user) return;
+    const usernameKey = `korsak.lastPanelId.${authSession.user.username.toLowerCase()}`;
+    let saved: string | null = null;
+    try {
+      saved = window.localStorage.getItem(usernameKey) || window.localStorage.getItem('korsak.lastPanelId');
+    } catch {
+      saved = null;
+    }
+    const allowed = authSession.user.allowedPanelIds || [];
+    const panelChannels = client.state?.channels.filter((c) => c.type === 'panel') || [];
+    const isPermitted = (id: string) =>
+      (allowed.length === 0 || allowed.includes(id)) &&
+      (panelChannels.length === 0 || panelChannels.some((c) => c.id === id));
+
+    if (saved && isPermitted(saved) && client.activePanelId !== saved) {
+      client.setActivePanelId(saved);
+    } else if (panelChannels.length > 0 && !isPermitted(client.activePanelId)) {
+      const firstValid = panelChannels.find((c) => allowed.length === 0 || allowed.includes(c.id));
+      if (firstValid) client.setActivePanelId(firstValid.id);
+    }
+    // Only run on user change or initial state load
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authSession?.user.username, Boolean(client.state)]);
+
+  // Persist active panel per user whenever the user selects a different panel
+  useEffect(() => {
+    if (!authSession?.user || !client.activePanelId) return;
+    try {
+      window.localStorage.setItem(
+        `korsak.lastPanelId.${authSession.user.username.toLowerCase()}`,
+        client.activePanelId
+      );
+      window.localStorage.setItem('korsak.lastPanelId', client.activePanelId);
+    } catch {
+      // ignore storage errors
+    }
+  }, [authSession?.user.username, client.activePanelId]);
+
+  // Keep WebSocket connection synchronized with the current Bearer token
   useEffect(() => {
     const activeToken =
       authSession && !authSession.user.mustChangePassword ? authSession.token : null;
@@ -196,6 +305,11 @@ export default function App() {
     const token = authSession?.token;
     setAuthSession(null);
     setChangePasswordOpen(false);
+    try {
+      window.localStorage.removeItem('korsak.authToken');
+    } catch {
+      // ignore
+    }
     if (token) {
       try {
         await fetch('/api/auth/logout', {
@@ -207,6 +321,14 @@ export default function App() {
       }
     }
   };
+
+  if (restoringSession && !authSession) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#0b0e11] text-[#94a3b8] text-xs font-mono">
+        Restoring session...
+      </div>
+    );
+  }
 
   // Always ask users to sign in on first access
   if (!authSession) {

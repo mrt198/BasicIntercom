@@ -91,6 +91,24 @@ class LocalAudioEngine {
     return this.ctx;
   }
 
+  public async resumeContext(): Promise<void> {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended' || (ctx.state as string) === 'interrupted') {
+      try {
+        await ctx.resume();
+      } catch {
+        // ignore autoplay block until next gesture
+      }
+    }
+  }
+
+  public hasLiveMicTrack(): boolean {
+    const rawTracks = this.micStream?.getAudioTracks() || [];
+    const outTracks = this.processedStream?.getAudioTracks() || [];
+    return [...rawTracks, ...outTracks].some((t) => t.readyState === 'live');
+  }
+
   public supportsOutputSelection(): boolean {
     if (typeof document === 'undefined') return false;
     const probe = document.createElement('audio') as SinkAudioElement;
@@ -587,7 +605,7 @@ class LocalAudioEngine {
     if (this.pcmBridgeProc) return;
     const targetRate = 48000;
     const frameSamples = 480; // 10 ms clean frame @ 48 kHz (exact match to AES67 native rate)
-    const proc = this.ctx.createScriptProcessor(512, 1, 1);
+    const proc = this.ctx.createScriptProcessor(1024, 1, 1);
     const silent = this.ctx.createGain();
     silent.gain.value = 0;
     const srcRate = this.ctx.sampleRate;
@@ -600,10 +618,12 @@ class LocalAudioEngine {
       const bytes = new Uint8Array(frameSamples * 2);
       const view = new DataView(bytes.buffer);
       for (let i = 0; i < frameSamples; i++) {
-        // Gentle soft-knee clip so peaks never wrap or square-clip
+        // Continuous soft-knee limiter above ±0.82 (avoids step discontinuity from raw tanh(s))
         let s = frameBuf[i];
-        if (s > 0.92 || s < -0.92) {
-          s = Math.tanh(s);
+        if (s > 0.82) {
+          s = 0.82 + 0.16 * Math.tanh((s - 0.82) / 0.16);
+        } else if (s < -0.82) {
+          s = -0.82 + 0.16 * Math.tanh((s + 0.82) / 0.16);
         }
         view.setInt16(i * 2, Math.max(-32767, Math.min(32767, Math.round(s * 32767))), true);
       }

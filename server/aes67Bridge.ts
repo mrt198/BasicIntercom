@@ -27,7 +27,9 @@ interface RxSocketEntry {
 }
 
 const TX_RING_SAMPLES = 4800; // 100 ms ring buffer @ 48 kHz
-const TX_TARGET_BUFFER_SAMPLES = 768; // ~16 ms jitter cushion before draining to avoid underflow clicks
+const TX_TARGET_BUFFER_SAMPLES = 960; // 20 ms jitter cushion before draining to avoid underflow clicks
+const TX_MAX_BUFFER_SAMPLES = 3360; // 70 ms max lead before re-anchoring source cursor
+const TX_UNDERRUN_GRACE_PACKETS = 40; // Keep clock advancing 40 ms with silence on brief jitter gaps
 
 interface TxStreamState {
   channelId: string;
@@ -43,12 +45,13 @@ interface TxStreamState {
   timestamp: number;
   ssrc: number;
   lastSendAt: number;
-  // Per-target 48 kHz mix ring buffer (sums multiple concurrent browser talkers cleanly)
+  // Per-target 48 kHz mix ring buffer on a monotonic sample timeline (zero wrap-around jumps)
   ring: Float32Array;
-  readPos: number;
-  buffered: number;
-  // Per-source write cursors so concurrent talkers sum into the same timeline instead of appending end-to-end
-  sourceCursors: Map<string, { writePos: number; lastAt: number; prevSample: number; phase: number; lpState: number }>;
+  readSample: number;
+  maxWriteSample: number;
+  underrunPackets: number;
+  // Per-source monotonic write cursors so concurrent talkers sum into the same timeline cleanly
+  sourceCursors: Map<string, { writeSample: number; lastAt: number; prevSample: number; phase: number; lpState: number }>;
   primed: boolean;
 }
 
@@ -128,7 +131,10 @@ function decryptRtpPacketPayload(
 
 function softLimitSample(s: number): number {
   if (!Number.isFinite(s)) return 0;
-  if (s > 0.9 || s < -0.9) return Math.tanh(s);
+  const knee = 0.82;
+  const headroom = 0.16;
+  if (s > knee) return knee + headroom * Math.tanh((s - knee) / headroom);
+  if (s < -knee) return -knee - headroom * Math.tanh((-s - knee) / headroom);
   return s;
 }
 
@@ -247,12 +253,18 @@ export class Aes67BridgeService {
       const prevNs = this.txLastTickNs ?? nowNs;
       this.txLastTickNs = nowNs;
       const elapsedMs = Number(nowNs - prevNs) / 1_000_000;
-      this.txAccumMs = Math.min(12, this.txAccumMs + Math.max(0, elapsedMs));
+      if (elapsedMs > 200) {
+        // Long event-loop stall: reset accumulator cleanly rather than bursting 200 ms of stale audio
+        this.txAccumMs = 1;
+      } else {
+        this.txAccumMs = Math.min(24, this.txAccumMs + Math.max(0, elapsedMs));
+      }
       const packetsDue = Math.floor(this.txAccumMs);
       if (packetsDue <= 0) return;
-      this.txAccumMs -= packetsDue;
-      const capped = Math.min(4, packetsDue);
-      for (let i = 0; i < capped; i++) {
+      // Subtract only the packets we actually emit so timer jitter never silently throws away clock time
+      const toSend = Math.min(12, packetsDue);
+      this.txAccumMs -= toSend;
+      for (let i = 0; i < toSend; i++) {
         this.pumpTxTick();
       }
     }, 2);
@@ -272,30 +284,42 @@ export class Aes67BridgeService {
           tx.sourceCursors.delete(srcId);
         }
       }
+      const available = tx.maxWriteSample - tx.readSample;
       if (!tx.primed) {
-        if (tx.buffered >= TX_TARGET_BUFFER_SAMPLES) {
+        if (available >= TX_TARGET_BUFFER_SAMPLES) {
           tx.primed = true;
+          tx.underrunPackets = 0;
         } else {
           continue;
         }
       }
-      if (tx.buffered < TX_PACKET_SAMPLES_48K) {
-        if (tx.sourceCursors.size === 0) {
+      if (available < TX_PACKET_SAMPLES_48K) {
+        tx.underrunPackets += 1;
+        if (tx.sourceCursors.size === 0 || tx.underrunPackets > TX_UNDERRUN_GRACE_PACKETS) {
           tx.primed = false;
-          tx.buffered = 0;
-          tx.readPos = 0;
+          tx.underrunPackets = 0;
+          tx.readSample = 0;
+          tx.maxWriteSample = 0;
+          tx.sourceCursors.clear();
           tx.ring.fill(0);
+          continue;
         }
-        continue;
+        // Brief jitter gap: advance timeline with silence (clearing slots) so incoming frames stay aligned
+        outFrame.fill(0);
+        for (let i = 0; i < TX_PACKET_SAMPLES_48K; i++) {
+          tx.ring[(tx.readSample + i) % TX_RING_SAMPLES] = 0;
+        }
+        tx.readSample += TX_PACKET_SAMPLES_48K;
+        if (tx.maxWriteSample < tx.readSample) tx.maxWriteSample = tx.readSample;
+      } else {
+        tx.underrunPackets = 0;
+        for (let i = 0; i < TX_PACKET_SAMPLES_48K; i++) {
+          const idx = (tx.readSample + i) % TX_RING_SAMPLES;
+          outFrame[i] = softLimitSample(tx.ring[idx]);
+          tx.ring[idx] = 0; // clear slot after reading so future writes mix cleanly
+        }
+        tx.readSample += TX_PACKET_SAMPLES_48K;
       }
-
-      for (let i = 0; i < TX_PACKET_SAMPLES_48K; i++) {
-        const idx = (tx.readPos + i) % TX_RING_SAMPLES;
-        outFrame[i] = softLimitSample(tx.ring[idx]);
-        tx.ring[idx] = 0; // clear slot after reading so future writes mix cleanly
-      }
-      tx.readPos = (tx.readPos + TX_PACKET_SAMPLES_48K) % TX_RING_SAMPLES;
-      tx.buffered = Math.max(0, tx.buffered - TX_PACKET_SAMPLES_48K);
 
       const pkt = encodeMonoFloatToRtpPacket(
         outFrame,
@@ -425,8 +449,9 @@ export class Aes67BridgeService {
             ssrc: Math.floor(Math.random() * 0xffffffff) >>> 0,
             lastSendAt: 0,
             ring: new Float32Array(TX_RING_SAMPLES),
-            readPos: 0,
-            buffered: 0,
+            readSample: 0,
+            maxWriteSample: 0,
+            underrunPackets: 0,
             sourceCursors: new Map(),
             primed: false,
           });
@@ -589,30 +614,37 @@ export class Aes67BridgeService {
     const now = Date.now();
 
     let cur = tx.sourceCursors.get(sourceId);
-    if (!cur || now - cur.lastAt > 200) {
+    if (!cur || now - cur.lastAt > 180) {
       cur = {
-        writePos: (tx.readPos + Math.max(tx.buffered, TX_TARGET_BUFFER_SAMPLES)) % TX_RING_SAMPLES,
+        writeSample: Math.max(tx.readSample + TX_TARGET_BUFFER_SAMPLES, tx.maxWriteSample - TX_TARGET_BUFFER_SAMPLES),
         lastAt: now,
         prevSample: 0,
         phase: 0,
         lpState: 0,
       };
+      if (cur.writeSample < tx.readSample + TX_TARGET_BUFFER_SAMPLES) {
+        cur.writeSample = tx.readSample + TX_TARGET_BUFFER_SAMPLES;
+      }
       tx.sourceCursors.set(sourceId, cur);
+    } else if (cur.writeSample < tx.readSample) {
+      // Packet arrived slightly late — snap forward cleanly instead of writing behind read cursor
+      cur.writeSample = tx.readSample + Math.round(TX_TARGET_BUFFER_SAMPLES / 2);
+    } else if (cur.writeSample - tx.readSample > TX_MAX_BUFFER_SAMPLES) {
+      // Source drifted far ahead — re-anchor cursor without touching readSample
+      cur.writeSample = tx.readSample + TX_TARGET_BUFFER_SAMPLES;
     }
     cur.lastAt = now;
 
-    // Helper: write one 48 kHz sample into the ring buffer, summing cleanly with any concurrent talker
+    // Helper: write one 48 kHz sample onto the monotonic timeline, summing cleanly with concurrent talkers
     const writeSample = (val: number) => {
-      const idx = cur!.writePos;
-      tx.ring[idx] = tx.ring[idx] + val;
-      cur!.writePos = (idx + 1) % TX_RING_SAMPLES;
-      const ahead = (cur!.writePos - tx.readPos + TX_RING_SAMPLES) % TX_RING_SAMPLES;
-      if (ahead > tx.buffered && ahead < TX_RING_SAMPLES - 96) {
-        tx.buffered = ahead;
-      } else if (ahead >= TX_RING_SAMPLES - 96) {
-        // Prevent ring wrap overrun under heavy stall by dropping oldest excess
-        tx.readPos = (cur!.writePos - TX_TARGET_BUFFER_SAMPLES + TX_RING_SAMPLES) % TX_RING_SAMPLES;
-        tx.buffered = TX_TARGET_BUFFER_SAMPLES;
+      if (cur!.writeSample - tx.readSample >= TX_RING_SAMPLES - 96) {
+        return;
+      }
+      const idx = cur!.writeSample % TX_RING_SAMPLES;
+      tx.ring[idx] += val;
+      cur!.writeSample += 1;
+      if (cur!.writeSample > tx.maxWriteSample) {
+        tx.maxWriteSample = cur!.writeSample;
       }
     };
 
