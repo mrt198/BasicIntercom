@@ -1715,7 +1715,13 @@ export function PanelConfigView({
 
         {(() => {
           const hwPeers = state.peers.filter((p) => p.clientType === 'streamdeck' || p.clientType === 'aes67-bridge');
-          const outdatedCount = hwPeers.filter((p) => p.updateStatus === 'outdated').length;
+          const needsUpdate = (p: (typeof hwPeers)[number]) =>
+            p.updateStatus === 'outdated' ||
+            (p.updateStatus !== 'up-to-date' &&
+              p.updateStatus !== 'updating' &&
+              p.updateStatus !== 'restarting' &&
+              p.updateStatus !== 'error');
+          const outdatedCount = hwPeers.filter(needsUpdate).length;
           return (
             <div className="border-t border-[#1e252e] pt-3 flex flex-col gap-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -1775,7 +1781,11 @@ export function PanelConfigView({
                 <div className="flex flex-wrap gap-2">
                   {hwPeers.map((peer) => {
                     const pProf = getPanelProfile(peer.panelProfileId);
-                    const outdated = peer.updateStatus === 'outdated';
+                    const isEsp = peer.panelProfileId === 'esp32-p4-poe' || peer.panelProfileId === 'esp32-s3';
+                    const latestVer =
+                      peer.latestVersion ||
+                      (isEsp ? updateManifest?.esp32.latestVersion : updateManifest?.sbc.latestVersion);
+                    const outdated = needsUpdate(peer);
                     const isUpdating = peer.updateStatus === 'updating' || peer.updateStatus === 'restarting' || updatingPeerId === peer.id;
                     return (
                       <div
@@ -1785,7 +1795,7 @@ export function PanelConfigView({
                         <span className="font-mono font-semibold text-[#e6ecf2]">{peer.channelId.toUpperCase()}</span>
                         <span className="text-[#94a3b8]">{peer.hardwareModel || pProf.shortName}</span>
                         <span className="font-mono text-[#cbd5e1]">
-                          {peer.softwareVersion ? `v${peer.softwareVersion}` : 'v?'}
+                          {peer.softwareVersion ? `v${peer.softwareVersion}` : 'unreported'}
                         </span>
                         <span
                           className={`font-mono text-[10px] ${
@@ -1806,7 +1816,7 @@ export function PanelConfigView({
                             ? 'Restarting…'
                             : peer.updateStatus === 'error'
                             ? peer.updateMessage || 'Update error'
-                            : `Outdated → v${peer.latestVersion || '?'}`}
+                            : `Outdated → v${latestVer || '?'}`}
                         </span>
                         {peer.panelProfileId && peer.channelId === station.id && peer.panelProfileId !== selectedProfileId && (
                           <button

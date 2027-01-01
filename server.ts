@@ -566,6 +566,14 @@ interface ClientEntry {
   user: PanelUserSummary | null;
   isPanelOnlyPort: boolean;
   pendingHardwarePanelId?: string;
+  pendingHardwareHello?: {
+    clientType: ConnectedPeer['clientType'];
+    panelProfileId?: PanelProfileId;
+    hardwareModel?: string;
+    endpointDetail?: string;
+    softwareVersion?: string;
+    availableAudioDevices?: ConnectedPeer['availableAudioDevices'];
+  };
   remoteIp?: string;
 }
 const clients = new Map<string, ClientEntry>();
@@ -1900,7 +1908,17 @@ function validateGeneralSettingsPatch(raw: unknown): { ok: true; next: GeneralSe
 function syncPeersList() {
   const activePeers: ConnectedPeer[] = [];
   for (const entry of clients.values()) {
-    if (entry.peer) activePeers.push(entry.peer);
+    if (entry.peer) {
+      if (
+        (entry.peer.clientType === 'streamdeck' || entry.peer.clientType === 'aes67-bridge') &&
+        (!entry.peer.latestVersion || !entry.peer.updateStatus)
+      ) {
+        const info = computePeerUpdateInfo(entry.peer);
+        entry.peer.latestVersion = info.latestVersion;
+        entry.peer.updateStatus = info.updateStatus;
+      }
+      activePeers.push(entry.peer);
+    }
   }
   state.peers = activePeers;
 }
@@ -2012,6 +2030,18 @@ function handleClientMessage(peerId: string, msg: ClientMessage) {
         const hwId = sanitizeMdnsId(msg.hardwarePanelId);
         if (hwId) {
           entryRef.pendingHardwarePanelId = hwId;
+          entryRef.pendingHardwareHello = {
+            clientType: msg.clientType,
+            panelProfileId:
+              msg.panelProfileId && msg.panelProfileId in PANEL_PROFILE_MAP
+                ? msg.panelProfileId
+                : undefined,
+            hardwareModel: msg.hardwareModel ? sanitizeStr(msg.hardwareModel, 48) : undefined,
+            endpointDetail: msg.endpointDetail ? sanitizeStr(msg.endpointDetail, 120) : undefined,
+            softwareVersion:
+              typeof msg.softwareVersion === 'string' ? sanitizeStr(msg.softwareVersion, 32) : undefined,
+            availableAudioDevices: sanitizeAvailableAudioDevices(msg.availableAudioDevices),
+          };
           if (trustedHardwarePanels.has(hwId)) {
             entryRef.user = createHardwarePanelSession(hwId, hardwarePanelBindings.get(hwId));
           } else {
@@ -4403,15 +4433,35 @@ async function startServer() {
         if (entry.peer) {
           entry.peer.channelId = targetCh.id;
           entry.peer.name = `${targetCh.label} (${rawId})`;
+          if (!entry.peer.softwareVersion && entry.pendingHardwareHello?.softwareVersion) {
+            entry.peer.softwareVersion = entry.pendingHardwareHello.softwareVersion;
+          }
+          const info = computePeerUpdateInfo(entry.peer);
+          entry.peer.latestVersion = info.latestVersion;
+          entry.peer.updateStatus = info.updateStatus;
         } else {
+          const hello = entry.pendingHardwareHello;
+          const profileId = hello?.panelProfileId || discovered?.profileId || 'streamdeck-mk2';
+          const clientType = hello?.clientType || 'streamdeck';
+          const info = computePeerUpdateInfo({
+            clientType,
+            panelProfileId: profileId,
+            softwareVersion: hello?.softwareVersion,
+          });
           entry.peer = {
             id: cid,
             channelId: targetCh.id,
             name: `${targetCh.label} (${rawId})`,
-            clientType: 'streamdeck',
+            clientType,
             transport: 'aes67',
-            panelProfileId: discovered?.profileId || 'streamdeck-mk2',
+            panelProfileId: profileId,
+            hardwareModel: hello?.hardwareModel || getPanelProfile(profileId).shortName,
+            endpointDetail: hello?.endpointDetail,
+            availableAudioDevices: hello?.availableAudioDevices,
             hardwarePanelId: rawId,
+            softwareVersion: hello?.softwareVersion,
+            latestVersion: info.latestVersion,
+            updateStatus: info.updateStatus,
             connectedAt: Date.now(),
           };
         }
