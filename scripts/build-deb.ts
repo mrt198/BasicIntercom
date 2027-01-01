@@ -5,7 +5,7 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { CODEBASE_BUNDLES } from '../src/data/codebases';
 
-const PKG_VERSION = '1.2.1';
+const PKG_VERSION = '1.2.4';
 const OUT_DIR = path.resolve(process.cwd(), 'dist-packages');
 
 interface DebManifest {
@@ -29,7 +29,7 @@ interface DebManifest {
   contents: string[];
 }
 
-interface EngineTarget {
+interface SystemTarget {
   id: string;
   arch: 'amd64' | 'arm64' | 'armhf';
   cxx: string;
@@ -43,9 +43,9 @@ interface EngineTarget {
   glibcTarget: string;
 }
 
-const ENGINE_TARGETS: EngineTarget[] = [
+const SYSTEM_TARGETS: SystemTarget[] = [
   {
-    id: 'engine-amd64',
+    id: 'intercom-amd64',
     arch: 'amd64',
     cxx: 'g++',
     strip: 'strip',
@@ -53,12 +53,12 @@ const ENGINE_TARGETS: EngineTarget[] = [
     opusIncludeDir: '/usr/include',
     opusLibDir: '/usr/lib/x86_64-linux-gnu',
     extraCxxFlags: [],
-    targetLabel: 'AMD64 Server / PC (x86_64)',
+    targetLabel: 'Full Korsak Intercom System — AMD64 Server / PC (x86_64)',
     osSupport: 'Debian 12+ / Ubuntu 22.04+ AMD64',
     glibcTarget: '2.36 (Debian 12 Bookworm / Ubuntu 22.04+)',
   },
   {
-    id: 'engine-arm64',
+    id: 'intercom-arm64',
     arch: 'arm64',
     cxx: 'aarch64-linux-gnu-g++',
     strip: 'aarch64-linux-gnu-strip',
@@ -66,12 +66,12 @@ const ENGINE_TARGETS: EngineTarget[] = [
     opusIncludeDir: '/tmp/opus-sysroot/arm64/usr/include',
     opusLibDir: '/tmp/opus-sysroot/arm64/usr/lib/aarch64-linux-gnu',
     extraCxxFlags: [],
-    targetLabel: 'Raspberry Pi 3/4/5 & NanoPi NEO2 (64-bit)',
+    targetLabel: 'Full Korsak Intercom System — Raspberry Pi 3/4/5 & NanoPi NEO2 (64-bit)',
     osSupport: 'RPiOS 64-bit (Bookworm) / Armbian arm64',
     glibcTarget: '2.36 (RPiOS Bookworm 64-bit / Armbian arm64)',
   },
   {
-    id: 'engine-armhf',
+    id: 'intercom-armhf',
     arch: 'armhf',
     cxx: 'arm-linux-gnueabihf-g++',
     strip: 'arm-linux-gnueabihf-strip',
@@ -79,7 +79,7 @@ const ENGINE_TARGETS: EngineTarget[] = [
     opusIncludeDir: '/tmp/opus-sysroot/armhf/usr/include',
     opusLibDir: '/tmp/opus-sysroot/armhf/usr/lib/arm-linux-gnueabihf',
     extraCxxFlags: [],
-    targetLabel: 'Raspberry Pi 2 / 3 (32-bit ARMv7)',
+    targetLabel: 'Full Korsak Intercom System — Raspberry Pi 2 / 3 (32-bit ARMv7)',
     osSupport: 'RPiOS 32-bit (Bookworm armhf) / Armbian armhf',
     glibcTarget: '2.36 (RPiOS Bookworm 32-bit / Armbian armhf)',
   },
@@ -91,10 +91,41 @@ function writeFileWithMode(filePath: string, content: string, mode = 0o644) {
   fs.chmodSync(filePath, mode);
 }
 
+function copyDirRecursive(srcDir: string, dstDir: string, defaultFileMode = 0o644) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, dstPath, defaultFileMode);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath);
+      fs.chmodSync(dstPath, defaultFileMode);
+    }
+  }
+}
+
+function calcDirBytes(dirPath: string): number {
+  let total = 0;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const p = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      total += calcDirBytes(p);
+    } else if (entry.isFile()) {
+      total += fs.statSync(p).size;
+    }
+  }
+  return total;
+}
+
+function calcDirSizeKb(dirPath: string): number {
+  return Math.max(1, Math.ceil(calcDirBytes(dirPath) / 1024));
+}
+
 function stageDocs(destDocsDir: string) {
   const cwd = process.cwd();
   fs.mkdirSync(path.join(destDocsDir, 'images'), { recursive: true });
-  for (const docName of ['README.md', 'PANELS.md', 'USER_MANUAL.md']) {
+  for (const docName of ['README.md', 'PANELS.md', 'REMOTE_ACCESS.md', 'USER_MANUAL.md']) {
     const src = path.join(cwd, docName);
     if (fs.existsSync(src)) {
       fs.copyFileSync(src, path.join(destDocsDir, docName));
@@ -143,287 +174,44 @@ function verifyLibOpusLinked(readelfBin: string, binPath: string): string {
   return m[1];
 }
 
-function buildEngineDeb(target: EngineTarget, srcDir: string, daemonConf: string): DebManifest {
-  const pkgName = 'korsak-engine';
-  const debFilename = `${pkgName}_${PKG_VERSION}_${target.arch}.deb`;
-  const debPath = path.join(OUT_DIR, debFilename);
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `korsak-deb-${target.arch}-`));
-  const pkgRoot = path.join(workDir, `${pkgName}_${PKG_VERSION}_${target.arch}`);
-
-  try {
-    const binPath = path.join(pkgRoot, 'usr/local/bin/korsak-engine');
-    fs.mkdirSync(path.dirname(binPath), { recursive: true });
-
-    if (!fs.existsSync(path.join(target.opusIncludeDir, 'opus/opus.h'))) {
-      throw new Error(`Missing opus/opus.h in ${target.opusIncludeDir}`);
-    }
-
-    console.log(`\nCompiling ${pkgName} (${target.arch}, C++20, -O2, native libopus)...`);
-    execFileSync(
-      target.cxx,
-      [
-        '-std=c++20',
-        '-O2',
-        '-Wall',
-        '-Wextra',
-        '-pthread',
-        '-DKORSAK_WITH_OPUS',
-        ...target.extraCxxFlags,
-        `-I${path.join(srcDir, 'src')}`,
-        `-I${target.opusIncludeDir}`,
-        path.join(srcDir, 'src/main.cpp'),
-        path.join(srcDir, 'src/opus_bridge.cpp'),
-        `-L${target.opusLibDir}`,
-        `-Wl,-rpath-link,${target.opusLibDir}`,
-        '-lopus',
-        '-o',
-        binPath,
-      ],
-      { stdio: 'inherit' }
-    );
-    execFileSync(target.strip, ['--strip-unneeded', binPath]);
-    fs.chmodSync(binPath, 0o755);
-
-    const opusSoname = verifyLibOpusLinked(target.readelf, binPath);
-    const minGlibc = detectMinGlibc(target.readelf, binPath);
-    const fileOutput = execFileSync('file', [binPath], { encoding: 'utf8' }).trim();
-    const compilerVersion = execFileSync(target.cxx, ['--version'], { encoding: 'utf8' }).split('\n')[0].trim();
-
-    // Stage Debian filesystem layout
-    writeFileWithMode(path.join(pkgRoot, 'etc/korsak/aes67-daemon.conf'), daemonConf, 0o644);
-    writeFileWithMode(
-      path.join(pkgRoot, 'etc/korsak/korsak-engine.env'),
-      `# Korsak Intercom Engine environment configuration
-# Edit and run: sudo systemctl restart korsak-engine
-KORSAK_HTTP_PORT=3001
-AES67_DAEMON_HOST=127.0.0.1
-AES67_DAEMON_PORT=8080
-`,
-      0o644
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'etc/systemd/system/korsak-engine.service'),
-      `[Unit]
-Description=Korsak Intercom C++20 Core Engine
-After=network-online.target aes67-daemon.service avahi-daemon.service
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=korsak
-Group=audio
-EnvironmentFile=-/etc/korsak/korsak-engine.env
-ExecStart=/usr/local/bin/korsak-engine
-LimitRTPRIO=95
-LimitMEMLOCK=infinity
-Restart=on-failure
-RestartSec=2
-NoNewPrivileges=true
-ProtectSystem=full
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-`,
-      0o644
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'etc/avahi/services/korsak-server.service'),
-      `<?xml version="1.0" standalone="no"?>
-<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
-<service-group>
-  <name>Korsak Intercom Core</name>
-  <service>
-    <type>_korsak-ctrl._tcp</type>
-    <port>3000</port>
-    <txt-record>txtvers=1</txt-record>
-    <txt-record>ws=/ws</txt-record>
-    <txt-record>wsport=3000</txt-record>
-    <txt-record>engineport=3001</txt-record>
-    <txt-record>proto=korsak-ws-v1</txt-record>
-  </service>
-</service-group>
-`,
-      0o644
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'etc/security/limits.d/99-korsak-rt.conf'),
-      `# Real-time scheduling privileges for Korsak Intercom audio thread
-korsak   -  rtprio   95
-korsak   -  memlock  unlimited
-korsak   -  nice     -15
-`,
-      0o644
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'etc/sysctl.d/99-korsak-aes67.conf'),
-      `# AES67 / mDNS / SAP multicast & UDP socket buffer tuning
-net.ipv4.igmp_max_memberships = 128
-net.core.rmem_max = 16777216
-net.core.wmem_max = 16777216
-net.core.rmem_default = 1048576
-net.ipv4.conf.all.rp_filter = 2
-net.ipv4.conf.default.rp_filter = 2
-`,
-      0o644
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'usr/local/share/korsak/README.txt'),
-      `Korsak Intercom Engine ${PKG_VERSION} (${target.arch})
-Target: ${target.targetLabel}
-OS:     ${target.osSupport}
-==========================================================
-
-Install (pulls libopus0 automatically for Virtual Panels):
-  sudo apt update
-  sudo apt install ./${debFilename}
-  sudo systemctl enable --now korsak-engine
-  curl http://127.0.0.1:3001/api/health
-
-Linked Audio Codec:
-  Native libopus (${opusSoname}) compiled with -DKORSAK_WITH_OPUS.
-
-Configuration:
-  /etc/korsak/korsak-engine.env             - HTTP port & aes67-linux-daemon host/port
-  /etc/korsak/aes67-daemon.conf             - Reference config for bondagit/aes67-linux-daemon
-  /etc/avahi/services/korsak-server.service - mDNS/DNS-SD discovery (_korsak-ctrl._tcp)
-  /etc/sysctl.d/99-korsak-aes67.conf        - Multicast/UDP socket buffer tuning
-
-Recommended Runtime Packages:
-  sudo apt install -y avahi-daemon pipewire wireplumber alsa-utils linuxptp
-
-Documentation & Screenshots:
-  /usr/local/share/korsak/docs/README.md
-  /usr/local/share/korsak/docs/PANELS.md
-  /usr/local/share/korsak/docs/USER_MANUAL.md
-  /usr/local/share/korsak/docs/images/*.svg
-`,
-      0o644
-    );
-
-    stageDocs(path.join(pkgRoot, 'usr/local/share/korsak/docs'));
-
-    const depends = `libc6 (>= ${minGlibc}), libstdc++6 (>= 12), libgcc-s1, libopus0 (>= 1.3)`;
-    const binSizeKb = Math.max(1, Math.ceil(fs.statSync(binPath).size / 1024) + 32);
-    writeFileWithMode(
-      path.join(pkgRoot, 'DEBIAN/control'),
-      `Package: ${pkgName}
-Version: ${PKG_VERSION}
-Section: sound
-Priority: optional
-Architecture: ${target.arch}
-Installed-Size: ${binSizeKb}
-Maintainer: Korsak Intercom Project <ops@korsak.local>
-Depends: ${depends}
-Recommends: avahi-daemon, avahi-utils, pipewire, wireplumber, alsa-utils, linuxptp
-Description: Korsak Linux Intercom C++20 Core Engine (${target.arch}, native libopus)
- Lock-free variable-level crosspoint intercom matrix engine with 1 ms @ 48 kHz
- real-time processing loop, per-source DSP chain (HPF, LPF, 4-band EQ,
- compressor, limiter), native libopus virtual panel codec bridge, and REST
- client bridge for bondagit/aes67-linux-daemon. Includes systemd unit,
- RT scheduling limits, AES67 sysctl tuning, and Avahi mDNS/DNS-SD descriptor.
- Compatible with ${target.osSupport}.
-`,
-      0o644
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'DEBIAN/conffiles'),
-      `/etc/korsak/korsak-engine.env
-/etc/korsak/aes67-daemon.conf
-/etc/avahi/services/korsak-server.service
-/etc/security/limits.d/99-korsak-rt.conf
-/etc/sysctl.d/99-korsak-aes67.conf
-`,
-      0o644
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'DEBIAN/postinst'),
-      `#!/bin/sh
-set -e
-
-if ! id -u korsak >/dev/null 2>&1; then
-  useradd --system --no-create-home --shell /usr/sbin/nologin --groups audio korsak || true
-fi
-
-if command -v sysctl >/dev/null 2>&1; then
-  sysctl -p /etc/sysctl.d/99-korsak-aes67.conf >/dev/null 2>&1 || true
-fi
-
-if [ -d /run/systemd/system ]; then
-  systemctl daemon-reload >/dev/null 2>&1 || true
-fi
-
-if command -v avahi-daemon >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  systemctl reload-or-restart avahi-daemon >/dev/null 2>&1 || true
-fi
-
-echo "Installed ${pkgName} ${PKG_VERSION} (${target.arch}) with native libopus (${opusSoname})."
-echo "Start with: sudo systemctl enable --now ${pkgName}"
-echo "Health check: curl http://127.0.0.1:3001/api/health"
-exit 0
-`,
-      0o755
-    );
-
-    writeFileWithMode(
-      path.join(pkgRoot, 'DEBIAN/prerm'),
-      `#!/bin/sh
-set -e
-
-if [ -d /run/systemd/system ]; then
-  if systemctl is-active --quiet ${pkgName}.service; then
-    systemctl stop ${pkgName}.service >/dev/null 2>&1 || true
-  fi
-fi
-
-exit 0
-`,
-      0o755
-    );
-
-    fs.mkdirSync(OUT_DIR, { recursive: true });
-    execFileSync('dpkg-deb', ['--build', '--root-owner-group', pkgRoot, debPath], {
-      stdio: 'inherit',
-    });
-
-    const debBuf = fs.readFileSync(debPath);
-    const sha256 = crypto.createHash('sha256').update(debBuf).digest('hex');
-    const contentsRaw = execFileSync('dpkg-deb', ['--contents', debPath], { encoding: 'utf8' });
-    const contents = contentsRaw
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-
-    return {
-      id: target.id,
-      packageName: pkgName,
-      version: PKG_VERSION,
-      architecture: target.arch,
-      targetLabel: target.targetLabel,
-      osSupport: target.osSupport,
-      filename: debFilename,
-      downloadUrl: `/api/download/deb/${debFilename}`,
-      sizeBytes: debBuf.length,
-      sha256,
-      compiler: compilerVersion,
-      glibcTarget: `>= ${minGlibc} (${target.osSupport})`,
-      binaryFormat: fileOutput.replace(binPath + ': ', ''),
-      opusMode: `Native libopus (${opusSoname}) linked via -DKORSAK_WITH_OPUS`,
-      depends,
-      installCmd: `sudo apt update && sudo apt install ./${debFilename} && sudo systemctl enable --now korsak-engine`,
-      builtAt: new Date().toISOString(),
-      contents,
-    };
-  } finally {
-    fs.rmSync(workDir, { recursive: true, force: true });
+function ensureFrontendBuilt(): string {
+  const cwd = process.cwd();
+  const distDir = path.join(cwd, 'dist');
+  const indexHtml = path.join(distDir, 'index.html');
+  if (!fs.existsSync(indexHtml)) {
+    console.log('\nBuilding production Web UI (vite build)...');
+    execFileSync('npx', ['vite', 'build'], { cwd, stdio: 'inherit' });
   }
+  if (!fs.existsSync(indexHtml)) {
+    throw new Error('Production Web UI build missing dist/index.html');
+  }
+  return distDir;
+}
+
+function buildProductionServerBundle(destFile: string) {
+  const cwd = process.cwd();
+  const esbuildBin = path.join(cwd, 'node_modules/.bin/esbuild');
+  const cmd = fs.existsSync(esbuildBin) ? esbuildBin : 'npx';
+  const baseArgs = fs.existsSync(esbuildBin) ? [] : ['esbuild'];
+
+  console.log('\nBundling production Node.js control & panel server (server.mjs)...');
+  execFileSync(
+    cmd,
+    [
+      ...baseArgs,
+      'server.ts',
+      '--bundle',
+      '--platform=node',
+      '--target=node18',
+      '--format=esm',
+      '--external:vite',
+      '--banner:js=import { createRequire as __korsakCreateRequire } from "module"; const require = __korsakCreateRequire(import.meta.url);',
+      `--outfile=${destFile}`,
+    ],
+    { cwd, stdio: 'inherit' }
+  );
+  execFileSync('node', ['--check', destFile], { stdio: 'inherit' });
+  fs.chmodSync(destFile, 0o755);
 }
 
 function buildSbcPanelDeb(): DebManifest {
@@ -532,8 +320,9 @@ Post-install steps:
 Documentation & Screenshots:
   /usr/local/share/korsak-sbc-panel/docs/README.md
   /usr/local/share/korsak-sbc-panel/docs/PANELS.md
+  /usr/local/share/korsak-sbc-panel/docs/REMOTE_ACCESS.md
   /usr/local/share/korsak-sbc-panel/docs/USER_MANUAL.md
-  /usr/local/share/korsak-sbc-panel/docs/images/*.svg
+  /usr/local/share/korsak-sbc-panel/docs/images/*
 `,
       0o644
     );
@@ -555,6 +344,7 @@ Documentation & Screenshots:
       'libopus0 (>= 1.3)',
     ].join(', ');
 
+    const installedSizeKb = calcDirSizeKb(pkgRoot);
     writeFileWithMode(
       path.join(pkgRoot, 'DEBIAN/control'),
       `Package: ${pkgName}
@@ -562,13 +352,13 @@ Version: ${PKG_VERSION}
 Section: sound
 Priority: optional
 Architecture: ${arch}
-Installed-Size: 160
+Installed-Size: ${installedSizeKb}
 Maintainer: Korsak Intercom Project <ops@korsak.local>
 Depends: ${depends}
 Recommends: linuxptp, ethtool, python3-cryptography
 Description: Korsak SBC Hardware Panel & AES67 Transceiver (RPiOS & Armbian)
  Installs the Korsak Stream Deck & AES67 unicast/multicast panel daemon
- (/opt/korsak/korsak_streamdeck.py), systemd service unit, udev USB HID rules,
+ (/opt/korsak/korsak_streamdeck.py v${PKG_VERSION}), systemd service unit, udev USB HID rules,
  real-time audio limits, AES67 sysctl tuning, libopus0 dependency, and the
  korsak-sbc-setup-venv helper. Works on Raspberry Pi OS (armhf/arm64) and
  Armbian (NanoPi NEO2 / arm64 / armhf).
@@ -676,10 +466,392 @@ exit 0
       sha256,
       compiler: 'Python 3 + systemd (arch-independent)',
       glibcTarget: 'All Debian 12 / RPiOS Bookworm / Armbian',
-      binaryFormat: 'Architecture-independent Debian package (Python daemon + udev + systemd + RT/AES67 tuning)',
+      binaryFormat: 'Architecture-independent Debian package (Python v1.2.4 daemon + udev + systemd + RT/AES67 tuning)',
       opusMode: 'Depends on libopus0 (>= 1.3); AES67 L16/L24 transceiver + virtual panel compatibility',
       depends,
       installCmd: `sudo apt update && sudo apt install ./${debFilename} && sudo korsak-sbc-setup-venv && sudo systemctl enable --now korsak-streamdeck`,
+      builtAt: new Date().toISOString(),
+      contents,
+    };
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+function buildFullSystemDeb(
+  target: SystemTarget,
+  srcDir: string,
+  daemonConf: string,
+  distDir: string,
+  serverBundlePath: string,
+  sbcManifest: DebManifest
+): DebManifest {
+  const pkgName = 'korsak-intercom';
+  const debFilename = `${pkgName}_${PKG_VERSION}_${target.arch}.deb`;
+  const debPath = path.join(OUT_DIR, debFilename);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), `korsak-intercom-${target.arch}-`));
+  const pkgRoot = path.join(workDir, `${pkgName}_${PKG_VERSION}_${target.arch}`);
+  const appDir = path.join(pkgRoot, 'opt/korsak-intercom');
+
+  try {
+    // 1. Native C++20 RT Core Engine binary (/usr/local/bin/korsak-engine)
+    const binPath = path.join(pkgRoot, 'usr/local/bin/korsak-engine');
+    fs.mkdirSync(path.dirname(binPath), { recursive: true });
+
+    if (!fs.existsSync(path.join(target.opusIncludeDir, 'opus/opus.h'))) {
+      throw new Error(`Missing opus/opus.h in ${target.opusIncludeDir}`);
+    }
+
+    console.log(`\nCompiling ${pkgName} (${target.arch}, C++20 engine + Web UI + Node server)...`);
+    execFileSync(
+      target.cxx,
+      [
+        '-std=c++20',
+        '-O2',
+        '-Wall',
+        '-Wextra',
+        '-pthread',
+        '-DKORSAK_WITH_OPUS',
+        ...target.extraCxxFlags,
+        `-I${path.join(srcDir, 'src')}`,
+        `-I${target.opusIncludeDir}`,
+        path.join(srcDir, 'src/main.cpp'),
+        path.join(srcDir, 'src/opus_bridge.cpp'),
+        `-L${target.opusLibDir}`,
+        `-Wl,-rpath-link,${target.opusLibDir}`,
+        '-lopus',
+        '-o',
+        binPath,
+      ],
+      { stdio: 'inherit' }
+    );
+    execFileSync(target.strip, ['--strip-unneeded', binPath]);
+    fs.chmodSync(binPath, 0o755);
+
+    const opusSoname = verifyLibOpusLinked(target.readelf, binPath);
+    const minGlibc = detectMinGlibc(target.readelf, binPath);
+    const fileOutput = execFileSync('file', [binPath], { encoding: 'utf8' }).trim();
+    const compilerVersion = execFileSync(target.cxx, ['--version'], { encoding: 'utf8' }).split('\n')[0].trim();
+
+    // 2. Full Production Web UI & Control/HTTPS Panel Server (/opt/korsak-intercom)
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.copyFileSync(serverBundlePath, path.join(appDir, 'server.mjs'));
+    fs.chmodSync(path.join(appDir, 'server.mjs'), 0o755);
+    copyDirRecursive(distDir, path.join(appDir, 'dist'), 0o644);
+
+    for (const rootFile of ['README.md', 'PANELS.md', 'REMOTE_ACCESS.md', 'USER_MANUAL.md', '.env.example', 'package.json']) {
+      const srcFile = path.join(process.cwd(), rootFile);
+      if (fs.existsSync(srcFile)) {
+        fs.copyFileSync(srcFile, path.join(appDir, rootFile));
+        fs.chmodSync(path.join(appDir, rootFile), 0o644);
+      }
+    }
+
+    // Stage the SBC panel .deb inside /opt/korsak-intercom/dist-packages so the installed UI can serve it directly
+    const stagedDebDir = path.join(appDir, 'dist-packages');
+    fs.mkdirSync(stagedDebDir, { recursive: true });
+    fs.copyFileSync(path.join(OUT_DIR, sbcManifest.filename), path.join(stagedDebDir, sbcManifest.filename));
+    fs.chmodSync(path.join(stagedDebDir, sbcManifest.filename), 0o644);
+    writeFileWithMode(
+      path.join(stagedDebDir, 'packages.json'),
+      JSON.stringify({ version: PKG_VERSION, builtAt: new Date().toISOString(), packages: [sbcManifest] }, null, 2),
+      0o644
+    );
+
+    // 3. Underlying System Configuration (/etc/korsak, systemd, Avahi, RT limits, AES67 sysctl)
+    writeFileWithMode(path.join(pkgRoot, 'etc/korsak/aes67-daemon.conf'), daemonConf, 0o644);
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/korsak/korsak-engine.env'),
+      `# Korsak Intercom C++20 Core Engine environment configuration
+# Edit and run: sudo systemctl restart korsak-engine
+KORSAK_HTTP_PORT=3001
+AES67_DAEMON_HOST=127.0.0.1
+AES67_DAEMON_PORT=8080
+`,
+      0o644
+    );
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/korsak/korsak-intercom.env'),
+      `# Korsak Intercom Web UI, Control Plane & Virtual Panel HTTPS Gateway
+# Edit and run: sudo systemctl restart korsak-intercom
+NODE_ENV=production
+KORSAK_HTTP_PORT=3000
+KORSAK_PANEL_PORT=3080
+KORSAK_ENGINE_URL=http://127.0.0.1:3001
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/systemd/system/korsak-engine.service'),
+      `[Unit]
+Description=Korsak Intercom C++20 Core Audio Engine
+After=network-online.target avahi-daemon.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=korsak
+Group=audio
+EnvironmentFile=-/etc/korsak/korsak-engine.env
+ExecStart=/usr/local/bin/korsak-engine
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/systemd/system/korsak-intercom.service'),
+      `[Unit]
+Description=Korsak Intercom Full Control UI, WebRTC Panel Gateway & AES67 Bridge
+After=network-online.target korsak-engine.service avahi-daemon.service
+Wants=network-online.target korsak-engine.service
+
+[Service]
+Type=simple
+User=korsak
+Group=audio
+WorkingDirectory=/opt/korsak-intercom
+EnvironmentFile=-/etc/korsak/korsak-intercom.env
+ExecStart=/usr/bin/node /opt/korsak-intercom/server.mjs
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/opt/korsak-intercom/data /opt/korsak-intercom/tls-certs /opt/korsak-intercom/saved-configs
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/avahi/services/korsak-server.service'),
+      `<?xml version="1.0" standalone="no"?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name>Korsak Intercom System</name>
+  <service>
+    <type>_korsak-ctrl._tcp</type>
+    <port>3000</port>
+    <txt-record>txtvers=1</txt-record>
+    <txt-record>ws=/ws</txt-record>
+    <txt-record>wsport=3000</txt-record>
+    <txt-record>panelport=3080</txt-record>
+    <txt-record>engineport=3001</txt-record>
+    <txt-record>proto=korsak-ws-v1</txt-record>
+  </service>
+</service-group>
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/security/limits.d/99-korsak-rt.conf'),
+      `# Real-time scheduling privileges for Korsak Intercom audio engine & server
+korsak   -  rtprio   95
+korsak   -  memlock  unlimited
+korsak   -  nice     -15
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'etc/sysctl.d/99-korsak-aes67.conf'),
+      `# AES67 / mDNS / SAP multicast & UDP socket buffer tuning
+net.ipv4.igmp_max_memberships = 128
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.core.rmem_default = 1048576
+net.ipv4.conf.all.rp_filter = 2
+net.ipv4.conf.default.rp_filter = 2
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'usr/local/share/korsak/README.txt'),
+      `Korsak Intercom Full System Package ${PKG_VERSION} (${target.arch})
+Target: ${target.targetLabel}
+OS:     ${target.osSupport}
+========================================================================
+
+Includes:
+  - Production Web UI (/opt/korsak-intercom/dist)
+  - Control Console, REST/WebSocket API, AES67 Bridge & Virtual Panel HTTPS
+    Gateway (/opt/korsak-intercom/server.mjs on HTTP :3000 & HTTPS :3080)
+  - Native C++20 RT Audio Engine (/usr/local/bin/korsak-engine on :3001, ${opusSoname})
+  - Systemd services (korsak-intercom.service + korsak-engine.service)
+  - Avahi mDNS/DNS-SD descriptor, RT audio limits, and AES67 kernel tuning
+
+Install & Start:
+  sudo apt update
+  sudo apt install ./${debFilename}
+  sudo systemctl enable --now korsak-engine korsak-intercom
+
+Endpoints:
+  Admin / Config UI:      http://<server-ip>:3000
+  Virtual Panel (HTTPS):  https://<server-ip>:3080
+  Native Engine Health:   curl http://127.0.0.1:3001/api/health
+
+Persistent State Directories:
+  /opt/korsak-intercom/data/           (auth-store.json, hardware panels, ESP32 OTA)
+  /opt/korsak-intercom/tls-certs/      (Virtual Panel TLS certificates)
+  /opt/korsak-intercom/saved-configs/  (configuration snapshots)
+
+Configuration:
+  /etc/korsak/korsak-intercom.env      - Ports (3000 / 3080) & engine URL
+  /etc/korsak/korsak-engine.env        - Core engine port & aes67-linux-daemon target
+  /etc/korsak/aes67-daemon.conf        - Reference config for bondagit/aes67-linux-daemon
+  /etc/avahi/services/korsak-server.service
+  /etc/sysctl.d/99-korsak-aes67.conf
+
+Documentation:
+  /usr/local/share/korsak/docs/README.md
+  /usr/local/share/korsak/docs/PANELS.md
+  /usr/local/share/korsak/docs/REMOTE_ACCESS.md
+  /usr/local/share/korsak/docs/USER_MANUAL.md
+`,
+      0o644
+    );
+
+    stageDocs(path.join(pkgRoot, 'usr/local/share/korsak/docs'));
+
+    const depends = `libc6 (>= ${minGlibc}), libstdc++6 (>= 12), libgcc-s1, libopus0 (>= 1.3), nodejs (>= 18)`;
+    const installedSizeKb = calcDirSizeKb(pkgRoot);
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/control'),
+      `Package: ${pkgName}
+Version: ${PKG_VERSION}
+Section: sound
+Priority: optional
+Architecture: ${target.arch}
+Installed-Size: ${installedSizeKb}
+Maintainer: Korsak Intercom Project <ops@korsak.local>
+Depends: ${depends}
+Recommends: avahi-daemon, avahi-utils, pipewire, wireplumber, alsa-utils, linuxptp
+Replaces: korsak-engine
+Conflicts: korsak-engine
+Provides: korsak-engine
+Description: Korsak Full Intercom System — UI, Server, C++20 Engine & OS Tuning (${target.arch})
+ Complete turnkey installation of Korsak Intercom including the React Web UI,
+ bundled Node.js control plane and Virtual Panel HTTPS gateway (:3000 / :3080),
+ AES67/SAP/Ravenna/NMOS bridge, C++20 1 ms @ 48 kHz core engine linked against
+ native libopus, systemd services, RT limits, AES67 sysctl tuning, and Avahi
+ mDNS/DNS-SD discovery. Replaces the standalone korsak-engine package.
+ Compatible with ${target.osSupport}.
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/conffiles'),
+      `/etc/korsak/korsak-intercom.env
+/etc/korsak/korsak-engine.env
+/etc/korsak/aes67-daemon.conf
+/etc/avahi/services/korsak-server.service
+/etc/security/limits.d/99-korsak-rt.conf
+/etc/sysctl.d/99-korsak-aes67.conf
+`,
+      0o644
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/postinst'),
+      `#!/bin/sh
+set -e
+
+if ! id -u korsak >/dev/null 2>&1; then
+  useradd --system --home-dir /opt/korsak-intercom --shell /usr/sbin/nologin --groups audio korsak || true
+fi
+
+mkdir -p /opt/korsak-intercom/data /opt/korsak-intercom/tls-certs /opt/korsak-intercom/saved-configs
+chown -R korsak:audio /opt/korsak-intercom/data /opt/korsak-intercom/tls-certs /opt/korsak-intercom/saved-configs
+chmod 700 /opt/korsak-intercom/data /opt/korsak-intercom/tls-certs
+
+if command -v sysctl >/dev/null 2>&1; then
+  sysctl -p /etc/sysctl.d/99-korsak-aes67.conf >/dev/null 2>&1 || true
+fi
+
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+
+if command -v avahi-daemon >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl reload-or-restart avahi-daemon >/dev/null 2>&1 || true
+fi
+
+echo "Installed ${pkgName} ${PKG_VERSION} (${target.arch}) — Engine (${opusSoname}), Web UI & System Services."
+echo "Start full stack:  sudo systemctl enable --now korsak-engine korsak-intercom"
+echo "Admin UI:          http://$(hostname -I 2>/dev/null | awk '{print $1}'):3000"
+echo "Virtual Panel TLS: https://$(hostname -I 2>/dev/null | awk '{print $1}'):3080"
+exit 0
+`,
+      0o755
+    );
+
+    writeFileWithMode(
+      path.join(pkgRoot, 'DEBIAN/prerm'),
+      `#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ]; then
+  if systemctl is-active --quiet korsak-intercom.service; then
+    systemctl stop korsak-intercom.service >/dev/null 2>&1 || true
+  fi
+  if systemctl is-active --quiet korsak-engine.service; then
+    systemctl stop korsak-engine.service >/dev/null 2>&1 || true
+  fi
+fi
+
+exit 0
+`,
+      0o755
+    );
+
+    fs.mkdirSync(OUT_DIR, { recursive: true });
+    execFileSync('dpkg-deb', ['--build', '--root-owner-group', pkgRoot, debPath], {
+      stdio: 'inherit',
+    });
+
+    const debBuf = fs.readFileSync(debPath);
+    const sha256 = crypto.createHash('sha256').update(debBuf).digest('hex');
+    const contentsRaw = execFileSync('dpkg-deb', ['--contents', debPath], { encoding: 'utf8' });
+    const contents = contentsRaw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    return {
+      id: target.id,
+      packageName: pkgName,
+      version: PKG_VERSION,
+      architecture: target.arch,
+      targetLabel: target.targetLabel,
+      osSupport: target.osSupport,
+      filename: debFilename,
+      downloadUrl: `/api/download/deb/${debFilename}`,
+      sizeBytes: debBuf.length,
+      sha256,
+      compiler: `${compilerVersion} + Node.js ESM bundle`,
+      glibcTarget: `>= ${minGlibc} (${target.osSupport})`,
+      binaryFormat: fileOutput.replace(binPath + ': ', ''),
+      opusMode: `Full UI + Server (:3000/:3080) + C++ Engine (${opusSoname})`,
+      depends,
+      installCmd: `sudo apt update && sudo apt install ./${debFilename} && sudo systemctl enable --now korsak-engine korsak-intercom`,
       builtAt: new Date().toISOString(),
       contents,
     };
@@ -694,10 +866,14 @@ function main() {
     throw new Error('linux-engine bundle not found in CODEBASE_BUNDLES');
   }
 
+  const distDir = ensureFrontendBuilt();
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'korsak-engine-src-'));
   const srcDir = path.join(workDir, 'src-tree');
+  const serverBundlePath = path.join(workDir, 'server.mjs');
 
   try {
+    buildProductionServerBundle(serverBundlePath);
+
     for (const f of bundle.files) {
       const normalized = path.normalize(f.filename).replace(/^(\.\.(\/|\\|$))+/, '');
       const dest = path.join(srcDir, normalized);
@@ -710,16 +886,22 @@ function main() {
     const daemonConf = bundle.files.find((f) => f.filename === 'daemon.conf')?.content || '{}\n';
 
     fs.mkdirSync(OUT_DIR, { recursive: true });
-    // Remove old pre-1.2.0 artifacts so dist-packages stays clean
+    // Remove legacy korsak-engine and older version .deb/.json artifacts so dist-packages stays clean
     for (const existing of fs.readdirSync(OUT_DIR)) {
-      if ((existing.endsWith('.deb') || existing.endsWith('.json')) && !existing.includes(`_${PKG_VERSION}_`) && existing !== 'packages.json') {
+      if (
+        (existing.endsWith('.deb') || existing.endsWith('.json')) &&
+        existing !== 'packages.json' &&
+        (existing.startsWith('korsak-engine_') || !existing.includes(`_${PKG_VERSION}_`))
+      ) {
         fs.unlinkSync(path.join(OUT_DIR, existing));
       }
     }
 
     const manifests: DebManifest[] = [];
-    for (const target of ENGINE_TARGETS) {
-      const m = buildEngineDeb(target, srcDir, daemonConf);
+    const sbcManifest = buildSbcPanelDeb();
+
+    for (const target of SYSTEM_TARGETS) {
+      const m = buildFullSystemDeb(target, srcDir, daemonConf, distDir, serverBundlePath, sbcManifest);
       manifests.push(m);
       fs.writeFileSync(
         path.join(OUT_DIR, `${m.packageName}_${m.version}_${m.architecture}.json`),
@@ -728,7 +910,6 @@ function main() {
       );
     }
 
-    const sbcManifest = buildSbcPanelDeb();
     manifests.push(sbcManifest);
     fs.writeFileSync(
       path.join(OUT_DIR, `${sbcManifest.packageName}_${sbcManifest.version}_${sbcManifest.architecture}.json`),

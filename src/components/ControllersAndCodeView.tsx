@@ -363,10 +363,10 @@ export function ControllersAndCodeView({
             </div>
             <div>
               <h3 className="font-display text-base font-semibold text-[#f3f6fa]">
-                Prebuilt Debian Packages (Native libopus)
+                Prebuilt Debian Packages (Full System &amp; SBC Panels)
               </h3>
               <p className="text-xs text-[#8e99a8] mt-0.5">
-                All packages declare <span className="font-mono text-[#e6ecf2]">libopus0 (&gt;= 1.3)</span> for Virtual Panels. Engine packages are compiled with <span className="font-mono text-[#e6ecf2]">-DKORSAK_WITH_OPUS</span> for AMD64, Raspberry Pi OS, and Armbian (NanoPi NEO2).
+                Full system packages (<span className="font-mono text-[#e6ecf2]">korsak-intercom</span>) bundle the production Web UI, Node.js control &amp; HTTPS panel server (<span className="font-mono text-[#e6ecf2]">:3000/:3080</span>), C++20 <span className="font-mono text-[#e6ecf2]">libopus0</span> core engine, systemd units, Avahi mDNS, and kernel tuning. SBC packages (<span className="font-mono text-[#e6ecf2]">korsak-sbc-panel</span>) configure Stream Deck &amp; AES67 panels on Raspberry Pi / Armbian.
               </p>
             </div>
           </div>

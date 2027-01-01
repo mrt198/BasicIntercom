@@ -153,7 +153,7 @@ Open **Access Control** (Admin only) to manage local accounts with granular perm
 ## 13. Engine Health, Remote Access & System Test
 
 - **Engine Health**: Monitor `1 Hz` CPU usage, `1000 µs` DSP block timing, overload events, and optional debug logging.
-- **Remote Access**: Generate expiring QR code and email invites (no embedded passwords) and download configs for Cloudflare Tunnel, Tailscale, or Caddy + coturn.
+- **Remote Access**: Generate expiring QR code and email invites (no embedded passwords) and download configs for Cloudflare Tunnel, Tailscale, or Caddy + coturn. For complete setup walkthroughs and config examples, see **`REMOTE_ACCESS.md`**.
 - **System Test**: Run live Float32 DSP capacity and jitter benchmarks.
 
 ---
@@ -168,30 +168,35 @@ Open **Access Control** (Admin only) to manage local accounts with granular perm
 
 ## 15. Debian Packages (`.deb`), SBC OS Prerequisites & Troubleshooting
 
-### Prebuilt Debian Packages (`v1.2.1` — Native `libopus0`)
+### Prebuilt Debian Packages (`v1.2.4` — Full System & SBC Panels)
 
-All `.deb` files under `dist-packages/` declare **`libopus0 (>= 1.3)`** for Virtual Panels and bundle `README.md`, `PANELS.md`, `USER_MANUAL.md`, and documentation artwork under `/usr/local/share/korsak*/docs/`:
+All `.deb` files under `dist-packages/` declare **`libopus0 (>= 1.3)`** for Virtual Panels and bundle `README.md`, `PANELS.md`, `REMOTE_ACCESS.md`, `USER_MANUAL.md`, and documentation artwork under `/usr/local/share/korsak*/docs/`:
 
 | Package | Arch | Target OS / Contents |
 | --- | --- | --- |
-| `korsak-engine_1.2.1_amd64.deb` | `amd64` | Debian 12+ / Ubuntu 22.04+ native C++ engine binary + systemd + `daemon.conf` |
-| `korsak-engine_1.2.1_arm64.deb` | `arm64` | **RPiOS 64-bit** (Pi 3/4/5) & **Armbian `arm64`** (NanoPi NEO2) engine |
-| `korsak-engine_1.2.1_armhf.deb` | `armhf` | **RPiOS 32-bit** (Pi 2/3) & **Armbian `armhf`** engine |
-| `korsak-sbc-panel_1.2.1_all.deb` | `all` | **RPiOS & Armbian** SBC panel (`korsak_streamdeck.py v1.2.1`, `korsak-sbc-setup-venv`, udev rules, RT/AES67 sysctl, systemd unit) |
+| `korsak-intercom_1.2.4_amd64.deb` | `amd64` | Full system (Web UI + Node Server + C++20 Engine + systemd + RT/AES67 tuning) for Debian 12+ / Ubuntu 22.04+ |
+| `korsak-intercom_1.2.4_arm64.deb` | `arm64` | Full system (Web UI + Node Server + C++20 Engine + systemd + RT/AES67 tuning) for **RPiOS 64-bit** & **Armbian `arm64`** |
+| `korsak-intercom_1.2.4_armhf.deb` | `armhf` | Full system (Web UI + Node Server + C++20 Engine + systemd + RT/AES67 tuning) for **RPiOS 32-bit** & **Armbian `armhf`** |
+| `korsak-sbc-panel_1.2.4_all.deb` | `all` | **RPiOS & Armbian** SBC panel (`korsak_streamdeck.py v1.2.4`, `korsak-sbc-setup-venv`, udev rules, RT/AES67 sysctl, systemd unit) |
 
-### Common SBC Setup (Raspberry Pi OS & Armbian)
+### Full System & Common SBC Setup (Debian / Ubuntu / Raspberry Pi OS / Armbian)
 
 ```bash
+# Install Full Korsak System (replaces legacy korsak-engine automatically):
+sudo apt update
+sudo apt install ./dist-packages/korsak-intercom_1.2.4_amd64.deb   # or arm64 / armhf
+sudo systemctl enable --now korsak-engine korsak-intercom
+
 # Install SBC Panel package (includes libopus0, udev rules, RT/AES67 sysctl & systemd unit):
 sudo apt update
-sudo apt install ./dist-packages/korsak-sbc-panel_1.2.1_all.deb
+sudo apt install ./dist-packages/korsak-sbc-panel_1.2.4_all.deb
 sudo korsak-sbc-setup-venv        # add --with-crypto only if using encryption
 sudo nano /etc/systemd/system/korsak-streamdeck.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now korsak-streamdeck
 ```
 
-*Tip: Existing `v1.2.0` SBC panels can pull the `v1.2.1` script once from `http://<server-ip>:3000/api/panel-updates/sbc/korsak_streamdeck.py` to enable one-click self-updates from **Panel Config** going forward.*
+*Tip: Existing `v1.2.0` SBC panels can pull the `v1.2.4` script once from `http://<server-ip>:3000/api/panel-updates/sbc/korsak_streamdeck.py` to enable one-click self-updates from **Panel Config** going forward.*
 
 - **Wired Ethernet Mandatory for AES67**: Avoid Wi-Fi for uncompressed RTP/PTP. Set CPU governor to `performance` and disable Energy Efficient Ethernet (`ethtool --set-eee eth0 eee off`).
 - **PTPv2**: Use `ptp4l -i eth0 -m -s -H` + `phc2sys` on hardware-PTP NICs (Pi 4/5) or `ptp4l -i eth0 -m -s -S` on software-PTP SBCs (Pi 2/3, NanoPi NEO2).

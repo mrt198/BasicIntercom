@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import express from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { createServer as createViteServer } from 'vite';
+import type { ViteDevServer } from 'vite';
 import crypto from 'crypto';
 import {
   type Aes67DaemonConfig,
@@ -107,7 +107,7 @@ import {
 } from './server/tlsStore';
 import { Aes67BridgeService } from './server/aes67Bridge';
 
-const PORT = 3000;
+const PORT = Number(process.env.KORSAK_HTTP_PORT) || 3000;
 
 function createInitialState(): IntercomState {
   const now = Date.now();
@@ -1280,9 +1280,9 @@ function endSipCall(callId?: string): SipCall | null {
 const VALID_EQ_TYPES = new Set<EqBandType>(['lowshelf', 'peaking', 'highshelf']);
 
 let generalSettings: GeneralSettings = {
-  httpControlPort: 3000,
+  httpControlPort: PORT,
   panelPort: Number(process.env.KORSAK_PANEL_PORT) || 3080,
-  wsPort: 3000,
+  wsPort: PORT,
   wsPath: '/ws',
   bindInterface: '0.0.0.0',
   aes67BasePort: 5004,
@@ -5321,6 +5321,16 @@ async function startServer() {
     res.send(fs.readFileSync(panelsPath, 'utf-8'));
   });
 
+  app.get('/api/remote-access-doc', (_req, res) => {
+    const remoteDocPath = path.resolve(process.cwd(), 'REMOTE_ACCESS.md');
+    if (!fs.existsSync(remoteDocPath)) {
+      res.status(404).send('REMOTE_ACCESS.md not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.send(fs.readFileSync(remoteDocPath, 'utf-8'));
+  });
+
   app.post('/api/benchmark', (req, res) => {
     const iterations = Math.max(200, Math.min(2000, Number(req.body?.iterations) || 600));
     const matrixSizeTested = Math.max(16, Math.min(128, Number(req.body?.matrixSize) || 64));
@@ -5861,8 +5871,9 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: MAX_WS_PAYLOAD_BYTES });
   wss.on('connection', (ws, req) => attachWsClient(ws, false, req));
 
-  let viteInstance: Awaited<ReturnType<typeof createViteServer>> | null = null;
+  let viteInstance: ViteDevServer | null = null;
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     viteInstance = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

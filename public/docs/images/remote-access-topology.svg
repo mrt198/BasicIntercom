@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="amberGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22c55e"/>
+    </marker>
+    <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1280" height="720" fill="#0b0e11"/>
+
+  <!-- Subtle Grid -->
+  <g stroke="#161c24" stroke-width="1">
+    <line x1="0" y1="90" x2="1280" y2="90"/>
+    <line x1="426" y1="90" x2="426" y2="720"/>
+    <line x1="854" y1="90" x2="854" y2="720"/>
+  </g>
+
+  <!-- Header Bar -->
+  <rect x="0" y="0" width="1280" height="90" fill="#12161b"/>
+  <line x1="0" y1="90" x2="1280" y2="90" stroke="#232a33" stroke-width="1"/>
+  <rect x="36" y="23" width="44" height="44" rx="9" fill="url(#amberGrad)"/>
+  <text x="58" y="52" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="24" font-weight="800" fill="#0b0e11">K</text>
+  <text x="96" y="43" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f8fafc">Korsak Intercom — Remote Access &amp; Firewall Traversal</text>
+  <text x="96" y="65" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12" fill="#8e99a8">TLS/WSS SIGNALING  +  WEBRTC OPUS (DTLS-SRTP)  +  ZERO-PORT-FORWARDING OPTIONS</text>
+
+  <!-- Column Headers -->
+  <text x="213" y="128" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#94a3b8">1. OFF-SITE CLIENTS</text>
+  <text x="640" y="128" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#94a3b8">2. ENCRYPTED TRANSPORT / TRAVERSAL</text>
+  <text x="1067" y="128" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#94a3b8">3. STUDIO KORSAK HOST</text>
+
+  <!-- Left Column: Clients -->
+  <g>
+    <rect x="44" y="156" width="338" height="122" rx="10" fill="#12161b" stroke="#232a33" stroke-width="1.5"/>
+    <text x="66" y="186" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fa">Mobile &amp; Tablet Crew (iOS / Android)</text>
+    <text x="66" y="210" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12.5" fill="#94a3b8">Scan expiring QR invite (?invite=&lt;token&gt;&amp;panel=dir)</text>
+    <text x="66" y="232" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" fill="#7dd3fc">HTTPS + WSS  |  WebRTC Opus (DTLS-SRTP)</text>
+    <text x="66" y="256" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#22c55e">Username/Password Gate (No Password in QR)</text>
+
+    <rect x="44" y="302" width="338" height="122" rx="10" fill="#12161b" stroke="#232a33" stroke-width="1.5"/>
+    <text x="66" y="332" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fa">Remote Producer / Home Studio PC</text>
+    <text x="66" y="356" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12.5" fill="#94a3b8">Chrome, Edge, Safari or Firefox on Wi-Fi / Hotel / 5G</text>
+    <text x="66" y="378" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" fill="#7dd3fc">Virtual Panel Desktop + USB Headset / BlackHole</text>
+    <text x="66" y="402" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#fbbf24">Keyboard Shortcuts + Multi-Page + Crosspoint Trim</text>
+
+    <rect x="44" y="448" width="338" height="122" rx="10" fill="#12161b" stroke="#232a33" stroke-width="1.5"/>
+    <text x="66" y="478" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="15" font-weight="700" fill="#f3f6fa">OB Truck / Remote Gallery</text>
+    <text x="66" y="502" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12.5" fill="#94a3b8">Virtual Panels + Remote RPi Stream Deck / ESP32-P4</text>
+    <text x="66" y="524" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" fill="#7dd3fc">KORSAK_WS_URL=ws://10.77.0.1:3000/ws</text>
+    <text x="66" y="548" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#fbbf24">Routed Unicast AES67 L24 over WireGuard</text>
+  </g>
+
+  <!-- Center Column: 4 Options -->
+  <g>
+    <!-- Option A -->
+    <rect x="466" y="152" width="348" height="96" rx="10" fill="#141b24" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="486" y="179" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#fbbf24">Option A: Cloudflare Tunnel</text>
+    <text x="486" y="201" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">Zero open inbound firewall ports (outbound 443 only)</text>
+    <text x="486" y="224" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#7dd3fc">cloudflared-config.yml  -&gt;  127.0.0.1:3000 / :3080</text>
+
+    <!-- Option B -->
+    <rect x="466" y="264" width="348" height="96" rx="10" fill="#12161b" stroke="#22c55e" stroke-width="1.5"/>
+    <text x="486" y="291" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#86efac">Option B: Tailscale Mesh VPN</text>
+    <text x="486" y="313" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">Zero public exposure; private *.ts.net MagicDNS HTTPS</text>
+    <text x="486" y="336" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#7dd3fc">tailscale serve --bg http://127.0.0.1:3000</text>
+
+    <!-- Option C -->
+    <rect x="466" y="376" width="348" height="96" rx="10" fill="#12161b" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="486" y="403" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#7dd3fc">Option C: Caddy HTTPS + coturn (443)</text>
+    <text x="486" y="425" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">Direct TLS 1.3 + TURN-TLS relay for UDP-blocked sites</text>
+    <text x="486" y="448" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#7dd3fc">turns:turn.studio.example:443?transport=tcp</text>
+
+    <!-- Option D -->
+    <rect x="466" y="488" width="348" height="96" rx="10" fill="#12161b" stroke="#2b333e" stroke-width="1.5"/>
+    <text x="486" y="515" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">Option D: WireGuard Site-to-Site</text>
+    <text x="486" y="537" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">Kernel Layer-3 tunnel between studio &amp; OB truck LANs</text>
+    <text x="486" y="560" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11" fill="#7dd3fc">wg0 (UDP 51820)  |  10.77.0.1 &lt;-&gt; 10.77.0.2</text>
+  </g>
+
+  <!-- Right Column: Korsak Server -->
+  <g>
+    <rect x="898" y="156" width="338" height="414" rx="10" fill="#12161b" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="922" y="190" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="16" font-weight="700" fill="#f8fafc">Studio Korsak Engine</text>
+    <text x="922" y="212" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="11.5" fill="#94a3b8">localhost / LAN Studio Network</text>
+
+    <!-- Port 3000 box -->
+    <rect x="922" y="232" width="290" height="86" rx="8" fill="#0b0e11" stroke="#232a33" stroke-width="1"/>
+    <text x="938" y="256" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="13" font-weight="700" fill="#7dd3fc">Port 3000 (HTTP + ws://)</text>
+    <text x="938" y="278" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">Full Console, API &amp; RBAC Login</text>
+    <text x="938" y="298" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" fill="#8e99a8">Honors X-Forwarded-Proto: https</text>
+
+    <!-- Port 3080 box -->
+    <rect x="922" y="334" width="290" height="86" rx="8" fill="#0b0e11" stroke="#232a33" stroke-width="1"/>
+    <text x="938" y="358" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="13" font-weight="700" fill="#86efac">Port 3080 (HTTPS + wss://)</text>
+    <text x="938" y="380" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">Dedicated Virtual Panel-Only Mode</text>
+    <text x="938" y="400" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="11.5" fill="#8e99a8">Hides Admin / Config / Matrix views</text>
+
+    <!-- Auth & Matrix box -->
+    <rect x="922" y="436" width="290" height="110" rx="8" fill="#0b0e11" stroke="#232a33" stroke-width="1"/>
+    <text x="938" y="460" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13" font-weight="700" fill="#fbbf24">Security &amp; Mixing Core</text>
+    <text x="938" y="483" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">- Salted scrypt auth (data/auth-store.json)</text>
+    <text x="938" y="504" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">- Expiring QR invite token verification</text>
+    <text x="938" y="525" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="12" fill="#cbd5e1">- 1 ms Crosspoint Matrix &amp; AES67 Bridge</text>
+  </g>
+
+  <!-- Connecting Arrows Left -> Center -->
+  <path d="M 382 217 L 458 200" stroke="#f59e0b" stroke-width="2" fill="none" marker-end="url(#arrowAmber)"/>
+  <path d="M 382 340 L 458 312" stroke="#22c55e" stroke-width="2" fill="none" marker-end="url(#arrowGreen)"/>
+  <path d="M 382 385 L 458 424" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrowCyan)"/>
+  <path d="M 382 515 L 458 536" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrowCyan)"/>
+
+  <!-- Connecting Arrows Center -> Right -->
+  <path d="M 814 200 L 892 270" stroke="#f59e0b" stroke-width="2" fill="none" marker-end="url(#arrowAmber)"/>
+  <path d="M 814 312 L 892 312" stroke="#22c55e" stroke-width="2" fill="none" marker-end="url(#arrowGreen)"/>
+  <path d="M 814 424 L 892 375" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrowCyan)"/>
+  <path d="M 814 536 L 892 490" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrowCyan)"/>
+
+  <!-- Footer Strip -->
+  <rect x="44" y="608" width="1192" height="72" rx="8" fill="#12161b" stroke="#232a33" stroke-width="1"/>
+  <text x="68" y="636" font-family="Liberation Sans, DejaVu Sans, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f3f6fa">Recommended Setup Flow</text>
+  <text x="68" y="660" font-family="JetBrains Mono, DejaVu Sans Mono, monospace" font-size="12" fill="#94a3b8">1. Enable Security Policy &amp; Add Panel Users   -&gt;   2. Start Option A / B / C / D Tunnel   -&gt;   3. Set Public External URL   -&gt;   4. Issue QR / Email Invite</text>
+</svg>

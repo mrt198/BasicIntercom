@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "build:deb": "tsx scripts/build-deb.ts"
+    "build:deb": "vite build && tsx scripts/build-deb.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

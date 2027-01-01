@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, Check, Download, BookOpen, FileText, Search, X, Code2, Eye, Maximize2, Monitor } from 'lucide-react';
+import { Copy, Check, Download, BookOpen, FileText, Search, X, Code2, Eye, Maximize2, Monitor, ShieldCheck } from 'lucide-react';
 
-type DocTab = 'manual' | 'panels' | 'readme';
+export type DocTab = 'manual' | 'panels' | 'remote-access' | 'readme';
 type ViewMode = 'rendered' | 'raw';
 
 function resolveDocImageUrl(rawUrl: string): string {
@@ -296,18 +296,25 @@ function MarkdownView({
   return <div>{blocks}</div>;
 }
 
-export function DocsView() {
-  const [activeDoc, setActiveDoc] = useState<DocTab>('manual');
+export function DocsView({ initialDoc }: { initialDoc?: DocTab } = {}) {
+  const [activeDoc, setActiveDoc] = useState<DocTab>(initialDoc || 'manual');
   const [viewMode, setViewMode] = useState<ViewMode>('rendered');
   const [docs, setDocs] = useState<Record<DocTab, string>>({
     manual: '',
     panels: '',
+    'remote-access': '',
     readme: '',
   });
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt: string } | null>(null);
+
+  useEffect(() => {
+    if (initialDoc) {
+      setActiveDoc(initialDoc);
+    }
+  }, [initialDoc]);
 
   useEffect(() => {
     let mounted = true;
@@ -318,19 +325,28 @@ export function DocsView() {
       fetch('/api/panels-doc').then((r) =>
         r.ok ? r.text() : 'Could not load PANELS.md from server.'
       ),
+      fetch('/api/remote-access-doc').then((r) =>
+        r.ok ? r.text() : 'Could not load REMOTE_ACCESS.md from server.'
+      ),
       fetch('/api/readme').then((r) =>
         r.ok ? r.text() : 'Could not load README.md from server.'
       ),
     ])
-      .then(([manualText, panelsText, readmeText]) => {
+      .then(([manualText, panelsText, remoteText, readmeText]) => {
         if (!mounted) return;
-        setDocs({ manual: manualText, panels: panelsText, readme: readmeText });
+        setDocs({
+          manual: manualText,
+          panels: panelsText,
+          'remote-access': remoteText,
+          readme: readmeText,
+        });
       })
       .catch(() => {
         if (!mounted) return;
         setDocs({
           manual: 'Could not load USER_MANUAL.md from server.',
           panels: 'Could not load PANELS.md from server.',
+          'remote-access': 'Could not load REMOTE_ACCESS.md from server.',
           readme: 'Could not load README.md from server.',
         });
       })
@@ -348,6 +364,8 @@ export function DocsView() {
       ? 'USER_MANUAL.md'
       : activeDoc === 'panels'
       ? 'PANELS.md'
+      : activeDoc === 'remote-access'
+      ? 'REMOTE_ACCESS.md'
       : 'README.md';
 
   const filteredSections = useMemo(() => {
@@ -389,7 +407,7 @@ export function DocsView() {
             User Manual &amp; Setup Documentation
           </h2>
             <p className="text-xs text-[#8e99a8] mt-1">
-              Illustrated operator manual, dedicated panel types guide (Virtual, Stream Deck, ESP32-P4-ETH, GPIO), and quick-start README.
+              Illustrated operator manual, panel hardware guide, remote access &amp; tunnel setup guide, and quick-start README.
             </p>
           </div>
 
@@ -450,6 +468,21 @@ export function DocsView() {
               <button
                 type="button"
                 onClick={() => {
+                  setActiveDoc('remote-access');
+                  setCopied(false);
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeDoc === 'remote-access'
+                    ? 'bg-[#1a212a] text-[#f8fafc]'
+                    : 'text-[#8e99a8] hover:text-[#e6ecf2]'
+                }`}
+              >
+                <ShieldCheck className={`w-3.5 h-3.5 ${activeDoc === 'remote-access' ? 'text-[#f59e0b]' : ''}`} />
+                Remote Access
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setActiveDoc('readme');
                   setCopied(false);
                 }}
@@ -499,7 +532,7 @@ export function DocsView() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter sections (e.g. shortcuts, Pi 5, AES67)…"
+              placeholder="Filter sections (e.g. Cloudflare, Tailscale, coturn, Pi 5)…"
               aria-label="Filter documentation sections"
               className="pl-8 pr-7 py-1.5 w-72 max-w-full rounded-md bg-[#12161b] border border-[#232a33] text-xs text-[#e6ecf2] placeholder:text-[#64748b] focus:outline-none focus:border-[#f59e0b]"
             />

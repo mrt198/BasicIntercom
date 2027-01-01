@@ -39,7 +39,7 @@ import { IfbConfigView } from './components/IfbConfigView';
 import { Aes67View } from './components/Aes67View';
 import { ControllersAndCodeView } from './components/ControllersAndCodeView';
 import { SystemTestView } from './components/SystemTestView';
-import { DocsView } from './components/DocsView';
+import { DocsView, type DocTab } from './components/DocsView';
 import { GeneralOptionsView } from './components/GeneralOptionsView';
 import { NetworkRoutingView } from './components/NetworkRoutingView';
 import { RemoteAccessView } from './components/RemoteAccessView';
@@ -100,6 +100,7 @@ const NAV_ITEMS: Array<{
 export default function App() {
   const client = useIntercomClient();
   const [activeTab, setActiveTab] = useState<TabId>('matrix');
+  const [docsInitialTab, setDocsInitialTab] = useState<DocTab>('manual');
   const [addOpen, setAddOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
@@ -869,7 +870,15 @@ export default function App() {
                 <NetworkRoutingView state={client.state} />
               )}
 
-              {activeTab === 'remote' && <RemoteAccessView state={client.state} />}
+              {activeTab === 'remote' && (
+                <RemoteAccessView
+                  state={client.state}
+                  onOpenGuide={() => {
+                    setDocsInitialTab('remote-access');
+                    setActiveTab('docs');
+                  }}
+                />
+              )}
 
               {activeTab === 'controllers' && (
                 <ControllersAndCodeView
@@ -906,7 +915,7 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'docs' && <DocsView />}
+              {activeTab === 'docs' && <DocsView initialDoc={docsInitialTab} />}
             </div>
           )}
         </main>

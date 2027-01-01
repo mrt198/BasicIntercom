@@ -11,6 +11,7 @@ import {
   Download,
   ExternalLink,
   Ban,
+  BookOpen,
 } from 'lucide-react';
 import {
   type IntercomState,
@@ -23,6 +24,7 @@ import {
 
 interface RemoteAccessViewProps {
   state: IntercomState;
+  onOpenGuide?: () => void;
 }
 
 const TUNNEL_MODES: Array<{
@@ -57,7 +59,7 @@ const TUNNEL_MODES: Array<{
   },
 ];
 
-export function RemoteAccessView({ state }: RemoteAccessViewProps) {
+export function RemoteAccessView({ state, onOpenGuide }: RemoteAccessViewProps) {
   const [settings, setSettings] = useState<SecuritySettings | null>(null);
   const [transportEncrypted, setTransportEncrypted] = useState(false);
   const [users, setUsers] = useState<PanelUserSummary[]>([]);
@@ -248,11 +250,23 @@ export function RemoteAccessView({ state }: RemoteAccessViewProps) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs font-mono">
-          <Lock className={`w-3.5 h-3.5 ${transportEncrypted ? 'text-[#22c55e]' : 'text-[#f59e0b]'}`} />
-          <span className={transportEncrypted ? 'text-[#86efac]' : 'text-[#fde68a]'}>
-            {transportEncrypted ? 'HTTPS / WSS Active' : 'Local HTTP (Use Tunnel/TLS Externally)'}
-          </span>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 text-xs font-mono">
+            <Lock className={`w-3.5 h-3.5 ${transportEncrypted ? 'text-[#22c55e]' : 'text-[#f59e0b]'}`} />
+            <span className={transportEncrypted ? 'text-[#86efac]' : 'text-[#fde68a]'}>
+              {transportEncrypted ? 'HTTPS / WSS Active' : 'Local HTTP (Use Tunnel/TLS Externally)'}
+            </span>
+          </div>
+          {onOpenGuide && (
+            <button
+              type="button"
+              onClick={onOpenGuide}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#12161b] border border-[#2b333e] text-xs font-medium text-[#e6ecf2] hover:border-[#f59e0b] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#f59e0b]" />
+              Setup Guide
+            </button>
+          )}
         </div>
       </div>
 

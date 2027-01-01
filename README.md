@@ -27,6 +27,7 @@
 | --- | --- |
 | **`README.md`** *(this page)* | Overview, key features, quick start, and `.deb` packages |
 | **`PANELS.md`** | All panel types (Virtual Desktop/Mobile, Stream Deck auto-detect, **ESP32-P4-ETH** ES8311/USB headset + 4 buttons + ADC pot, Launchpad, X-Keys, GPIO), key types, multi-page, permanent speak/listen, SBC board matrix |
+| **`REMOTE_ACCESS.md`** | Step-by-step off-site setup with **Cloudflare Tunnel**, **Tailscale VPN**, **Caddy HTTPS + coturn TURN-TLS**, **WireGuard**, QR/email invites, and troubleshooting |
 | **`USER_MANUAL.md`** | Step-by-step operator guide, Source DSP & Noise Gate, Meterbridge, IFB, AES67/SAP/Ravenna, RBAC/LDAP, SBC OS tuning, and troubleshooting |
 
 ---
@@ -49,29 +50,29 @@ npm run build
 NODE_ENV=production node server.ts
 ```
 
-### Prebuilt Debian Packages (`v1.2.1` — Native `libopus0`)
+### Prebuilt Debian Packages (`v1.2.4` — Full System & SBC Panels)
 
-All `.deb` packages declare **`libopus0 (>= 1.3)`** for Virtual Panels and include **`README.md`**, **`PANELS.md`**, **`USER_MANUAL.md`**, and documentation screenshots under `/usr/local/share/korsak*/docs/`.
+`korsak-intercom` replaces the standalone `korsak-engine` package with a complete turnkey install (production Web UI, Node.js control & HTTPS Virtual Panel server on `:3000/:3080`, native `libopus0` C++20 engine, systemd services, Avahi mDNS, RT/AES67 tuning, and all docs including **`REMOTE_ACCESS.md`** under `/usr/local/share/korsak/docs/`).
 
-| Package | Arch | Target OS / Boards |
+| Package | Arch | Target OS / Contents |
 | --- | --- | --- |
-| `korsak-engine_1.2.1_amd64.deb` | `amd64` | Debian 12+ / Ubuntu 22.04+ servers & PCs |
-| `korsak-engine_1.2.1_arm64.deb` | `arm64` | **RPiOS 64-bit** (Pi 3/4/5) & **Armbian `arm64`** (NanoPi NEO2) |
-| `korsak-engine_1.2.1_armhf.deb` | `armhf` | **RPiOS 32-bit** (Pi 2/3) & **Armbian `armhf`** |
-| `korsak-sbc-panel_1.2.1_all.deb` | `all` | **RPiOS & Armbian** SBCs (`korsak_streamdeck.py v1.2.1`, systemd, udev, RT/AES67 tuning) |
+| `korsak-intercom_1.2.4_amd64.deb` | `amd64` | Full System (Web UI + Server + C++20 Engine + OS Tuning) for Debian 12+ / Ubuntu 22.04+ |
+| `korsak-intercom_1.2.4_arm64.deb` | `arm64` | Full System (Web UI + Server + C++20 Engine + OS Tuning) for **RPiOS 64-bit** & **Armbian `arm64`** |
+| `korsak-intercom_1.2.4_armhf.deb` | `armhf` | Full System (Web UI + Server + C++20 Engine + OS Tuning) for **RPiOS 32-bit** & **Armbian `armhf`** |
+| `korsak-sbc-panel_1.2.4_all.deb` | `all` | **RPiOS & Armbian** SBC panel (`korsak_streamdeck.py v1.2.4`, systemd, udev, RT/AES67 tuning) |
 
 ```bash
-# Engine install:
-sudo apt update && sudo apt install ./dist-packages/korsak-engine_1.2.1_arm64.deb  # or amd64 / armhf
-sudo systemctl enable --now korsak-engine
+# Full System install (UI + Control Server + C++20 Engine + OS config):
+sudo apt update && sudo apt install ./dist-packages/korsak-intercom_1.2.4_amd64.deb  # or arm64 / armhf
+sudo systemctl enable --now korsak-engine korsak-intercom
 
 # SBC Panel install (Pi / NanoPi NEO2):
-sudo apt update && sudo apt install ./dist-packages/korsak-sbc-panel_1.2.1_all.deb
+sudo apt update && sudo apt install ./dist-packages/korsak-sbc-panel_1.2.4_all.deb
 sudo korsak-sbc-setup-venv        # add --with-crypto only for AES-128-GCM / ChaCha20-Poly1305
 sudo systemctl enable --now korsak-streamdeck
 ```
 
-*Panel Auto-Updates (`v1.2.1`): Once running `v1.2.1`, SBC and ESP32-P4 panels report their version and update directly from **Panel Config** with SHA-256 verification. Existing `v1.2.0` SBC panels can pull `http://<server-ip>:3000/api/panel-updates/sbc/korsak_streamdeck.py` once to enable in-UI updates.*
+*Panel Auto-Updates (`v1.2.4`): Once running `v1.2.1+`, SBC and ESP32-P4 panels report their version and update directly from **Panel Config** with SHA-256 verification. Existing `v1.2.0` SBC panels can pull `http://<server-ip>:3000/api/panel-updates/sbc/korsak_streamdeck.py` once to enable in-UI updates.*
 
 ---
 

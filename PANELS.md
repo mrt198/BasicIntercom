@@ -48,7 +48,7 @@ Virtual Panels run in any modern browser over the dedicated **HTTPS port (`3080`
 
 ## 3. Elgato Stream Deck (MK.2, XL & Studio 1U on SBC)
 
-Attach any Elgato Stream Deck to a **Raspberry Pi (2/3/4/5)** or **NanoPi NEO2** running `korsak-sbc-panel_1.2.1_all.deb` (compatible with both **Raspberry Pi OS** and **Armbian**).
+Attach any Elgato Stream Deck to a **Raspberry Pi (2/3/4/5)** or **NanoPi NEO2** running `korsak-sbc-panel_1.2.4_all.deb` (compatible with both **Raspberry Pi OS** and **Armbian**).
 
 ### Hardware Auto-Detection
 - By default, `korsak-streamdeck.service` sets `KORSAK_PANEL_PROFILE=auto`.
@@ -70,7 +70,7 @@ Attach any Elgato Stream Deck to a **Raspberry Pi (2/3/4/5)** or **NanoPi NEO2**
 
 ```bash
 sudo apt update
-sudo apt install ./dist-packages/korsak-sbc-panel_1.2.1_all.deb
+sudo apt install ./dist-packages/korsak-sbc-panel_1.2.4_all.deb
 sudo korsak-sbc-setup-venv              # add --with-crypto only if using encryption
 sudo nano /etc/systemd/system/korsak-streamdeck.service  # verify User= and audio device
 sudo systemctl daemon-reload
@@ -170,13 +170,13 @@ Open **Panel Config** to assign stations, inspect software versions, and edit la
 
 ## 6. SBC Board Quick Matrix & Debian Packages (`.deb`)
 
-### Prebuilt SBC Panel Package (`v1.2.1` — `libopus0`)
-- **`korsak-sbc-panel_1.2.1_all.deb`** — Architecture-independent package for **Raspberry Pi OS** (`armhf`/`arm64`) and **Armbian** (NanoPi NEO2 `arm64`/`armhf`). Declares **`libopus0 (>= 1.3)`** and installs:
-  - `/opt/korsak/korsak_streamdeck.py` (`v1.2.1` with built-in self-update & reverse Listen support) and `korsak-sbc-setup-venv` helper (`--with-crypto` optional)
+### Prebuilt SBC Panel Package (`v1.2.4` — `libopus0`)
+- **`korsak-sbc-panel_1.2.4_all.deb`** — Architecture-independent package for **Raspberry Pi OS** (`armhf`/`arm64`) and **Armbian** (NanoPi NEO2 `arm64`/`armhf`). Declares **`libopus0 (>= 1.3)`** and installs:
+  - `/opt/korsak/korsak_streamdeck.py` (`v1.2.4` with circular RX ring buffer, 512/1024 PortAudio fallback, flushed logging, self-update & reverse Listen support) and `korsak-sbc-setup-venv` helper (`--with-crypto` optional)
   - `/etc/systemd/system/korsak-streamdeck.service` (`KORSAK_PANEL_PROFILE=auto` by default)
   - `/etc/udev/rules.d/99-streamdeck.rules` for non-root USB HID access
   - RT/AES67 sysctl tuning (`igmp_max_memberships`, UDP buffers) and bundled docs/images under `/usr/local/share/korsak-sbc-panel/docs/`
-- Fresh installs of `korsak-sbc-panel_1.2.1_all.deb` include one-click self-updating from **Panel Config** out of the box. Existing `v1.2.0` installations can upgrade via `sudo apt install ./korsak-sbc-panel_1.2.1_all.deb` or pull `korsak_streamdeck.py` once from `/api/panel-updates/sbc/korsak_streamdeck.py`.
+- Fresh installs of `korsak-sbc-panel_1.2.4_all.deb` include one-click self-updating from **Panel Config** out of the box. Existing `v1.2.0+` installations can upgrade via `sudo apt install ./korsak-sbc-panel_1.2.4_all.deb` or pull `korsak_streamdeck.py` once from `/api/panel-updates/sbc/korsak_streamdeck.py`.
 
 | Board | Recommended OS | Network & PTP | Safe AES67 Profile | Audio Notes |
 | --- | --- | --- | --- | --- |
